@@ -12,18 +12,13 @@ func TestResolveModel(t *testing.T) {
 		wantUpstream string
 		wantErr      bool
 	}{
-		{name: "venice catalog model", modelID: "venice/e2ee-deepseek-v4-flash", wantProvider: "venice", wantUpstream: "e2ee-deepseek-v4-flash"},
-		{name: "venice mistral model", modelID: "venice/mistral-small-3-2-24b-instruct", wantProvider: "venice", wantUpstream: "mistral-small-3-2-24b-instruct"},
-		{name: "venice qwen image model", modelID: "venice/qwen-3-8-27b", wantProvider: "venice", wantUpstream: "qwen-3-8-27b"},
-		{name: "venice nemotron model", modelID: "venice/nvidia-nemotron-3-5-lightning-30b-a3b", wantProvider: "venice", wantUpstream: "nvidia-nemotron-3-5-lightning-30b-a3b"},
-		{name: "venice qwen3 image model", modelID: "venice/qwen3-6-35b-a3b", wantProvider: "venice", wantUpstream: "qwen3-6-35b-a3b"},
 		{name: "opencode-go catalog model", modelID: "opencode-go/mimo-v2.5", wantProvider: "opencode-go", wantUpstream: "mimo-v2.5"},
 		{name: "opencode-go deepseek model", modelID: "opencode-go/deepseek-v4-flash", wantProvider: "opencode-go", wantUpstream: "deepseek-v4-flash"},
 		{name: "opencode-go minimax model", modelID: "opencode-go/minimax-m3", wantProvider: "opencode-go", wantUpstream: "minimax-m3"},
 		{name: "opencode-go glm model", modelID: "opencode-go/glm-5.2", wantProvider: "opencode-go", wantUpstream: "glm-5.2"},
 		{name: "opencode-go reasoning variant keeps effort", modelID: "opencode-go/gpt-5.6-luna (reasoning: medium)", wantProvider: "opencode-go", wantUpstream: "gpt-5.6-luna (reasoning: medium)"},
 		{name: "lmstudio local model", modelID: "lmstudio/local-model", wantProvider: "lmstudio", wantUpstream: "local-model"},
-		{name: "google gemma model", modelID: "google/gemma-4-31b-it", wantProvider: "google", wantUpstream: "gemma-4-31b-it"},
+		{name: "chutes gemma model", modelID: "chutes/gemma-4-31B-turbo-TEE", wantProvider: "chutes", wantUpstream: "google/gemma-4-31B-turbo-TEE"},
 		{name: "openrouter hy4 flash model", modelID: "openrouter/tencent/hy4-flash", wantProvider: "openrouter", wantUpstream: "tencent/hy4-flash"},
 		{name: "openrouter muse spark model", modelID: "openrouter/meta/muse-spark-1.3-contributor", wantProvider: "openrouter", wantUpstream: "meta/muse-spark-1.3-contributor"},
 		{name: "openrouter claude haiku model", modelID: "openrouter/anthropic/claude-haiku-5.5", wantProvider: "openrouter", wantUpstream: "anthropic/claude-haiku-5.5"},
@@ -59,22 +54,27 @@ func TestResolveModel(t *testing.T) {
 }
 
 func TestProviderByID(t *testing.T) {
-	info, ok := ProviderByID("venice")
+	info, ok := ProviderByID("chutes")
 	if !ok {
-		t.Fatal("venice provider not found")
+		t.Fatal("chutes provider not found")
 	}
-	if info.BaseURL != "https://api.venice.ai/api/v1" {
+	if info.BaseURL != "https://llm.chutes.ai/v1" {
 		t.Errorf("BaseURL = %q", info.BaseURL)
 	}
 	if _, ok := ProviderByID("nope"); ok {
 		t.Error("unexpected provider found")
 	}
+	for _, removed := range []string{"venice", "google"} {
+		if _, ok := ProviderByID(removed); ok {
+			t.Errorf("provider %q should have been removed", removed)
+		}
+	}
 }
 
 func TestModelCatalogCoversSeeds(t *testing.T) {
 	catalog := ModelCatalog()
-	if len(catalog) != 42 {
-		t.Fatalf("catalog len = %d, want 42", len(catalog))
+	if len(catalog) != 26 {
+		t.Fatalf("catalog len = %d, want 26", len(catalog))
 	}
 	for _, m := range catalog {
 		if info, ok := ProviderByID(m.Provider); !ok {
@@ -82,28 +82,6 @@ func TestModelCatalogCoversSeeds(t *testing.T) {
 		} else if m.UpstreamID == "" {
 			t.Errorf("model %q has empty UpstreamID", info.ID)
 		}
-	}
-}
-
-func TestVeniceCatalogMetadata(t *testing.T) {
-	catalog := ModelCatalog()
-	byID := make(map[string]ModelInfo, len(catalog))
-	for _, m := range catalog {
-		byID[m.ID] = m
-	}
-
-	for _, id := range []string{
-		"venice/qwen-3-8-27b",
-		"venice/qwen3-6-35b-a3b",
-	} {
-		if m, ok := byID[id]; !ok {
-			t.Errorf("missing model %q", id)
-		} else if !m.SupportsImages {
-			t.Errorf("%s should support images", id)
-		}
-	}
-	if m := byID["venice/nvidia-nemotron-3-5-lightning-30b-a3b"]; m.SupportsImages {
-		t.Error("venice/nvidia-nemotron-3-5-lightning-30b-a3b should not support images")
 	}
 }
 

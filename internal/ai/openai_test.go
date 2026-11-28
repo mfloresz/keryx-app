@@ -206,7 +206,7 @@ func TestProviderSendsRegistryOptions(t *testing.T) {
 		BaseURL: srv.URL,
 		Model:   "test-model",
 		Options: map[string]any{
-			"venice_parameters": map[string]any{"include_venice_system_prompt": false},
+			"custom_parameters": map[string]any{"include_system_prompt": false},
 		},
 	}
 	if _, err := provider.Chat(context.Background(), ChatRequest{
@@ -214,8 +214,8 @@ func TestProviderSendsRegistryOptions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Chat failed: %v", err)
 	}
-	if _, ok := bodies[0]["venice_parameters"]; !ok {
-		t.Errorf("expected venice_parameters passthrough, got %v", bodies[0])
+	if _, ok := bodies[0]["custom_parameters"]; !ok {
+		t.Errorf("expected custom_parameters passthrough, got %v", bodies[0])
 	}
 }
 

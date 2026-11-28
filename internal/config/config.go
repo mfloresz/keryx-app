@@ -16,12 +16,8 @@ type Config struct {
 	DataDir   string
 	StaticDir string
 
-	// Venice API Key (env fallback)
-	VeniceAPIKey string
 	// OpenCode Go API Key (env fallback)
 	OpenCodeGoAPIKey string
-	// Google API Key (env fallback)
-	GoogleAPIKey string
 	// Chutes API Key (env fallback)
 	ChutesAPIKey string
 	// OpenRouter API Key (env fallback)
@@ -110,9 +106,7 @@ func Load() (*Config, error) {
 	cfg.AppEncryptionKey = strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY"))
 	cfg.AppEncryptionKey = strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY"))
 
-	cfg.VeniceAPIKey = strings.TrimSpace(os.Getenv("VENICE_API_KEY"))
 	cfg.OpenCodeGoAPIKey = strings.TrimSpace(os.Getenv("OPENCODEGO_API_KEY"))
-	cfg.GoogleAPIKey = strings.TrimSpace(os.Getenv("GOOGLE_API_KEY"))
 	cfg.ChutesAPIKey = strings.TrimSpace(os.Getenv("CHUTES_API_KEY"))
 	cfg.OpenRouterAPIKey = strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
 	cfg.InferXAPIKey = strings.TrimSpace(os.Getenv("INFERX_API_KEY"))

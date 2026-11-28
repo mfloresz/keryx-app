@@ -397,7 +397,7 @@ func (s *Store) seedModelPresets() error {
 	}{
 		{PresetID: "fast", ModelID: "chutes/gemma-4-31B-turbo-TEE", Label: "Rápido"},
 		{PresetID: "reflect", ModelID: "chutes/Qwen/Qwen3.6-27B-TEE", Label: "Reflexionar"},
-		{PresetID: "extended_context", ModelID: "venice/xiaomi-mimo-v2-5", Label: "Pensamiento Extendido"},
+		{PresetID: "extended_context", ModelID: "openrouter/meta/muse-spark-1.3-contributor", Label: "Pensamiento Extendido"},
 	}
 
 	for _, d := range defaults {

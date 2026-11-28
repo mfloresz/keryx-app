@@ -988,16 +988,6 @@ func (s *Server) titleTargetFor(chatID string, fallback ai.Provider) titleGenera
 	if err != nil {
 		return titleGenerationTarget{provider: fallback}
 	}
-	if info.ID == "google" {
-		return titleGenerationTarget{
-			provider: &ai.GoogleProvider{
-				APIKey:  apiKey,
-				Model:   upstreamModel,
-				Timeout: 120 * time.Second,
-			},
-			providerID: info.ID,
-		}
-	}
 	// Titles share the chat's OpenCode session so they hit the same
 	// prompt-cache grouping.
 	session := ""

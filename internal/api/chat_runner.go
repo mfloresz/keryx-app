@@ -35,7 +35,7 @@ type chatRunParams struct {
 	webSearchActive    bool
 	braveAPIKey        string
 	provider           ai.Provider
-	// providerID is the catalog id behind model (e.g. "venice"); used to
+	// providerID is the catalog id behind model (e.g. "chutes"); used to
 	// tell whether the title model runs on a different provider.
 	providerID         string
 	userMessageID      string

@@ -11,7 +11,7 @@ import (
 )
 
 // OpenAIProvider implements Provider for OpenAI-compatible APIs (OpenAI,
-// OpenRouter, Venice, OpenCode, LM Studio, …) using the eino OpenAI
+// OpenRouter, OpenCode, LM Studio, …) using the eino OpenAI
 // component, which streams reasoning content and reports token usage —
 // including prompt-cache hits — as part of its message metadata.
 type OpenAIProvider struct {
@@ -19,8 +19,8 @@ type OpenAIProvider struct {
 	BaseURL string
 	Model   string
 	Timeout time.Duration
-	// Options are static wire extras from the provider registry, e.g.
-	// venice_parameters. Behavior toggles the previous engine accepted
+	// Options are static wire extras from the provider registry. Behavior
+	// toggles the previous engine accepted
 	// (useResponsesAPI, strictJsonSchema, structuredOutputs) are dropped:
 	// eino always speaks Chat Completions and never forces structured
 	// outputs for plain text generation.

@@ -16,13 +16,13 @@ type ProviderInfo struct {
 	DefaultModel string      `json:"defaultModel"`
 	OpenAICompat bool        `json:"openaiCompat"`
 	// Options are static wire extras forwarded with every request to this
-	// provider (e.g. venice_parameters). Behavior toggles from the previous
+	// provider. Behavior toggles from the previous
 	// engine (useResponsesAPI, strictJsonSchema) no longer apply.
 	Options map[string]any `json:"options,omitempty"`
 }
 
 // ModelInfo describes a single model exposed by a provider.
-// ID is the public model ID used by clients (e.g. "venice/e2ee-deepseek-v4-flash");
+// ID is the public model ID used by clients (e.g. "chutes/gemma-4-31B-turbo-TEE");
 // UpstreamID is the identifier sent to the provider's API.
 type ModelInfo struct {
 	ID             string `json:"id"`
@@ -37,34 +37,6 @@ type ModelInfo struct {
 
 // knownProviders is the static provider catalog, mirroring Yara's registry.
 var knownProviders = []ProviderInfo{
-	{
-		ID:           "venice",
-		Name:         "Venice",
-		BaseURL:      "https://api.venice.ai/api/v1",
-		OpenAICompat: true,
-		DefaultModel: "e2ee-deepseek-v4-flash",
-		Options: map[string]any{
-			"venice_parameters": map[string]any{
-				"include_venice_system_prompt": false,
-			},
-		},
-		Models: []ModelInfo{
-			{ID: "venice/e2ee-deepseek-v4-flash", UpstreamID: "e2ee-deepseek-v4-flash", Provider: "venice", DisplayName: "DeepSeek V4 Flash (E2EE)", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/mistral-small-3-2-24b-instruct", UpstreamID: "mistral-small-3-2-24b-instruct", Provider: "venice", DisplayName: "Mistral Small 3.2", SupportsImages: true, SupportsSearch: true, MaxContext: 128000, MaxOutput: 0},
-			{ID: "venice/qwen-3-8-27b", UpstreamID: "qwen-3-8-27b", Provider: "venice", DisplayName: "Qwen 3 8 27B", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/nvidia-nemotron-3-5-lightning-30b-a3b", UpstreamID: "nvidia-nemotron-3-5-lightning-30b-a3b", Provider: "venice", DisplayName: "NVIDIA Nemotron 3.5 Lightning 30B A3B", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/qwen3-6-35b-a3b", UpstreamID: "qwen3-6-35b-a3b", Provider: "venice", DisplayName: "Qwen3 6 35B A3B", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/google-gemma-4-31b-it:disable_thinking=true", UpstreamID: "google-gemma-4-31b-it:disable_thinking=true", Provider: "venice", DisplayName: "Gemma 4 31B IT", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/e2ee-gpt-oss-20b-p", UpstreamID: "e2ee-gpt-oss-20b-p", Provider: "venice", DisplayName: "GPT OSS 20B (E2EE)", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/aion-labs-aion-3-0-mini", UpstreamID: "aion-labs-aion-3-0-mini", Provider: "venice", DisplayName: "Aion 3.0 Mini", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/e2ee-gemma-4-26b-a4b-uncensored-p", UpstreamID: "e2ee-gemma-4-26b-a4b-uncensored-p", Provider: "venice", DisplayName: "Gemma 4 26B A4B Uncensored (E2EE)", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/google-gemma-4-26b-a4b-it:disable_thinking=true", UpstreamID: "google-gemma-4-26b-a4b-it:disable_thinking=true", Provider: "venice", DisplayName: "Gemma 4 26B A4B IT", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/xiaomi-mimo-v2-5", UpstreamID: "xiaomi-mimo-v2-5", Provider: "venice", DisplayName: "Mimo V2.5", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/mistral-small-2603", UpstreamID: "mistral-small-2603", Provider: "venice", DisplayName: "Mistral Small 4", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/openai-gpt-oss-120b", UpstreamID: "openai-gpt-oss-120b", Provider: "venice", DisplayName: "GPT OSS 120B", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "venice/deepseek-v4-flash-0731", UpstreamID: "DeepSeek V4 Flash 0731", Provider: "venice", DisplayName: "DeepSeek V4 Flash 0731", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-		},
-	},
 	{
 		ID:           "opencode-go",
 		Name:         "OpenCode Go",
@@ -148,17 +120,6 @@ var knownProviders = []ProviderInfo{
 			{ID: "liquid/lfm3-1.7b", UpstreamID: "lfm3-1.7b", Provider: "liquid", DisplayName: "LFM3 1.7B", SupportsImages: false, SupportsSearch: true, MaxContext: 256000, MaxOutput: 0},
 		},
 	},
-	{
-		ID:           "google",
-		Name:         "Google Gemma",
-		BaseURL:      "https://generativelanguage.googleapis.com",
-		OpenAICompat: false,
-		DefaultModel: "gemma-4-31b-it",
-		Models: []ModelInfo{
-			{ID: "google/gemma-4-26b-a4b-it", UpstreamID: "gemma-4-26b-a4b-it", Provider: "google", DisplayName: "Gemma 4 26B A4B IT", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-			{ID: "google/gemma-4-31b-it", UpstreamID: "gemma-4-31b-it", Provider: "google", DisplayName: "Gemma 4 31B IT", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
-		},
-	},
 }
 
 // Providers returns a copy of the static provider catalog.
@@ -189,7 +150,7 @@ func ModelCatalog() []ModelInfo {
 
 // ResolveModel maps a public model ID to its provider and upstream model ID.
 //
-// IDs with a known provider prefix (e.g. "venice/e2ee-deepseek-v4-flash")
+// IDs with a known provider prefix (e.g. "chutes/gemma-4-31B-turbo-TEE")
 // resolve to that provider with the remainder as the upstream model ID.
 // Unknown prefixes or unprefixed IDs return an error (no gateway fallback).
 func ResolveModel(modelID string) (ProviderInfo, string, error) {
@@ -212,5 +173,5 @@ func ResolveModel(modelID string) (ProviderInfo, string, error) {
 		return ProviderInfo{}, "", fmt.Errorf("unknown provider prefix: %s", modelID[:i])
 	}
 
-	return ProviderInfo{}, "", fmt.Errorf("model ID must include provider prefix (e.g. venice/model-name): %s", modelID)
+	return ProviderInfo{}, "", fmt.Errorf("model ID must include provider prefix (e.g. chutes/model-name): %s", modelID)
 }

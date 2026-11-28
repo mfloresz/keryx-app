@@ -327,9 +327,8 @@ func userKey(r *http.Request) string {
 // ID for a public model ID, resolving against the static catalog in the ai
 // package.
 //
-// Known provider prefixes resolve directly (e.g. "venice/e2ee-deepseek-v4-flash"
-// sends "e2ee-deepseek-v4-flash" to the Venice API, "google/gemma-4-31b-it"
-// sends "gemma-4-31b-it" to the Google API).
+// Known provider prefixes resolve directly (e.g. "chutes/gemma-4-31B-turbo-TEE"
+// sends "google/gemma-4-31B-turbo-TEE" to the Chutes API).
 //
 // sessionID carries the opaque OpenCode session for cache grouping (see
 // ai.SessionForChat). Only opencode-go/opencode-zen consume it; it is ignored
@@ -356,28 +355,19 @@ func (s *Server) getProviderForModel(modelID, sessionID string) (ai.Provider, st
 	}
 
 	var p ai.Provider
-	if info.ID == "google" {
-		// No explicit Timeout: the provider's default (10 minutes) applies,
-		// sized for the full model→tool generation loop.
-		p = &ai.GoogleProvider{
-			APIKey: apiKey,
-			Model:  upstreamModel,
-		}
-	} else {
-		// The OpenCode session groups a chat's requests for prompt-cache
-		// optimization. Only opencode-go/opencode-zen consume it.
-		session := ""
-		if ai.IsOpencodeProvider(info.ID) {
-			session = sessionID
-		}
-		p = &ai.OpenAIProvider{
-			APIKey:     apiKey,
-			BaseURL:    info.BaseURL,
-			Model:      upstreamModel,
-			Options:    info.Options,
-			SessionID:  session,
-			OpenRouter: info.ID == "openrouter",
-		}
+	// The OpenCode session groups a chat's requests for prompt-cache
+	// optimization. Only opencode-go/opencode-zen consume it.
+	session := ""
+	if ai.IsOpencodeProvider(info.ID) {
+		session = sessionID
+	}
+	p = &ai.OpenAIProvider{
+		APIKey:     apiKey,
+		BaseURL:    info.BaseURL,
+		Model:      upstreamModel,
+		Options:    info.Options,
+		SessionID:  session,
+		OpenRouter: info.ID == "openrouter",
 	}
 	if !ai.IsOpencodeProvider(info.ID) {
 		s.providersMu.Lock()
@@ -407,21 +397,11 @@ func (s *Server) apiKeyForProvider(providerID string) (string, error) {
 
 	// 2. Fall back to env vars.
 	switch providerID {
-	case "venice":
-		if s.Cfg.VeniceAPIKey == "" {
-			return "", fmt.Errorf("Venice API key not configured (set VENICE_API_KEY or configure via admin UI)")
-		}
-		return s.Cfg.VeniceAPIKey, nil
 	case "opencode-go":
 		if s.Cfg.OpenCodeGoAPIKey == "" {
 			return "", fmt.Errorf("OpenCode Go API key not configured (set OPENCODEGO_API_KEY or configure via admin UI)")
 		}
 		return s.Cfg.OpenCodeGoAPIKey, nil
-	case "google":
-		if s.Cfg.GoogleAPIKey == "" {
-			return "", fmt.Errorf("Google API key not configured (set GOOGLE_API_KEY or configure via admin UI)")
-		}
-		return s.Cfg.GoogleAPIKey, nil
 	case "chutes":
 		if s.Cfg.ChutesAPIKey == "" {
 			return "", fmt.Errorf("Chutes API key not configured (set CHUTES_API_KEY or configure via admin UI)")

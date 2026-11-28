@@ -37,7 +37,7 @@ func TestIsOpencodeProvider(t *testing.T) {
 			t.Fatalf("expected %q to consume the session header", id)
 		}
 	}
-	for _, id := range []string{"venice", "openrouter", "google", "", "  "} {
+	for _, id := range []string{"chutes", "openrouter", "inferx", "", "  "} {
 		if IsOpencodeProvider(id) {
 			t.Fatalf("expected %q to skip the session header", id)
 		}
