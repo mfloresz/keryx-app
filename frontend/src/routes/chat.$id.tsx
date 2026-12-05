@@ -1,26 +1,27 @@
-import * as React from "react";
+import { useChat } from "@ai-sdk/react";
+import { useAISDKRuntime } from "@assistant-ui/ai-sdk";
+import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   createFileRoute,
   useLocation,
   useNavigate,
   useSearch,
 } from "@tanstack/react-router";
-import { useChat } from "@ai-sdk/react";
-import { AssistantRuntimeProvider } from "@assistant-ui/react";
-import { useAISDKRuntime } from "@assistant-ui/ai-sdk";
 import type { FileUIPart, UIMessage } from "ai";
+import * as React from "react";
 import { toast } from "sonner";
 
 import { ArtifactPanel } from "#/components/artifacts/artifact-panel";
 import { ChatMessageItem } from "#/components/chat/chat-message-item";
-import { ThinkingIndicator } from "#/components/chat/thinking-indicator";
 import { ChatPromptInput } from "#/components/chat/chat-prompt-input";
+import { ThinkingIndicator } from "#/components/chat/thinking-indicator";
 import type {
   ChatAgent,
   ChatProject,
   ModelPreset,
   PendingAttachment,
 } from "#/components/chat/types";
+import { WidgetsSendProvider } from "#/components/chat/widgets-send-context";
 import { Button } from "#/components/ui/button";
 import {
   Dialog,
@@ -42,24 +43,30 @@ import {
 } from "#/components/ui/message-scroller";
 import { Spinner } from "#/components/ui/spinner";
 import { useI18n } from "#/i18n";
-import { getChatRepository, getAuthAdapter } from "#/services/runtime";
-import { annotateBranchMetadata, hasRenderableContent } from "#/shared/chat-core";
-import { extractHtmlArtifacts, extractModelArtifacts } from "#/utils/html-artifacts";
-import { useArtifactStore } from "#/stores/artifact";
-import { watchChatTitle } from "#/services/title-watcher";
+import { chatSearchSchema } from "#/routes/-search";
 import {
   cancelChatStream,
   getChatStreamApi,
   getChatTransportHeaders,
 } from "#/services/chat-transport";
-import { respondToToolApproval } from "#/services/tool-approval";
 import { KeryxChatTransport } from "#/services/keryx-chat-transport";
+import { getChatRepository, getAuthAdapter } from "#/services/runtime";
+import { watchChatTitle } from "#/services/title-watcher";
+import { respondToToolApproval } from "#/services/tool-approval";
+import {
+  annotateBranchMetadata,
+  hasRenderableContent,
+} from "#/shared/chat-core";
+import { useArtifactStore } from "#/stores/artifact";
 import { useAuth } from "#/stores/auth";
 import { useChatStore } from "#/stores/chat";
 import { useProjectsStore } from "#/stores/projects";
-import { chatSearchSchema } from "#/routes/-search";
 import { getUserFacingChatError } from "#/utils/chat-errors";
 import { buildChatRequestBody } from "#/utils/chat-request";
+import {
+  extractHtmlArtifacts,
+  extractModelArtifacts,
+} from "#/utils/html-artifacts";
 
 export const Route = createFileRoute("/chat/$id")({
   validateSearch: chatSearchSchema,
@@ -144,13 +151,10 @@ function ChatPage() {
         let votes: Record<string, boolean | null> = {};
         try {
           const voteList = await repo.getVotes(chatId);
-          votes = voteList.reduce<Record<string, boolean | null>>(
-            (acc, v) => {
-              acc[v.messageId] = v.isUpvoted;
-              return acc;
-            },
-            {},
-          );
+          votes = voteList.reduce<Record<string, boolean | null>>((acc, v) => {
+            acc[v.messageId] = v.isUpvoted;
+            return acc;
+          }, {});
         } catch {
           // Vote load failures are non-fatal.
         }
@@ -162,10 +166,9 @@ function ChatPage() {
             agentId: chat.agentId ?? null,
             projectId: chat.projectId ?? null,
             votes,
-            branches: (chat.branches ?? undefined) as Record<
-              string,
-              unknown
-            > | undefined,
+            branches: (chat.branches ?? undefined) as
+              | Record<string, unknown>
+              | undefined,
             titleIsEmpty: !chat.title,
           });
         }
@@ -242,9 +245,9 @@ function ChatConversation({
   const [selectedAgentId, setSelectedAgentId] = React.useState<string | null>(
     search.agentId ?? loaded.agentId,
   );
-  const [selectedProjectId, setSelectedProjectId] = React.useState<string | null>(
-    search.projectId ?? loaded.projectId,
-  );
+  const [selectedProjectId, setSelectedProjectId] = React.useState<
+    string | null
+  >(search.projectId ?? loaded.projectId);
   const [votes, setVotes] = React.useState<Record<string, boolean | null>>(
     loaded.votes,
   );
@@ -262,10 +265,7 @@ function ChatConversation({
   const [newProjectDescription, setNewProjectDescription] = React.useState("");
   const [isCreatingProject, setIsCreatingProject] = React.useState(false);
 
-  const chatRepository = React.useMemo(
-    () => getChatRepository(),
-    [],
-  );
+  const chatRepository = React.useMemo(() => getChatRepository(), []);
 
   // ---- Load presets, agents, and the web-search toggle ----
   React.useEffect(() => {
@@ -320,6 +320,19 @@ function ChatConversation({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // A message sent from the new-chat screen arrives in the history state.
+  // Capture it at mount: the "consume" navigation below clears it, and the
+  // value is also what decides whether a reconnect probe makes sense here.
+  const initialPending = React.useRef(
+    location.state as
+      | {
+          pendingText?: string;
+          pendingWebSearch?: boolean;
+          pendingFiles?: unknown[];
+          pendingPinnedSkills?: string[];
+        }
+      | undefined,
+  );
 
   // ---- The chat session ----
   // A page reload no longer cancels a server-side generation, so the
@@ -356,8 +369,11 @@ function ChatConversation({
     messages: loaded.messages,
     transport,
     // Opt-in to automatic reconnection on mount when a server-side run is
-    // still streaming (the transport implements reconnectToStream).
-    resume: true,
+    // still streaming (the transport implements reconnectToStream). Skip it
+    // for the pending-message flow: this mount sends immediately, and a
+    // no-active-stream 204 from the probe would otherwise set the SDK back
+    // to "ready" and hide the thinking placeholder until the first chunk.
+    resume: !initialPending.current?.pendingText,
     onError(error) {
       let message = error.message;
       if (typeof message === "string" && message[0] === "{") {
@@ -395,9 +411,9 @@ function ChatConversation({
     try {
       const repo = await chatRepository;
       const updated = await repo.getChat(chatId);
-      setBranches((updated?.branches ?? undefined) as
-        | Record<string, unknown>
-        | undefined);
+      setBranches(
+        (updated?.branches ?? undefined) as Record<string, unknown> | undefined,
+      );
     } catch {
       // Non-fatal: the navigator simply stays hidden.
     }
@@ -406,7 +422,10 @@ function ChatConversation({
   // Annotated messages carry the branch metadata the server persists for
   // non-destructive regeneration, so the navigator can be rendered.
   const annotatedMessages = React.useMemo<UIMessage[]>(() => {
-    const rawMessages = messages as unknown as Array<{ id: string; parts: unknown }>;
+    const rawMessages = messages as unknown as Array<{
+      id: string;
+      parts: unknown;
+    }>;
     if (!branches) return messages;
     try {
       const annotated = annotateBranchMetadata({
@@ -442,11 +461,7 @@ function ChatConversation({
   React.useEffect(() => {
     if (!loaded.titleIsEmpty) return;
     const timer = setTimeout(() => {
-      watchChatTitle(
-        chatId,
-        () => chatStore.chats,
-        chatStore.updateChat,
-      );
+      watchChatTitle(chatId, () => chatStore.chats, chatStore.updateChat);
     }, 500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -455,14 +470,7 @@ function ChatConversation({
   // A message sent from the new-chat screen arrives through the router
   // state: the chat and its first user message already exist, so all that
   // is left is to run the stream. The state is consumed exactly once.
-  const pending = location.state as
-    | {
-        pendingText?: string;
-        pendingWebSearch?: boolean;
-        pendingFiles?: unknown[];
-        pendingPinnedSkills?: string[];
-      }
-    | undefined;
+  const pending = initialPending.current;
   const pendingSent = React.useRef(false);
 
   React.useEffect(() => {
@@ -493,7 +501,6 @@ function ChatConversation({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending?.pendingText]);
-
 
   // Refresh the title and usage after a stream completes, without
   // re-hydrating the conversation (which would make it flicker).
@@ -598,7 +605,14 @@ function ChatConversation({
         projectId: selectedProjectId,
         pinnedSkills,
       }),
-    [selectedPreset, locale, userName, userEmail, selectedAgentId, selectedProjectId],
+    [
+      selectedPreset,
+      locale,
+      userName,
+      userEmail,
+      selectedAgentId,
+      selectedProjectId,
+    ],
   );
 
   // All handlers below are message-row props: stable identities are what
@@ -623,9 +637,10 @@ function ChatConversation({
           let fileParts: FileUIPart[] = [];
 
           if (files.length) {
-            const attachmentRepo = await import(
-              "#/adapters/api/api-attachment-repository"
-            ).then((m) => m.apiAttachmentRepository);
+            const attachmentRepo =
+              await import("#/adapters/api/api-attachment-repository").then(
+                (m) => m.apiAttachmentRepository,
+              );
             const uploaded = await attachmentRepo.persistFiles(
               chatId,
               files.map((file) => ({
@@ -659,10 +674,26 @@ function ChatConversation({
     [chatId, status, clearError, sendMessage, buildRequestBody, t],
   );
 
+  // A Generative Markdown reader action (a `send("…")` button) arrives here:
+  // send the reader's text as a new turn, reusing the current web-search setting.
+  const handleWidgetSend = React.useCallback(
+    (text: string) =>
+      handleSubmit({
+        text,
+        files: [],
+        webSearch: webSearchGloballyEnabled,
+        pinnedSkills: [],
+      }),
+    [handleSubmit, webSearchGloballyEnabled],
+  );
+
   const handleRegenerate = React.useCallback(
     (message: UIMessage) => {
       void (async () => {
         try {
+          // A failed run leaves the chat in "error" state; clear it before
+          // retrying so the regenerated answer starts from a clean state.
+          clearError();
           const repo = await chatRepository;
           await repo.deleteMessage(chatId, {
             messageId: message.id,
@@ -690,7 +721,15 @@ function ChatConversation({
         setTimeout(() => void refreshBranches(), 800);
       })();
     },
-    [chatRepository, chatId, t, buildRequestBody, refreshBranches, runtime],
+    [
+      chatRepository,
+      chatId,
+      t,
+      buildRequestBody,
+      refreshBranches,
+      runtime,
+      clearError,
+    ],
   );
 
   const handleEdit = React.useCallback((message: UIMessage) => {
@@ -748,9 +787,11 @@ function ChatConversation({
           const updated = await repo.switchBranch(chatId, payload);
           setMessages((updated.messages ?? []) as unknown as UIMessage[]);
           // The active snapshot moved, so the navigator has to follow.
-          setBranches((updated?.branches ?? undefined) as
-            | Record<string, unknown>
-            | undefined);
+          setBranches(
+            (updated?.branches ?? undefined) as
+              | Record<string, unknown>
+              | undefined,
+          );
           await loadVotes();
         } catch {
           toast.error(t("chat.failedSwitchBranch"));
@@ -829,8 +870,7 @@ function ChatConversation({
 
   // Starter prompt chips: only when the selected agent suggests them and
   // the conversation is still empty. Clicking fills the composer.
-  const selectedAgent =
-    agents.find((a) => a.id === selectedAgentId) ?? null;
+  const selectedAgent = agents.find((a) => a.id === selectedAgentId) ?? null;
   const starterPrompts =
     messages.length === 0
       ? (selectedAgent?.starterPrompts ?? []).filter(Boolean)
@@ -851,177 +891,181 @@ function ChatConversation({
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Thread and composer */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-      <MessageScrollerProvider>
-        <MessageScroller className="min-h-0 flex-1">
-          <MessageScrollerViewport>
-            <MessageScrollerContent className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
-              {hiddenCount > 0 ? (
-                <MessageScrollerItem messageId="show-earlier">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="mx-auto"
-                    onClick={() => setVisibleCount((count) => count + MESSAGE_WINDOW)}
-                  >
-                    {t("chat.showEarlier")}
-                  </Button>
-                </MessageScrollerItem>
-              ) : null}
-
-              {starterPrompts.length > 0 ? (
-                <MessageScrollerItem messageId="starter-prompts">
-                  <div className="flex flex-wrap justify-center gap-2">
-                    {starterPrompts.map((prompt) => (
+          <MessageScrollerProvider>
+            <MessageScroller className="min-h-0 flex-1">
+              <MessageScrollerViewport>
+                <MessageScrollerContent className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
+                  {hiddenCount > 0 ? (
+                    <MessageScrollerItem messageId="show-earlier">
                       <Button
-                        key={prompt}
                         variant="outline"
                         size="sm"
+                        className="mx-auto"
                         onClick={() =>
-                          setPrefill((current) => ({
-                            text: prompt,
-                            nonce: (current?.nonce ?? 0) + 1,
-                          }))
+                          setVisibleCount((count) => count + MESSAGE_WINDOW)
                         }
                       >
-                        {prompt}
+                        {t("chat.showEarlier")}
                       </Button>
-                    ))}
-                  </div>
-                </MessageScrollerItem>
-              ) : null}
+                    </MessageScrollerItem>
+                  ) : null}
 
-              {visibleMessages.map((message) => (
-                <MessageScrollerItem
-                  key={message.id}
-                  messageId={message.id}
-                  scrollAnchor={message.role === "user"}
-                >
-                  <ChatMessageItem
-                    message={message}
-                    isStreaming={
-                      isBusy && message.id === lastMessage?.id
-                    }
-                    vote={votes[message.id] ?? null}
-                    onEdit={handleEdit}
-                    onRegenerate={handleRegenerate}
-                    onFork={handleFork}
-                    onVote={handleVote}
-                    onBranchChange={handleBranchChange}
-                    onToolApproval={handleToolApproval}
-                  />
-                </MessageScrollerItem>
-              ))}
+                  {starterPrompts.length > 0 ? (
+                    <MessageScrollerItem messageId="starter-prompts">
+                      <div className="flex flex-wrap justify-center gap-2">
+                        {starterPrompts.map((prompt) => (
+                          <Button
+                            key={prompt}
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              setPrefill((current) => ({
+                                text: prompt,
+                                nonce: (current?.nonce ?? 0) + 1,
+                              }))
+                            }
+                          >
+                            {prompt}
+                          </Button>
+                        ))}
+                      </div>
+                    </MessageScrollerItem>
+                  ) : null}
 
-              {showThinking ? (
-                <MessageScrollerItem messageId="thinking">
-                  <ThinkingIndicator status={status} />
-                </MessageScrollerItem>
-              ) : null}
-            </MessageScrollerContent>
-            <MessageScrollerButton />
-          </MessageScrollerViewport>
-        </MessageScroller>
-      </MessageScrollerProvider>
+                  {visibleMessages.map((message) => (
+                    <MessageScrollerItem
+                      key={message.id}
+                      messageId={message.id}
+                      scrollAnchor={message.role === "user"}
+                    >
+                      <WidgetsSendProvider value={handleWidgetSend}>
+                        <ChatMessageItem
+                          message={message}
+                          isStreaming={isBusy && message.id === lastMessage?.id}
+                          vote={votes[message.id] ?? null}
+                          onEdit={handleEdit}
+                          onRegenerate={handleRegenerate}
+                          onFork={handleFork}
+                          onVote={handleVote}
+                          onBranchChange={handleBranchChange}
+                          onToolApproval={handleToolApproval}
+                        />
+                      </WidgetsSendProvider>
+                    </MessageScrollerItem>
+                  ))}
 
-      <ChatPromptInput
-        status={status}
-        preset={selectedPreset}
-        presets={presets}
-        webSearchGloballyEnabled={webSearchGloballyEnabled}
-        agents={agents}
-        agentId={selectedAgentId}
-        projects={projectsStore.projects as unknown as ChatProject[]}
-        projectId={selectedProjectId}
-        prefill={prefill}
-        onSubmit={handleSubmit}
-        onStop={() => {
-          // Server-side cancel first (the local abort only stops the UI);
-          // the runtime's cancelRun performs the local abort plus the
-          // cancelled-message bookkeeping.
-          void cancelChatStream(chatId);
-          runtime.thread.cancelRun();
-        }}
-        onPresetChange={setSelectedPreset}
-        onAgentChange={setSelectedAgentId}
-        onProjectChange={setSelectedProjectId}
-        onCreateProject={() => setCreateProjectOpen(true)}
-      />
-      </div>
+                  {showThinking ? (
+                    <MessageScrollerItem messageId="thinking">
+                      <ThinkingIndicator status={status} />
+                    </MessageScrollerItem>
+                  ) : null}
+                </MessageScrollerContent>
+                <MessageScrollerButton />
+              </MessageScrollerViewport>
+            </MessageScroller>
+          </MessageScrollerProvider>
 
-      {/* The artifact panel sits beside the thread on wide screens. */}
-      <ArtifactPanel chatId={chatId} />
-
-      {/* Edit message */}
-      <Dialog
-        open={editMessage !== null}
-        onOpenChange={(open) => !open && setEditMessage(null)}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("message.edit")}</DialogTitle>
-            <DialogDescription>
-              {t("message.editDescription")}
-            </DialogDescription>
-          </DialogHeader>
-          <textarea
-            value={editText}
-            onChange={(event) => setEditText(event.target.value)}
-            rows={6}
-            className="w-full resize-none rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          <ChatPromptInput
+            status={status}
+            preset={selectedPreset}
+            presets={presets}
+            webSearchGloballyEnabled={webSearchGloballyEnabled}
+            agents={agents}
+            agentId={selectedAgentId}
+            projects={projectsStore.projects as unknown as ChatProject[]}
+            projectId={selectedProjectId}
+            prefill={prefill}
+            onSubmit={handleSubmit}
+            onStop={() => {
+              // Server-side cancel first (the local abort only stops the UI);
+              // the runtime's cancelRun performs the local abort plus the
+              // cancelled-message bookkeeping.
+              void cancelChatStream(chatId);
+              runtime.thread.cancelRun();
+            }}
+            onPresetChange={setSelectedPreset}
+            onAgentChange={setSelectedAgentId}
+            onProjectChange={setSelectedProjectId}
+            onCreateProject={() => setCreateProjectOpen(true)}
           />
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setEditMessage(null)}>
-              {t("app.cancel")}
-            </Button>
-            <Button onClick={() => void confirmEdit()}>{t("app.save")}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        </div>
 
-      {/* Create project */}
-      <Dialog
-        open={createProjectOpen}
-        onOpenChange={setCreateProjectOpen}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t("chat.project.createTitle")}</DialogTitle>
-            <DialogDescription>
-              {t("chat.project.createDescription")}
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="new-project-name">Name</Label>
-              <Input
-                id="new-project-name"
-                value={newProjectName}
-                onChange={(event) => setNewProjectName(event.target.value)}
-              />
+        {/* The artifact panel sits beside the thread on wide screens. */}
+        <ArtifactPanel chatId={chatId} />
+
+        {/* Edit message */}
+        <Dialog
+          open={editMessage !== null}
+          onOpenChange={(open) => !open && setEditMessage(null)}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("message.edit")}</DialogTitle>
+              <DialogDescription>
+                {t("message.editDescription")}
+              </DialogDescription>
+            </DialogHeader>
+            <textarea
+              value={editText}
+              onChange={(event) => setEditText(event.target.value)}
+              rows={6}
+              className="w-full resize-none rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+            />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setEditMessage(null)}>
+                {t("app.cancel")}
+              </Button>
+              <Button onClick={() => void confirmEdit()}>
+                {t("app.save")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Create project */}
+        <Dialog open={createProjectOpen} onOpenChange={setCreateProjectOpen}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>{t("chat.project.createTitle")}</DialogTitle>
+              <DialogDescription>
+                {t("chat.project.createDescription")}
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="new-project-name">Name</Label>
+                <Input
+                  id="new-project-name"
+                  value={newProjectName}
+                  onChange={(event) => setNewProjectName(event.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="new-project-description">Description</Label>
+                <Input
+                  id="new-project-description"
+                  value={newProjectDescription}
+                  onChange={(event) =>
+                    setNewProjectDescription(event.target.value)
+                  }
+                />
+              </div>
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="new-project-description">Description</Label>
-              <Input
-                id="new-project-description"
-                value={newProjectDescription}
-                onChange={(event) =>
-                  setNewProjectDescription(event.target.value)
-                }
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCreateProjectOpen(false)}>
-              {t("app.cancel")}
-            </Button>
-            <Button
-              disabled={isCreatingProject || !newProjectName.trim()}
-              onClick={() => void confirmCreateProject()}
-            >
-              {t("app.save")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
+            <DialogFooter>
+              <Button
+                variant="outline"
+                onClick={() => setCreateProjectOpen(false)}
+              >
+                {t("app.cancel")}
+              </Button>
+              <Button
+                disabled={isCreatingProject || !newProjectName.trim()}
+                onClick={() => void confirmCreateProject()}
+              >
+                {t("app.save")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
         </Dialog>
       </div>
     </AssistantRuntimeProvider>

@@ -227,6 +227,11 @@
       "timeout": "The request timed out. Please try again.",
       "server": "The server encountered an error. Please try again later.",
       "provider": "The AI provider returned an error. Please check your configuration.",
+      "unavailable": "The model is unavailable right now. Please try again or choose a different model.",
+      "outputLimit": "The response hit the model's output limit. Try again or choose a model with a higher output budget.",
+      "contentFilter": "The response was blocked by the provider's content filter.",
+      "emptyResponse": "The model returned an empty response. Please try again.",
+      "truncated": "The response ended unexpectedly. Please try again.",
       "unexpected": "An unexpected error occurred. Please try again.",
       "unknown": "An unexpected error occurred"
     },
@@ -286,6 +291,7 @@
     "copy": "Copy",
     "copied": "Copied",
     "regenerate": "Regenerate",
+    "retry": "Retry",
     "of": "of",
     "goodResponse": "Good response",
     "badResponse": "Bad response",
@@ -715,6 +721,20 @@
       "important": "Important",
       "warning": "Warning",
       "caution": "Caution"
+    },
+    "quiz": {
+      "check": "Check",
+      "next": "Next",
+      "back": "Back",
+      "send": "Send",
+      "right": "Right",
+      "wrong": "Wrong",
+      "several": "Choose several",
+      "placeholder": "Type your answer",
+      "show": "Show",
+      "knew": "I knew it",
+      "forgot": "I forgot",
+      "progress": "Step {step} of {steps}"
     }
   }
 }

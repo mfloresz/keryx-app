@@ -45,6 +45,17 @@ const ERROR_PATTERNS: ErrorPattern[] = [
     i18nKey: "chat.errors.timeout",
   },
   {
+    // A 503 from a model provider means no instance is ready for that
+    // model, not a generic server outage. Check it before the 5xx rule.
+    category: "provider",
+    patterns: [
+      /model is unavailable/i,
+      /No instances available/i,
+      /status code: 503/i,
+    ],
+    i18nKey: "chat.errors.unavailable",
+  },
+  {
     category: "server",
     patterns: [/500/i, /503/i, /server error/i, /internal server/i],
     i18nKey: "chat.errors.server",
@@ -55,6 +66,7 @@ const ERROR_PATTERNS: ErrorPattern[] = [
       /opencode/i,
       /ai-gateway/i,
       /model not found/i,
+      /model provider returned an error/i,
       /insufficient_quota/i,
     ],
     i18nKey: "chat.errors.provider",
@@ -78,4 +90,34 @@ export function getUserFacingChatError(
   }
 
   return `${t("chat.errors.unknown")}: ${message}`;
+}
+
+/**
+ * Stable codes sent by the backend with a stream failure and persisted in the
+ * assistant message. Mapping them to i18n keys keeps the error card identical
+ * live and after a reload, in the user's language.
+ */
+const ERROR_CODE_KEYS: Record<string, string> = {
+  unavailable: "chat.errors.unavailable",
+  network: "chat.errors.network",
+  auth: "chat.errors.auth",
+  rate_limit: "chat.errors.rate_limit",
+  timeout: "chat.errors.timeout",
+  server: "chat.errors.server",
+  provider: "chat.errors.provider",
+  output_limit: "chat.errors.outputLimit",
+  content_filter: "chat.errors.contentFilter",
+  empty_response: "chat.errors.emptyResponse",
+  truncated: "chat.errors.truncated",
+};
+
+export function getChatErrorText(
+  code: string | undefined,
+  message: string | undefined,
+  t: Translate,
+): string {
+  const key = code ? ERROR_CODE_KEYS[code] : undefined;
+  if (key) return t(key);
+  if (message) return message;
+  return t("chat.errors.unexpected");
 }

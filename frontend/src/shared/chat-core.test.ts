@@ -79,13 +79,24 @@ describe("hasRenderableContent", () => {
     expect(
       hasRenderableContent({ parts: [{ type: "text", text: "   " }] }),
     ).toBe(false);
+    // The SDK opens a reasoning part on `reasoning-start`, and a provider
+    // can emit only whitespace for a while. Neither reaches the screen, so
+    // the thinking placeholder must stay visible.
+    expect(hasRenderableContent({ parts: [{ type: "reasoning" }] })).toBe(
+      false,
+    );
+    expect(
+      hasRenderableContent({ parts: [{ type: "reasoning", text: " \n " }] }),
+    ).toBe(false);
   });
 
   it("is true once the message has visible output", () => {
     expect(
       hasRenderableContent({ parts: [{ type: "text", text: "hello" }] }),
     ).toBe(true);
-    expect(hasRenderableContent({ parts: [{ type: "reasoning" }] })).toBe(true);
+    expect(
+      hasRenderableContent({ parts: [{ type: "reasoning", text: "hmm" }] }),
+    ).toBe(true);
     expect(
       hasRenderableContent({ parts: [{ type: "tool-read_file" }] }),
     ).toBe(true);

@@ -131,6 +131,10 @@ func (as *activeStream) subscribe() (chan streamEvent, int64) {
 	ch := make(chan streamEvent, 256)
 	as.subscribersMu.Lock()
 	defer as.subscribersMu.Unlock()
+	// A late reconnect may arrive after the terminal event cleared the map.
+	if as.subscribers == nil {
+		as.subscribers = make(map[chan streamEvent]struct{})
+	}
 	as.subscribers[ch] = struct{}{}
 	return ch, as.seq
 }
@@ -208,15 +212,11 @@ func (as *activeStream) pendingApprovalEvent() (map[string]string, bool) {
 func (as *activeStream) broadcastFinish(event string, extra map[string]string) {
 	as.mu.Lock()
 	as.pendingApproval = nil
-	select {
-	case <-as.done:
-		// Already finished; keep the original finishedAt.
-	default:
-		as.finishedAt = time.Now()
-		close(as.done)
-	}
 	as.mu.Unlock()
 
+	// Deliver the terminal event BEFORE closing done. followStream can select
+	// the done channel first; it then drains the already-queued event, so a
+	// provider failure is never silently replaced by a clean finish.
 	as.subscribersMu.Lock()
 	as.seq++
 	ev := streamEvent{event: event, extra: extra, seq: as.seq}
@@ -232,6 +232,16 @@ func (as *activeStream) broadcastFinish(event string, extra map[string]string) {
 	}
 	as.subscribers = nil
 	as.subscribersMu.Unlock()
+
+	as.mu.Lock()
+	select {
+	case <-as.done:
+		// Already finished; keep the original finishedAt.
+	default:
+		as.finishedAt = time.Now()
+		close(as.done)
+	}
+	as.mu.Unlock()
 }
 
 // streamRegistry keeps in-memory active streams keyed by chat ID.

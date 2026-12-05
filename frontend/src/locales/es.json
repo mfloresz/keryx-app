@@ -226,6 +226,11 @@
       "timeout": "La solicitud agotó el tiempo de espera. Por favor inténtalo de nuevo.",
       "server": "El servidor encontró un error. Por favor inténtalo de nuevo más tarde.",
       "provider": "El proveedor de IA devolvió un error. Por favor verifica tu configuración.",
+      "unavailable": "El modelo no está disponible en este momento. Inténtalo de nuevo o elige otro modelo.",
+      "outputLimit": "La respuesta alcanzó el límite de salida del modelo. Inténtalo de nuevo o elige un modelo con un límite mayor.",
+      "contentFilter": "La respuesta fue bloqueada por el filtro de contenido del proveedor.",
+      "emptyResponse": "El modelo devolvió una respuesta vacía. Por favor inténtalo de nuevo.",
+      "truncated": "La respuesta terminó inesperadamente. Por favor inténtalo de nuevo.",
       "unexpected": "Ocurrió un error inesperado. Por favor inténtalo de nuevo.",
       "unknown": "Ocurrió un error inesperado"
     },
@@ -286,6 +291,7 @@
     "copy": "Copiar",
     "copied": "Copiado",
     "regenerate": "Regenerar",
+    "retry": "Reintentar",
     "of": "de",
     "goodResponse": "Buena respuesta",
     "badResponse": "Mala respuesta",
@@ -715,6 +721,20 @@
       "important": "Importante",
       "warning": "Advertencia",
       "caution": "Precaución"
+    },
+    "quiz": {
+      "check": "Comprobar",
+      "next": "Siguiente",
+      "back": "Anterior",
+      "send": "Enviar",
+      "right": "Correcto",
+      "wrong": "Incorrecto",
+      "several": "Elige varias",
+      "placeholder": "Escribe tu respuesta",
+      "show": "Mostrar",
+      "knew": "Lo sabía",
+      "forgot": "Lo olvidé",
+      "progress": "Paso {step} de {steps}"
     }
   }
 }

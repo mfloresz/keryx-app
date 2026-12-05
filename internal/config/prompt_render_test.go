@@ -17,8 +17,15 @@ func TestBaseSystemPromptHasFlowdownCapabilities(t *testing.T) {
 		"```tree",
 		"```diff",
 		"```ts title=\"src/app.ts\"",
-		"$…$ math",
+		"Math is written $…$",
 		"— Author",
+		"# Components",
+		"[words]{.blue}",
+		"<card>", "<grid columns=2>", "<metric label=",
+		"<slider bind=", "<switch bind=", "<form onsubmit={send(",
+		"<state ", "<let name={expression} />",
+		"{#each list as item, i}", "{#if test}",
+		"set(name, value)", "send(\"text\")",
 	}
 	for _, s := range required {
 		if !strings.Contains(p, s) {

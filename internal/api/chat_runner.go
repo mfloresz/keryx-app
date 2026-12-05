@@ -31,10 +31,10 @@ type chatRunParams struct {
 	tools         []ai.ToolDefinition
 	// projectExec dispatches project workspace tools; nil without a project.
 	// Unattended runs wrap it with guardWriteTools.
-	projectExec        ai.ToolExecFunc
-	webSearchActive    bool
-	braveAPIKey        string
-	provider           ai.Provider
+	projectExec     ai.ToolExecFunc
+	webSearchActive bool
+	braveAPIKey     string
+	provider        ai.Provider
 	// providerID is the catalog id behind model (e.g. "chutes"); used to
 	// tell whether the title model runs on a different provider.
 	providerID         string
@@ -301,20 +301,68 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 
 	if err != nil {
 		// Persist the partial assistant response (if any) instead of losing it.
-		if strings.TrimSpace(fullText) != "" || fullReasoning != "" || len(toolParts) > 0 || len(artifactParts) > 0 {
-			s.appendAssistantMessage(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts)
-		}
+		hasOutput := strings.TrimSpace(fullText) != "" || fullReasoning != "" || len(toolParts) > 0 || len(sourceParts) > 0 || len(artifactParts) > 0
 		if ctx.Err() != nil {
 			// The run itself was cancelled (Stop button, superseded by a
 			// newer generation for this chat): a clean terminal state, not
 			// a provider failure. Superseded subscribers were already
 			// released by register(); Stop observers get a finish event.
+			if hasOutput {
+				s.appendAssistantMessage(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts)
+			} else {
+				s.restorePreviousBranchAfterEmptyRegeneration(p.chatID, p.userID)
+			}
 			active.broadcastFinish("finish", nil)
 			return streamResult, err
 		}
+
+		// A real failure must be durable. A toast vanishes on reload and the
+		// empty assistant bubble left behind gives the user no explanation
+		// and no working regenerate button. Persist a visible error part on
+		// the assistant message (alongside any partial output) so the
+		// transcript explains itself and can be retried after a reload.
+		code := streamErrorCode(err)
+		message := streamErrorMessage(err)
+		s.appendAssistantMessageWithError(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts, code, message)
+		if !streamStarted {
+			// The provider failed before emitting its first chunk, so the
+			// run never announced its id. Send it now: the client adopts
+			// the persisted message id, which is what regeneration targets.
+			active.broadcast("start", map[string]string{
+				"userMessageId":      p.userMessageID,
+				"assistantMessageId": p.assistantMessageID,
+			})
+			streamStarted = true
+		}
 		slog.Error("chat stream failed", "error", err, "chat", p.chatID, "user", p.userID, "model", p.model)
-		active.broadcastFinish("error", map[string]string{"error": streamErrorMessage(err)})
+		active.broadcastFinish("error", map[string]string{
+			"error":              message,
+			"code":               code,
+			"assistantMessageId": p.assistantMessageID,
+		})
 		return streamResult, err
+	}
+
+	// An upstream can finish successfully without emitting any usable content.
+	// That is just as confusing as a failure: the user would see an empty
+	// bubble (or, after a reload, nothing at all). Persist the same retryable
+	// error card instead of silently restoring the previous branch.
+	if strings.TrimSpace(fullText) == "" && fullReasoning == "" && len(toolParts) == 0 && len(sourceParts) == 0 && len(artifactParts) == 0 {
+		code := "empty_response"
+		message := streamErrorMessage(ai.ErrEmptyResponse)
+		s.appendAssistantMessageWithError(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts, code, message)
+		if !streamStarted {
+			active.broadcast("start", map[string]string{
+				"userMessageId":      p.userMessageID,
+				"assistantMessageId": p.assistantMessageID,
+			})
+		}
+		active.broadcastFinish("error", map[string]string{
+			"error":              message,
+			"code":               code,
+			"assistantMessageId": p.assistantMessageID,
+		})
+		return streamResult, nil
 	}
 
 	// The title (when the chat has none yet) is generated asynchronously after

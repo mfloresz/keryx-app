@@ -74,6 +74,7 @@ var knownProviders = []ProviderInfo{
 			{ID: "chutes/nemotron-3-nano-omni-30B-TEE", UpstreamID: "Nemotron-3-Nano-Omni-30B-TEE", Provider: "chutes", DisplayName: "Nemotron 3 Nano Omni 30B", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
 			{ID: "chutes/mistral-nemo-instruct-2407-TEE", UpstreamID: "unsloth/Mistral-Nemo-Instruct-2407-TEE", Provider: "chutes", DisplayName: "Mistral Nemo", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
 			{ID: "chutes/Qwen/Qwen3.6-27B-TEE", UpstreamID: "Qwen/Qwen3.6-27B-TEE", Provider: "chutes", DisplayName: "Qwen 3.6 27B TEE", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
+			{ID: "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE", UpstreamID: "OpenUncensored/Inkling-2-Mini-Uncensored-TEE", Provider: "chutes", DisplayName: "Inkling 2 Mini Uncensored TEE", SupportsImages: true, SupportsSearch: true, MaxContext: 256000, MaxOutput: 0},
 		},
 	},
 	{
@@ -94,6 +95,10 @@ var knownProviders = []ProviderInfo{
 			{ID: "openrouter/anthropic/claude-haiku-5.5", UpstreamID: "anthropic/claude-haiku-5.5", Provider: "openrouter", DisplayName: "Anthropic Claude Haiku 5.5", SupportsImages: true, SupportsSearch: true, MaxContext: 100000, MaxOutput: 0},
 			{ID: "openrouter/meta/muse-ember", UpstreamID: "meta/muse-ember", Provider: "openrouter", DisplayName: "Meta Muse Ember", SupportsImages: true, SupportsSearch: true, MaxContext: 524288, MaxOutput: 0},
 			{ID: "openrouter/thinkingmachines/inkling-2-mini", UpstreamID: "thinkingmachines/inkling-2-mini", Provider: "openrouter", DisplayName: "Inkling 2 Mini", SupportsImages: true, SupportsSearch: true, MaxContext: 524288, MaxOutput: 0},
+			{ID: "openrouter/inclusionai/ling-3.2-air", UpstreamID: "inclusionai/ling-3.2-air", Provider: "openrouter", DisplayName: "Ling 3.2 Air", SupportsImages: true, SupportsSearch: true, MaxContext: 262144, MaxOutput: 0},
+			{ID: "openrouter/nvidia/nemotron-3.5-super-vl:free", UpstreamID: "nvidia/nemotron-3.5-super-vl:free", Provider: "openrouter", DisplayName: "NVIDIA Nemotron 3.5 Super VL", SupportsImages: true, SupportsSearch: true, MaxContext: 512000, MaxOutput: 0},
+			{ID: "openrouter/recursive/flint-v1.1:free", UpstreamID: "recursive/flint-v1.1:free", Provider: "openrouter", DisplayName: "Recursive Flint v1.1", SupportsImages: false, SupportsSearch: true, MaxContext: 262000, MaxOutput: 0},
+			{ID: "openrouter/baidu/ernie-5.5-flash-preview:free", UpstreamID: "baidu/ernie-5.5-flash-preview:free", Provider: "openrouter", DisplayName: "Baidu ERNIE 5.5 Flash Preview", SupportsImages: false, SupportsSearch: true, MaxContext: 512000, MaxOutput: 0},
 		},
 	},
 	{

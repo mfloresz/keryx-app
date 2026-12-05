@@ -24,6 +24,7 @@ func TestResolveModel(t *testing.T) {
 		{name: "openrouter claude haiku model", modelID: "openrouter/anthropic/claude-haiku-5.5", wantProvider: "openrouter", wantUpstream: "anthropic/claude-haiku-5.5"},
 		{name: "openrouter muse ember model", modelID: "openrouter/meta/muse-ember", wantProvider: "openrouter", wantUpstream: "meta/muse-ember"},
 		{name: "openrouter inkling mini model", modelID: "openrouter/thinkingmachines/inkling-2-mini", wantProvider: "openrouter", wantUpstream: "thinkingmachines/inkling-2-mini"},
+		{name: "openrouter ling air model", modelID: "openrouter/inclusionai/ling-3.2-air", wantProvider: "openrouter", wantUpstream: "inclusionai/ling-3.2-air"},
 		{name: "openrouter reasoning variant keeps effort", modelID: "openrouter/openai/gpt-6-luna (reasoning: medium)", wantProvider: "openrouter", wantUpstream: "openai/gpt-6-luna (reasoning: medium)"},
 		{name: "liquid lfm3 model", modelID: "liquid/lfm3-1.7b", wantProvider: "liquid", wantUpstream: "lfm3-1.7b"},
 		{name: "unknown prefix errors", modelID: "unknown/model-x", wantErr: true},
@@ -73,8 +74,8 @@ func TestProviderByID(t *testing.T) {
 
 func TestModelCatalogCoversSeeds(t *testing.T) {
 	catalog := ModelCatalog()
-	if len(catalog) != 26 {
-		t.Fatalf("catalog len = %d, want 26", len(catalog))
+	if len(catalog) != 27 {
+		t.Fatalf("catalog len = %d, want 27", len(catalog))
 	}
 	for _, m := range catalog {
 		if info, ok := ProviderByID(m.Provider); !ok {
@@ -134,6 +135,12 @@ func TestOpenRouterCatalogMetadata(t *testing.T) {
 	}
 	if m := byID["openrouter/thinkingmachines/inkling-2-mini"]; !m.SupportsImages {
 		t.Error("thinkingmachines/inkling-2-mini should support images")
+	}
+	if m := byID["openrouter/inclusionai/ling-3.2-air"]; !m.SupportsImages {
+		t.Error("inclusionai/ling-3.2-air should support images")
+	}
+	if m := byID["openrouter/inclusionai/ling-3.2-air"]; m.MaxContext != 262144 {
+		t.Errorf("inclusionai/ling-3.2-air MaxContext = %d, want 262144", m.MaxContext)
 	}
 	if m := byID["openrouter/tencent/hy4-flash"]; m.MaxContext != 512000 {
 		t.Errorf("tencent/hy4-flash MaxContext = %d, want 512000", m.MaxContext)

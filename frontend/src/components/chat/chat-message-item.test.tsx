@@ -248,4 +248,55 @@ describe("ChatMessageItem", () => {
 
     expect(getByTestId("probe").textContent).toBe("art_1");
   });
+
+  it("renders a persisted failure with a retry action", () => {
+    let retried = 0;
+    const { container, getByRole } = render(
+      <I18nProvider>
+        <ChatMessageItem
+          message={
+            {
+              id: "m1",
+              role: "assistant",
+              parts: [
+                {
+                  type: "data-error",
+                  id: "err_1",
+                  data: {
+                    code: "unavailable",
+                    message: "The model is unavailable right now.",
+                  },
+                },
+              ],
+            } as never
+          }
+          onRegenerate={() => {
+            retried += 1;
+          }}
+        />
+      </I18nProvider>,
+    );
+
+    const card = container.querySelector("[data-slot=chat-error]");
+    expect(card).not.toBeNull();
+    expect(card?.getAttribute("role")).toBe("alert");
+    expect(card?.textContent).toContain("unavailable");
+
+    fireEvent.click(getByRole("button", { name: /retry/i }));
+    expect(retried).toBe(1);
+  });
+
+  it("keeps partial text above the failure card", () => {
+    const { container } = renderMessage([
+      { type: "text", text: "Partial answer" },
+      {
+        type: "data-error",
+        id: "err_2",
+        data: { code: "truncated", message: "ended early" },
+      },
+    ]);
+
+    expect(container.textContent).toContain("Partial answer");
+    expect(container.textContent).toContain("ended unexpectedly");
+  });
 });

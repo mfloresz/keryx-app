@@ -184,10 +184,15 @@ describe("KeryxChatTransport", () => {
     fetchSpy.mockRestore();
   });
 
-  it("emits an error chunk and closes the stream", async () => {
+  it("emits a visible data-error part and an error chunk, adopting the server id", async () => {
     const { transport, fetchSpy } = transportFor(
       sseResponse([
-        JSON.stringify({ type: "error", error: "boom" }),
+        JSON.stringify({
+          type: "error",
+          error: "boom",
+          code: "unavailable",
+          assistantMessageId: "msg_persisted_1",
+        }),
       ]),
     );
 
@@ -202,9 +207,19 @@ describe("KeryxChatTransport", () => {
 
     const chunks = await collect(stream as never);
     const error = chunks.find((c) => c.type === "error");
+    const dataError = chunks.find((c) => c.type === "data-error");
+    const dataIndex = chunks.findIndex((c) => c.type === "data-error");
+    const errorIndex = chunks.findIndex((c) => c.type === "error");
 
+    // The card is the durable, visible feedback; the error chunk only drives
+    // useChat's transient state (and must come after it).
+    expect(dataError?.data).toEqual({ code: "unavailable", message: "boom" });
+    expect(dataIndex).toBeLessThan(errorIndex);
     expect(error?.errorText).toBe("boom");
     expect(chunks.at(-1)?.finishReason).toBe("error");
+    // A provider that fails before its first chunk still carries the id of
+    // the message the backend persisted, so regenerate targets it.
+    expect(chunks[0].messageId).toBe("msg_persisted_1");
 
     fetchSpy.mockRestore();
   });
@@ -403,7 +418,9 @@ describe("KeryxChatTransport", () => {
 
     // The tool call closes the first reasoning block, so the reasoning that
     // follows the tool is chronologically after it.
-    const toolIndex = chunks.findIndex((c) => c.type === "tool-input-available");
+    const toolIndex = chunks.findIndex(
+      (c) => c.type === "tool-input-available",
+    );
     const secondStart = chunks.findIndex(
       (c, i) => c.type === "reasoning-start" && i > toolIndex,
     );

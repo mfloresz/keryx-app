@@ -169,11 +169,14 @@ export function ensureMessageIdentifiers(messages: any[]): any[] {
 }
 
 /**
- * True when a message has anything the transcript can render.
+ * True when a message has anything the transcript will actually display.
  *
  * Used to decide whether the "thinking" placeholder is still needed: an
  * assistant message that only carries an empty text part (the transport
- * opens one as soon as the run starts) is not renderable yet.
+ * opens one as soon as the run starts) is not renderable yet. The same
+ * applies to an empty reasoning part: `ChatMessageItem` drops reasoning
+ * blocks whose text is blank, so counting one as output would hide the
+ * placeholder while the screen still shows nothing.
  */
 export function hasRenderableContent(
   message: { parts?: unknown[] | null } | null | undefined,
@@ -185,12 +188,17 @@ export function hasRenderableContent(
     const candidate = part as { type?: unknown; text?: unknown };
     const type = candidate.type;
 
-    if (type === "text") {
+    // Both text and reasoning only reach the screen when they contain
+    // non-blank text. A reasoning part can exist with an empty/whitespace
+    // string for seconds (the SDK opens it on `reasoning-start`, and the
+    // provider may stream just a newline), so checking the type alone
+    // would make the placeholder disappear too early.
+    if (type === "text" || type === "reasoning") {
       return (
         typeof candidate.text === "string" && candidate.text.trim().length > 0
       );
     }
-    if (type === "reasoning" || type === "file") return true;
+    if (type === "file") return true;
     if (typeof type !== "string") return false;
 
     // Tool, source and data parts render a row of their own. Structural

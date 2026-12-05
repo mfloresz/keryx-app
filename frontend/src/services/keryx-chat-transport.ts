@@ -447,14 +447,30 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
           controller.close();
         };
 
-        const surfaceError = (err: unknown) => {
-          ensureStart();
+        // The `error` chunk only sets useChat's error state (a transient
+        // toast). A `data-error` part is what makes the failure visible in
+        // the transcript itself — and it is the same part the backend
+        // persists, so the card survives a reload.
+        const emitFailure = (code: string, message: string) => {
           closeAll();
           controller.enqueue({
+            type: "data-error",
+            id: randomUUID(),
+            data: { code, message },
+          } as UIMessageChunk);
+          controller.enqueue({
             type: "error",
-            errorText: err instanceof Error ? err.message : "Stream error",
+            errorText: message,
           } as UIMessageChunk);
           finish("error");
+        };
+
+        const surfaceError = (err: unknown) => {
+          ensureStart();
+          emitFailure(
+            "network",
+            err instanceof Error ? err.message : "Stream error",
+          );
         };
 
         while (true) {
@@ -499,6 +515,24 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                     // second `start` is ignored — the run is already open.
                     ensureStart(data.assistantMessageId || undefined);
                     continue;
+                  }
+                  if (data.type === "error") {
+                    // A provider that fails before its first chunk never
+                    // sent a `start`. The error event carries the persisted
+                    // id, so regeneration still targets the stored message
+                    // instead of a client-generated UUID.
+                    ensureStart(
+                      typeof data.assistantMessageId === "string"
+                        ? data.assistantMessageId
+                        : undefined,
+                    );
+                    emitFailure(
+                      typeof data.code === "string" ? data.code : "provider",
+                      typeof data.error === "string"
+                        ? data.error
+                        : "Unknown error",
+                    );
+                    return;
                   }
                   ensureStart();
 
@@ -590,14 +624,6 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                   } else if (data.type === "finish") {
                     closeAll();
                     finish("stop");
-                    return;
-                  } else if (data.type === "error") {
-                    closeAll();
-                    controller.enqueue({
-                      type: "error",
-                      errorText: data.error ?? "Unknown error",
-                    } as UIMessageChunk);
-                    finish("error");
                     return;
                   }
                 } catch {

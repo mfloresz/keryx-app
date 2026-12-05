@@ -1,5 +1,6 @@
 import { getToolName, type UIMessage } from "ai";
 import {
+  AlertTriangleIcon,
   BotIcon,
   CheckIcon,
   ChevronLeftIcon,
@@ -51,6 +52,7 @@ import {
   ensureAttachmentResolved,
   resolvedAttachmentUrl,
 } from "#/utils/attachment-url";
+import { getChatErrorText } from "#/utils/chat-errors";
 import {
   modelArtifactFromPart,
   type ModelArtifact,
@@ -94,6 +96,21 @@ function getMessageText(message: UIMessage): string {
     .filter((p) => p.type === "text")
     .map((p) => ("text" in p ? p.text : ""))
     .join("");
+}
+
+/** Safely reads the payload of a `data-error` part from a loaded transcript. */
+function readErrorData(
+  part: unknown,
+): { code?: string; message?: string } | null {
+  if (!part || typeof part !== "object" || !("data" in part)) return null;
+  const data = part.data;
+  if (!data || typeof data !== "object") return null;
+  const result: { code?: string; message?: string } = {};
+  if ("code" in data && typeof data.code === "string") result.code = data.code;
+  if ("message" in data && typeof data.message === "string") {
+    result.message = data.message;
+  }
+  return result;
 }
 
 /**
@@ -302,6 +319,41 @@ function ArtifactPart({ artifact }: { artifact: ModelArtifact }) {
   );
 }
 
+/**
+ * Failure card for a generation that did not produce an answer. The backend
+ * persists the same `data-error` part on the assistant message, so this card
+ * is what the user sees both live and after a reload — unlike a toast, which
+ * disappears and leaves no trace of what went wrong.
+ */
+function ErrorPart({
+  error,
+  onRetry,
+}: {
+  error: { code?: string; message?: string };
+  onRetry?: () => void;
+}) {
+  const { t } = useI18n();
+
+  return (
+    <div
+      data-slot="chat-error"
+      role="alert"
+      className="flex flex-wrap items-start gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+    >
+      <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <p className="min-w-0 flex-1 whitespace-pre-wrap">
+        {getChatErrorText(error.code, error.message, t)}
+      </p>
+      {onRetry ? (
+        <Button size="xs" variant="outline" onClick={onRetry}>
+          <RefreshCwIcon className="size-3.5" />
+          {t("message.retry")}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function SourcesList({
   sources,
 }: {
@@ -380,14 +432,24 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const sources = message.parts.filter(
     (p) => p.type === "source-url" || p.type === "source-document",
   );
+  const errors = message.parts
+    .filter((p) => p.type === "data-error")
+    .map(readErrorData)
+    .filter((data): data is { code?: string; message?: string } =>
+      Boolean(data),
+    );
   const branch = getBranchMetadata(message);
 
   // Parsing markdown is the expensive part of rendering a message. Memoizing
   // on the text lets renders with identical text (reasoning-only updates,
   // vote changes, sibling streaming) skip the re-parse entirely.
   const renderedMarkdown = React.useMemo(
-    () => <Markdown streaming={Boolean(isStreaming)}>{text}</Markdown>,
-    [text, isStreaming],
+    () => (
+      <Markdown streaming={Boolean(isStreaming)} reply={message.id}>
+        {text}
+      </Markdown>
+    ),
+    [text, isStreaming, message.id],
   );
 
   async function handleCopy() {
@@ -513,6 +575,14 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
             <div className="max-w-none">{renderedMarkdown}</div>
           )
         ) : null}
+
+        {errors.map((error, index) => (
+          <ErrorPart
+            key={`error-${index}`}
+            error={error}
+            onRetry={onRegenerate ? () => onRegenerate(message) : undefined}
+          />
+        ))}
 
         {sources.length > 0 ? (
           <SourcesList

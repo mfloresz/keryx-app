@@ -463,6 +463,96 @@ func (s *Server) handleSwitchBranch(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, chat, http.StatusOK)
 }
 
+// restorePreviousBranchAfterEmptyRegeneration reactivates the previous
+// snapshot when the selected regeneration produced no content. Regeneration
+// removes the old answer from the live transcript before calling the model;
+// without this rollback, a reload would show only the user message while the
+// previous answer remained hidden in its branch snapshot.
+func (s *Server) restorePreviousBranchAfterEmptyRegeneration(chatID, userID string) {
+	unlock := s.lockChat(chatID)
+	defer unlock()
+
+	chat, err := s.Store.GetChat(chatID, userID)
+	if err != nil {
+		return
+	}
+	var messages []map[string]any
+	if err := json.Unmarshal(chat.Messages, &messages); err != nil || len(messages) == 0 {
+		return
+	}
+	var branches map[string]any
+	if len(chat.Branches) == 0 || json.Unmarshal(chat.Branches, &branches) != nil {
+		return
+	}
+
+	// A regenerated assistant answer is rooted at the last live message after
+	// the server truncates the transcript. Match that root so unrelated branch
+	// histories in the same chat are left untouched.
+	rootID, _ := messages[len(messages)-1]["id"].(string)
+	if rootID == "" {
+		return
+	}
+	state, ok := branches[rootID].(map[string]any)
+	if !ok {
+		return
+	}
+	snapshots, _ := state["snapshots"].([]any)
+	currentID, _ := state["currentSnapshotId"].(string)
+	currentIndex := -1
+	for i, raw := range snapshots {
+		if snapshot, ok := raw.(map[string]any); ok && snapshot["id"] == currentID {
+			currentIndex = i
+			break
+		}
+	}
+	if currentIndex <= 0 {
+		return
+	}
+	current, _ := snapshots[currentIndex].(map[string]any)
+	currentMessages, _ := current["messages"].([]any)
+	if len(currentMessages) != 0 {
+		return
+	}
+	previous, ok := snapshots[currentIndex-1].(map[string]any)
+	if !ok {
+		return
+	}
+	previousID, _ := previous["id"].(string)
+	previousMessages, _ := previous["messages"].([]any)
+	if previousID == "" {
+		return
+	}
+
+	rootIndex := len(messages) - 1
+	includeRoot, _ := state["includeRoot"].(bool)
+	startIndex := rootIndex + 1
+	if includeRoot {
+		startIndex = rootIndex
+	}
+	restored := append([]map[string]any(nil), messages[:startIndex]...)
+	for _, raw := range previousMessages {
+		message, ok := raw.(map[string]any)
+		if !ok {
+			return
+		}
+		restored = append(restored, message)
+	}
+
+	state["currentSnapshotId"] = previousID
+	state["snapshots"] = append(snapshots[:currentIndex], snapshots[currentIndex+1:]...)
+	branches[rootID] = state
+	chat.Branches, err = json.Marshal(branches)
+	if err != nil {
+		return
+	}
+	if err := s.Store.ReplaceChatMessages(chatID, restored); err != nil {
+		return
+	}
+	if _, err := s.Store.SaveChat(chat, userID); err != nil {
+		slog.Error("failed to restore previous chat branch after empty regeneration", "error", err, "chat", chatID)
+	}
+}
+
 func (s *Server) handleGetVotes(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	chatID := r.PathValue("id")
@@ -870,6 +960,19 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	followStream(w, flusher, r, active, events)
 }
 
+// isModelUnavailable reports whether err is an upstream capacity error (the
+// provider has no instance ready for the requested model). These are common
+// and transient, and deserve a clearer message than a generic provider error.
+func isModelUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "status code: 503") ||
+		strings.Contains(msg, "Service Unavailable") ||
+		strings.Contains(msg, "No instances available")
+}
+
 // streamErrorMessage maps a generation error to a user-facing message. The ai
 // sentinel errors get specific copy; anything else stays generic so provider
 // internals never leak to the client.
@@ -885,8 +988,45 @@ func streamErrorMessage(err error) string {
 		return "The model stopped sending data before finishing. Please try again."
 	case errors.Is(err, ai.ErrTruncated):
 		return "The response ended unexpectedly. Please try again."
+	case isModelUnavailable(err):
+		return "The model is unavailable right now. Please try again or choose a different model."
 	default:
 		return "The model provider returned an error. Please try again."
+	}
+}
+
+// streamErrorCode maps a generation error to a stable code the UI can
+// translate. The code travels both in the SSE error event and in the
+// persisted assistant message, so the user sees the same explanation live
+// and after a reload.
+func streamErrorCode(err error) string {
+	switch {
+	case errors.Is(err, ai.ErrOutputLimit):
+		return "output_limit"
+	case errors.Is(err, ai.ErrContentFilter):
+		return "content_filter"
+	case errors.Is(err, ai.ErrEmptyResponse):
+		return "empty_response"
+	case errors.Is(err, ai.ErrIdleTimeout):
+		return "timeout"
+	case errors.Is(err, ai.ErrTruncated):
+		return "truncated"
+	}
+	if isModelUnavailable(err) {
+		return "unavailable"
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "status code: 429"), strings.Contains(msg, "rate limit"):
+		return "rate_limit"
+	case strings.Contains(msg, "status code: 401"), strings.Contains(msg, "status code: 403"), strings.Contains(msg, "Unauthorized"):
+		return "auth"
+	case strings.Contains(msg, "status code: 5"):
+		return "server"
+	case strings.Contains(msg, "timeout"), strings.Contains(msg, "deadline exceeded"):
+		return "timeout"
+	default:
+		return "provider"
 	}
 }
 
@@ -1161,6 +1301,14 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 	return messageID
 }
 
+// assistantErrorPart is the payload of the custom `data-error` message part.
+// The code is stable and translated by the client; the English message is a
+// fallback for older clients and for logs.
+type assistantErrorPart struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
 // appendAssistantMessage upserts (or replaces, on retry) the assistant
 // message in the chat_messages collection and returns the persisted title.
 // toolParts are the dynamic-tool parts (web search invocations) observed
@@ -1169,6 +1317,17 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 // upsert is serialized per chat so it never clobbers votes, branches, or
 // edits saved while the stream was running.
 func (s *Server) appendAssistantMessage(chatID, userID, messageID, text, reasoning string, toolParts []map[string]any, sourceParts []map[string]any, artifactParts []map[string]any, titleOverride ...string) string {
+	return s.persistAssistantMessage(chatID, userID, messageID, text, reasoning, toolParts, sourceParts, artifactParts, nil, titleOverride...)
+}
+
+// appendAssistantMessageWithError is the failure path: it persists the same
+// assistant message plus a `data-error` part so the failure survives a reload
+// instead of leaving an empty, unexplained bubble behind.
+func (s *Server) appendAssistantMessageWithError(chatID, userID, messageID, text, reasoning string, toolParts []map[string]any, sourceParts []map[string]any, artifactParts []map[string]any, code, message string) string {
+	return s.persistAssistantMessage(chatID, userID, messageID, text, reasoning, toolParts, sourceParts, artifactParts, &assistantErrorPart{Code: code, Message: message})
+}
+
+func (s *Server) persistAssistantMessage(chatID, userID, messageID, text, reasoning string, toolParts []map[string]any, sourceParts []map[string]any, artifactParts []map[string]any, errPart *assistantErrorPart, titleOverride ...string) string {
 	unlock := s.lockChat(chatID)
 	defer unlock()
 
@@ -1180,6 +1339,9 @@ func (s *Server) appendAssistantMessage(chatID, userID, messageID, text, reasoni
 	parts = append(parts, toolParts...)
 	parts = append(parts, artifactParts...)
 	parts = append(parts, map[string]any{"type": "text", "text": text})
+	if errPart != nil {
+		parts = append(parts, map[string]any{"type": "data-error", "data": errPart})
+	}
 	assistantMsg := map[string]any{
 		"id":        messageID,
 		"role":      "assistant",
@@ -1369,37 +1531,58 @@ func followStream(w http.ResponseWriter, flusher http.Flusher, r *http.Request, 
 		flusher.Flush()
 	}
 
+	writeEvent := func(ev streamEvent) {
+		switch ev.event {
+		case "error":
+			e := "Unknown error"
+			if ev.extra != nil {
+				if v, ok := ev.extra["error"]; ok && v != "" {
+					e = v
+				}
+			}
+			if e == "superseded" {
+				// This stream was replaced by a new generation; the client
+				// should reload messages rather than show an error.
+				return
+			}
+			// Keep the error code and the persisted message id: the client
+			// uses them to render the visible error card and to make a
+			// regeneration target the right assistant message.
+			extra := map[string]string{"error": e}
+			for _, key := range []string{"code", "assistantMessageId"} {
+				if v := ev.extra[key]; v != "" {
+					extra[key] = v
+				}
+			}
+			writeSSEEventAt(w, ev.seq, "error", extra)
+		case "finish":
+			// Handled via the done channel; ignore duplicates here.
+			return
+		default:
+			writeSSEEventAt(w, ev.seq, ev.event, ev.extra)
+		}
+		flusher.Flush()
+	}
+
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-active.done:
-			writeSSEEvent(w, "finish", nil)
-			flusher.Flush()
-			return
 		case ev := <-events:
-			switch ev.event {
-			case "error":
-				e := "Unknown error"
-				if ev.extra != nil {
-					if v, ok := ev.extra["error"]; ok && v != "" {
-						e = v
-					}
+			writeEvent(ev)
+		case <-active.done:
+			// The terminal event is emitted before done is closed, but a
+			// select may still pick done first. Drain what is already queued
+			// so a failure event is never replaced by a clean finish.
+			for {
+				select {
+				case ev := <-events:
+					writeEvent(ev)
+				default:
+					writeSSEEvent(w, "finish", nil)
+					flusher.Flush()
+					return
 				}
-				if e == "superseded" {
-					// This stream was replaced by a new generation; the
-					// client should reload messages rather than show an
-					// error. The closed done channel ends the loop with a
-					// finish event.
-					continue
-				}
-				writeSSEEventAt(w, ev.seq, "error", map[string]string{"error": e})
-				flusher.Flush()
-			case "finish":
-				// Handled via done channel; ignore duplicates here.
-			default:
-				writeSSEEventAt(w, ev.seq, ev.event, ev.extra)
-				flusher.Flush()
 			}
 		}
 	}
