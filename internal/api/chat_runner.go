@@ -51,6 +51,7 @@ type chatRunParams struct {
 	// Generation knobs from the agent bundle (nil/zero = provider defaults).
 	temperature    *float64
 	maxSteps       int
+	timeout        time.Duration
 	responseSchema string
 	// mcpRefs dispatches exposed MCP tool names to their servers.
 	mcpRefs map[string]mcpToolRef
@@ -66,6 +67,11 @@ type chatRunParams struct {
 	// active is the run's stream registry entry (set by streamChatRun);
 	// delegated runs broadcast sources/artifacts through the parent's.
 	active *activeStream
+	// timeline accumulates the run's process parts in production order
+	// (set by streamChatRun before the provider call). Delegated child
+	// runs inherit the parent's timeline, so the sources/artifacts they
+	// produce land in the parent message at the delegate step's position.
+	timeline *processTimeline
 }
 
 // chatToolOptions are the inputs of chatToolSet.
@@ -119,10 +125,11 @@ func chatToolSet(o chatToolOptions) []ai.ToolDefinition {
 
 // chatToolExec builds the tool dispatcher for a run. The web_search citation
 // callback and the update_artifact broadcast need the activeStream, so the
-// dispatcher is constructed after registration, inside the run. sourceParts
-// and artifactParts accumulate the parts persisted with the assistant
-// message.
-func (s *Server) chatToolExec(p *chatRunParams, active *activeStream, sourceParts, artifactParts *[]map[string]any) ai.ToolExecFunc {
+// dispatcher is constructed after registration, inside the run. Citations
+// and artifacts are recorded on the run's process timeline (p.timeline) at
+// the moment they are produced — during the tool's execution, right after
+// its placeholder — so they persist in production order.
+func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExecFunc {
 	return func(ctx context.Context, toolName string, input json.RawMessage) (string, error) {
 		switch toolName {
 		case "web_search":
@@ -136,12 +143,8 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream, sourcePart
 				active.broadcast("source", extra)
 				// Persisted with the assistant message so the sources
 				// survive a reload.
-				*sourceParts = append(*sourceParts, map[string]any{
-					"type":     "source-url",
-					"sourceId": fmt.Sprintf("src_%d", len(*sourceParts)+1),
-					"url":      url,
-					"title":    title,
-				})
+				p.timeline.appendSource(title, url)
+				active.setProcessParts(p.timeline.partsSnapshot())
 			})
 		case "update_artifact":
 			// The artifact is versioned in the store and broadcast so
@@ -154,16 +157,8 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream, sourcePart
 					"artifactType": upd.ArtifactType,
 					"version":      strconv.Itoa(upd.Version),
 				})
-				*artifactParts = append(*artifactParts, map[string]any{
-					"type": "data-artifact",
-					"id":   fmt.Sprintf("artpart-%s-v%d", upd.ArtifactID, upd.Version),
-					"data": map[string]any{
-						"artifactId":   upd.ArtifactID,
-						"title":        upd.Title,
-						"artifactType": upd.ArtifactType,
-						"version":      upd.Version,
-					},
-				})
+				p.timeline.appendArtifact(upd)
+				active.setProcessParts(p.timeline.partsSnapshot())
 			})
 		case "load_skill":
 			return s.execLoadSkillTool(input)
@@ -173,12 +168,8 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream, sourcePart
 					"title": title,
 					"url":   rawURL,
 				})
-				*sourceParts = append(*sourceParts, map[string]any{
-					"type":     "source-url",
-					"sourceId": fmt.Sprintf("src_%d", len(*sourceParts)+1),
-					"url":      rawURL,
-					"title":    title,
-				})
+				p.timeline.appendSource(title, rawURL)
+				active.setProcessParts(p.timeline.partsSnapshot())
 			})
 		case "delegate":
 			return s.execDelegateTool(ctx, p, input)
@@ -242,13 +233,15 @@ func (s *Server) executeChatRun(ctx context.Context, p chatRunParams) (ai.ChatSt
 func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *activeStream) (ai.ChatStreamResult, error) {
 	p.active = active
 	// Accumulate partial output locally so an error or cancel can still
-	// persist whatever was generated so far.
+	// persist whatever was generated so far. The process parts (reasoning
+	// segments, tool calls, sources, artifacts) go into one ordered
+	// timeline — see processTimeline — instead of separate buckets that
+	// were persisted grouped by type and lost their interleaving.
+	timeline := &processTimeline{}
+	p.timeline = timeline
 	var (
-		partialText, partialReasoning strings.Builder
-		toolParts                     []map[string]any
-		sourceParts                   []map[string]any
-		artifactParts                 []map[string]any
-		streamStarted                 bool
+		partialText   strings.Builder
+		streamStarted bool
 	)
 
 	// Persist the partial assistant message periodically while streaming,
@@ -261,9 +254,9 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			return
 		}
 		lastPersist = time.Now()
-		text, reasoning := active.snapshot()
-		if strings.TrimSpace(text) != "" || reasoning != "" || len(toolParts) > 0 || len(artifactParts) > 0 {
-			s.appendAssistantMessage(p.chatID, p.userID, p.assistantMessageID, text, reasoning, toolParts, sourceParts, artifactParts)
+		text, _ := active.snapshot()
+		if strings.TrimSpace(text) != "" || timeline.hasParts() {
+			s.appendAssistantMessageOrdered(p.chatID, p.userID, p.assistantMessageID, text, timeline.partsSnapshot())
 		}
 	}
 
@@ -283,7 +276,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		}
 	}
 
-	toolExec := s.chatToolExec(&p, active, &sourceParts, &artifactParts)
+	toolExec := s.chatToolExec(&p, active)
 	var approval ai.ToolApprovalFunc
 	if p.approvalHook != nil {
 		approval = p.approvalHook(active)
@@ -295,6 +288,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		System:         p.systemPrompt,
 		Temperature:    p.temperature,
 		MaxToolSteps:   p.maxSteps,
+		Timeout:        p.timeout,
 		ResponseSchema: p.responseSchema,
 		// Stable per-chat grouping key for prompt-cache affinity
 		// (prompt_cache_key on OpenAI-compat, session_id on OpenRouter).
@@ -318,31 +312,21 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 
 		switch chunk.Kind {
 		case ai.StreamChunkReasoning:
-			partialReasoning.WriteString(chunk.Text)
+			timeline.appendReasoning(chunk.Text)
 			active.append("reasoning", chunk.Text)
 		case ai.StreamChunkToolCall:
 			// Surface live tool activity: the execution stays server-side,
 			// the client only learns that a tool was invoked and with what
-			// arguments.
+			// arguments. The placeholder opens the tool's timeline slot;
+			// sources/artifacts produced while it runs land right after it.
+			timeline.openTool(chunk.ToolCallID, chunk.ToolName, chunk.Input)
 			active.broadcast("tool_call", map[string]string{
 				"name":       chunk.ToolName,
 				"toolCallId": chunk.ToolCallID,
 				"input":      chunk.Input,
 			})
 		case ai.StreamChunkToolResult:
-			part := map[string]any{
-				"type":       "dynamic-tool",
-				"toolCallId": chunk.ToolCallID,
-				"toolName":   chunk.ToolName,
-				"state":      "output-available",
-				"output":     chunk.Output,
-			}
-			if json.Valid([]byte(chunk.Input)) {
-				part["input"] = json.RawMessage(chunk.Input)
-			} else {
-				part["input"] = chunk.Input
-			}
-			toolParts = append(toolParts, part)
+			timeline.completeTool(chunk.ToolCallID, chunk.ToolName, chunk.Input, chunk.Output)
 			active.broadcast("tool_result", map[string]string{
 				"name":       chunk.ToolName,
 				"toolCallId": chunk.ToolCallID,
@@ -352,6 +336,10 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			partialText.WriteString(chunk.Text)
 			active.append("text", chunk.Text)
 		}
+		// Refresh the registry's timeline snapshot on every chunk (before
+		// persistPartial's throttle) so a client reconnecting mid-run can
+		// rebuild the steps even if the seq ring has trimmed them.
+		active.setProcessParts(timeline.partsSnapshot())
 		persistPartial()
 	})
 
@@ -369,19 +357,25 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		fullText = partialText.String()
 	}
 	if fullReasoning == "" {
-		fullReasoning = partialReasoning.String()
+		fullReasoning = timeline.reasoningText()
+	}
+	// The non-streaming provider path returns the aggregate reasoning
+	// without emitting chunks, so the timeline never saw it; seed one
+	// reasoning segment so it is not lost.
+	if !timeline.hasParts() && fullReasoning != "" {
+		timeline.appendReasoning(fullReasoning)
 	}
 
 	if err != nil {
 		// Persist the partial assistant response (if any) instead of losing it.
-		hasOutput := strings.TrimSpace(fullText) != "" || fullReasoning != "" || len(toolParts) > 0 || len(sourceParts) > 0 || len(artifactParts) > 0
+		hasOutput := strings.TrimSpace(fullText) != "" || timeline.hasParts()
 		if ctx.Err() != nil {
 			// The run itself was cancelled (Stop button, superseded by a
 			// newer generation for this chat): a clean terminal state, not
 			// a provider failure. Superseded subscribers were already
 			// released by register(); Stop observers get a finish event.
 			if hasOutput {
-				s.appendAssistantMessage(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts)
+				s.appendAssistantMessageOrdered(p.chatID, p.userID, p.assistantMessageID, fullText, timeline.partsSnapshot())
 			} else {
 				s.restorePreviousBranchAfterEmptyRegeneration(p.chatID, p.userID)
 			}
@@ -397,7 +391,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		// transcript explains itself and can be retried after a reload.
 		code := streamErrorCode(err)
 		message := streamErrorMessage(err)
-		s.appendAssistantMessageWithError(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts, code, message)
+		s.appendAssistantMessageOrderedWithError(p.chatID, p.userID, p.assistantMessageID, fullText, timeline.partsSnapshot(), code, message)
 		if !streamStarted {
 			// The provider failed before emitting its first chunk, so the
 			// run never announced its id. Send it now: the client adopts
@@ -422,10 +416,10 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	// That is just as confusing as a failure: the user would see an empty
 	// bubble (or, after a reload, nothing at all). Persist the same retryable
 	// error card instead of silently restoring the previous branch.
-	if strings.TrimSpace(fullText) == "" && fullReasoning == "" && len(toolParts) == 0 && len(sourceParts) == 0 && len(artifactParts) == 0 {
+	if strings.TrimSpace(fullText) == "" && !timeline.hasParts() {
 		code := "empty_response"
 		message := streamErrorMessage(ai.ErrEmptyResponse)
-		s.appendAssistantMessageWithError(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts, code, message)
+		s.appendAssistantMessageOrderedWithError(p.chatID, p.userID, p.assistantMessageID, fullText, timeline.partsSnapshot(), code, message)
 		if !streamStarted {
 			active.broadcast("start", map[string]string{
 				"userMessageId":      p.userMessageID,
@@ -444,7 +438,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	// The title (when the chat has none yet) is generated asynchronously after
 	// the finish event, so the client no longer waits on it. Parallel runs
 	// already started it above.
-	savedTitle := s.appendAssistantMessage(p.chatID, p.userID, p.assistantMessageID, fullText, fullReasoning, toolParts, sourceParts, artifactParts)
+	savedTitle := s.appendAssistantMessageOrdered(p.chatID, p.userID, p.assistantMessageID, fullText, timeline.partsSnapshot())
 
 	var finishExtra map[string]string
 	if savedTitle != "" {

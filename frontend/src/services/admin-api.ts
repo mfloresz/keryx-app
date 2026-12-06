@@ -290,3 +290,18 @@ export const testMcpServer = (id: string) =>
   adminFetch(`/api/admin/mcp-servers/${id}/test`, { method: "POST" }).then(
     (r) => readJson<{ tools: { name: string; description: string }[] }>(r),
   );
+
+export interface DailyQuota {
+  tokens: number;
+  source: "database" | "environment";
+  envTokens: number;
+}
+
+export const getDailyQuota = () =>
+  adminFetch("/api/admin/daily-quota").then((r) => readJson<DailyQuota>(r));
+
+export const setDailyQuota = (tokens: number) =>
+  adminFetch("/api/admin/daily-quota", {
+    method: "PUT",
+    body: JSON.stringify({ tokens }),
+  }).then((r) => readJson<DailyQuota>(r));

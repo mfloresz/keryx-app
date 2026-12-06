@@ -30,6 +30,10 @@ const artifactToolInputSchema = `{
     "content": {
       "type": "string",
       "description": "The complete artifact content (the full HTML page or Markdown document)"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters (e.g. 'Editando el documento del resumen'). Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["title", "artifactType", "content"]

@@ -49,6 +49,14 @@ type activeStream struct {
 	fullText      string
 	fullReasoning string
 
+	// processParts is the latest ordered process timeline snapshot
+	// (reasoning segments, tool calls, sources, artifacts), refreshed by
+	// the run on every chunk. It lets a reconnecting client rebuild the
+	// steps when the seq ring has already trimmed the earliest events:
+	// the snapshot path used to replay only the aggregated text/reasoning
+	// strings, silently dropping every tool call before the reload.
+	processParts []map[string]any
+
 	// pendingApproval holds the tool_approval event currently waiting for
 	// the user's answer, so a client that subscribes mid-wait sees the
 	// prompt again (see followStream). Nil when nothing is pending.
@@ -80,6 +88,39 @@ func (as *activeStream) snapshot() (text, reasoning string) {
 	as.mu.Lock()
 	defer as.mu.Unlock()
 	return as.fullText, as.fullReasoning
+}
+
+// setProcessParts stores the run's latest ordered process timeline. The
+// slice is copied; the part maps are shared with the run's timeline and
+// must be treated as read-only once stored (the run only mutates a part
+// when its tool result lands, before the next snapshot replaces it).
+func (as *activeStream) setProcessParts(parts []map[string]any) {
+	if as == nil {
+		return
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if len(parts) == 0 {
+		return
+	}
+	out := make([]map[string]any, len(parts))
+	copy(out, parts)
+	as.processParts = out
+}
+
+// processPartsSnapshot returns the latest stored process timeline.
+func (as *activeStream) processPartsSnapshot() []map[string]any {
+	if as == nil {
+		return nil
+	}
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	if len(as.processParts) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, len(as.processParts))
+	copy(out, as.processParts)
+	return out
 }
 
 func (as *activeStream) append(kind, text string) {
@@ -137,6 +178,17 @@ func (as *activeStream) subscribe() (chan streamEvent, int64) {
 	}
 	as.subscribers[ch] = struct{}{}
 	return ch, as.seq
+}
+
+// ringIsComplete reports whether the ring still holds every event since
+// seq 1 (it trims the oldest beyond eventRingCap). A replay-from-start
+// request (?sinceSeq=0) is only faithful while this holds; past it, the
+// reconnect handler falls back to synthesizing the prologue from the
+// process timeline snapshot.
+func (as *activeStream) ringIsComplete() bool {
+	as.subscribersMu.Lock()
+	defer as.subscribersMu.Unlock()
+	return len(as.events) == 0 || as.events[0].seq == 1
 }
 
 // replaySince returns the ring events with a seq greater than since, read

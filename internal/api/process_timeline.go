@@ -1,0 +1,187 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+)
+
+// processTimeline accumulates the non-text parts of an assistant message
+// (reasoning segments, tool calls, sources, artifacts) in the exact order
+// the provider produced them.
+//
+// The persisted message used to store one merged reasoning string first,
+// then every tool, so a run that thought, called a tool, thought again and
+// called another tool was reordered on reload. Keeping a single ordered
+// timeline preserves the interleaving: consecutive reasoning chunks merge
+// into one segment until a tool/source/artifact boundary starts a new one,
+// and a tool result updates its placeholder in place instead of moving it.
+type processTimeline struct {
+	mu    sync.Mutex
+	parts []map[string]any
+}
+
+func (tl *processTimeline) hasParts() bool {
+	if tl == nil {
+		return false
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	return len(tl.parts) > 0
+}
+
+// partsSnapshot returns a copy of the ordered parts slice (the maps are
+// shared; callers marshal them immediately).
+func (tl *processTimeline) partsSnapshot() []map[string]any {
+	if tl == nil {
+		return nil
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if len(tl.parts) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, len(tl.parts))
+	copy(out, tl.parts)
+	return out
+}
+
+// reasoningText joins every reasoning segment, for the non-streaming
+// fallbacks that only carry the aggregate string.
+func (tl *processTimeline) reasoningText() string {
+	if tl == nil {
+		return ""
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	var b strings.Builder
+	for _, part := range tl.parts {
+		if part["type"] == "reasoning" {
+			if text, ok := part["text"].(string); ok {
+				b.WriteString(text)
+			}
+		}
+	}
+	return b.String()
+}
+
+// appendReasoning merges the chunk into the open reasoning segment, or
+// starts a new segment when the last part is something else (a tool, a
+// source, an artifact): that boundary is what keeps successive thinking
+// blocks separate in the persisted transcript.
+func (tl *processTimeline) appendReasoning(text string) {
+	if tl == nil || text == "" {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if n := len(tl.parts); n > 0 && tl.parts[n-1]["type"] == "reasoning" {
+		prev, _ := tl.parts[n-1]["text"].(string)
+		tl.parts[n-1]["text"] = prev + text
+		return
+	}
+	tl.parts = append(tl.parts, map[string]any{
+		"type": "reasoning",
+		"text": text,
+	})
+}
+
+// parseToolInput mirrors the persisted shape: valid JSON arguments stay
+// structured, anything else travels as the raw string.
+func parseToolInput(raw string) any {
+	if json.Valid([]byte(raw)) {
+		return json.RawMessage(raw)
+	}
+	return raw
+}
+
+// openTool appends the placeholder for a tool that is about to run, so the
+// partial persistence shows it (and following sources/artifacts land after
+// it) while it executes; completeTool fills the result in place.
+func (tl *processTimeline) openTool(toolCallID, toolName, input string) {
+	if tl == nil {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.parts = append(tl.parts, map[string]any{
+		"type":       "dynamic-tool",
+		"toolCallId": toolCallID,
+		"toolName":   toolName,
+		"state":      "input-available",
+		"input":      parseToolInput(input),
+	})
+}
+
+// completeTool records the output on the placeholder opened by openTool.
+// When no placeholder exists (a tool that only ever reported a result),
+// the finished part is appended at the current position.
+func (tl *processTimeline) completeTool(toolCallID, toolName, input, output string) {
+	if tl == nil {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	for _, part := range tl.parts {
+		if part["type"] == "dynamic-tool" && part["toolCallId"] == toolCallID {
+			part["state"] = "output-available"
+			part["output"] = output
+			if part["toolName"] == nil || part["toolName"] == "" {
+				part["toolName"] = toolName
+			}
+			return
+		}
+	}
+	tl.parts = append(tl.parts, map[string]any{
+		"type":       "dynamic-tool",
+		"toolCallId": toolCallID,
+		"toolName":   toolName,
+		"state":      "output-available",
+		"input":      parseToolInput(input),
+		"output":     output,
+	})
+}
+
+// appendSource records one citation at the current timeline position
+// (during a tool execution, i.e. right after that tool's placeholder, so
+// the UI can badge it under the step that produced it).
+func (tl *processTimeline) appendSource(title, url string) {
+	if tl == nil {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	n := 0
+	for _, part := range tl.parts {
+		if part["type"] == "source-url" {
+			n++
+		}
+	}
+	tl.parts = append(tl.parts, map[string]any{
+		"type":     "source-url",
+		"sourceId": fmt.Sprintf("src_%d", n+1),
+		"url":      url,
+		"title":    title,
+	})
+}
+
+// appendArtifact records one published artifact version at the current
+// position, as a data-artifact part.
+func (tl *processTimeline) appendArtifact(upd artifactUpdate) {
+	if tl == nil {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	tl.parts = append(tl.parts, map[string]any{
+		"type": "data-artifact",
+		"id":   fmt.Sprintf("artpart-%s-v%d", upd.ArtifactID, upd.Version),
+		"data": map[string]any{
+			"artifactId":   upd.ArtifactID,
+			"title":        upd.Title,
+			"artifactType": upd.ArtifactType,
+			"version":      upd.Version,
+		},
+	})
+}

@@ -83,6 +83,10 @@ const searchToolInputSchema = `{
     "query": {
       "type": "string",
       "description": "The search query to look up on the web"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters (e.g. 'Buscando el natalicio de Benito Juárez'). Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["query"]

@@ -28,6 +28,10 @@ const delegateToolInputSchema = `{
     "task": {
       "type": "string",
       "description": "The self-contained subtask for that agent, including all context it needs"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters (e.g. 'Delegando la revisión del capítulo'). Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["agent_id", "task"]
@@ -75,6 +79,16 @@ func (s *Server) resolveAgentPublicModelID(id string) (string, bool) {
 		return id, true
 	}
 	return "", false
+}
+
+// delegateStepsFor resolves a delegated sub-agent's step cap: the child
+// agent's own setting wins; otherwise the subtask is unlimited like other
+// agent work (the parent run's timeout still bounds the whole tree).
+func delegateStepsFor(child *store.Agent) int {
+	if child.MaxSteps > 0 {
+		return child.MaxSteps
+	}
+	return -1
 }
 
 type delegateInput struct {
@@ -153,9 +167,12 @@ func (s *Server) execDelegateTool(ctx context.Context, p *chatRunParams, input j
 		knowledgeFiles:  childKnowledge,
 		active:          p.active,
 		extraUsage:      p.extraUsage,
+		// The child's sources/artifacts are recorded on the parent's
+		// timeline (at the delegate step's position) instead of local
+		// slices that were discarded, so they survive a reload.
+		timeline: p.timeline,
 	}
-	var sourceParts, artifactParts []map[string]any
-	childExec := s.chatToolExec(&childParams, p.active, &sourceParts, &artifactParts)
+	childExec := s.chatToolExec(&childParams, p.active)
 	tools := chatToolSet(chatToolOptions{
 		webSearchActive: webSearchActive,
 		fetchURL:        childFetch,
@@ -171,7 +188,7 @@ func (s *Server) execDelegateTool(ctx context.Context, p *chatRunParams, input j
 		Messages:     []ai.ChatMessage{{Role: "user", Content: params.Task}},
 		System:       systemPrompt,
 		Temperature:  child.Temperature,
-		MaxToolSteps: child.MaxSteps,
+		MaxToolSteps: delegateStepsFor(child),
 		Tools:        tools,
 		ToolExec:     childExec,
 	}, nil)

@@ -1,4 +1,4 @@
-import { getToolName, type UIMessage } from "ai";
+import { type UIMessage } from "ai";
 import {
   AlertTriangleIcon,
   BotIcon,
@@ -29,6 +29,7 @@ import {
   AttachmentMedia,
   AttachmentTitle,
 } from "#/components/ui/attachment";
+import { Badge } from "#/components/ui/badge";
 import { Bubble, BubbleContent } from "#/components/ui/bubble";
 import { Button } from "#/components/ui/button";
 import {
@@ -55,8 +56,14 @@ import {
 import { getChatErrorText } from "#/utils/chat-errors";
 import {
   extractModelArtifacts,
+  modelArtifactFromPart,
   type ModelArtifact,
 } from "#/utils/html-artifacts";
+import {
+  describeToolCall,
+  readToolName,
+  type ToolLabelPhase,
+} from "#/utils/tool-labels";
 
 export interface ChatMessageItemProps {
   message: UIMessage;
@@ -114,70 +121,44 @@ function readErrorData(
 }
 
 /**
- * Delay before a finished reasoning block folds itself away.
+ * One step of the chain of thought: a reasoning segment, a tool call, or
+ * an artifact announcement, in the order the model produced them.
  */
-const AUTO_COLLAPSE_DELAY = 1000;
+type ToolStepData = {
+  toolCallId?: string;
+  toolName: string;
+  state: string;
+  input?: unknown;
+  output?: unknown;
+  approval?: {
+    id: string;
+    approved?: boolean;
+    requestReason?: string;
+  };
+  /** Citations that followed this tool part (search/fetch steps). */
+  sources: Array<{ key: string; title: string; url?: string }>;
+};
 
-/**
- * Reads the tool name from a tool part.
- *
- * The SDK stores live tool calls as static parts ("tool-read_file"), where
- * the name lives in the type, and persisted calls as dynamic parts, where
- * it lives in the toolName field. The SDK helper covers both shapes.
- */
-function readToolName(part: unknown): string {
-  const tool = part as Parameters<typeof getToolName>[0];
-  try {
-    return getToolName(tool);
-  } catch {
-    return "tool";
+type ProcessStep =
+  | { kind: "reasoning"; key: string; text: string }
+  | { kind: "tool"; key: string; tool: ToolStepData }
+  | { kind: "artifact"; key: string; artifact: ModelArtifact };
+
+function toolStepStatus(tool: ToolStepData): "running" | "error" | "done" {
+  if (tool.state === "output-error") return "error";
+  if (tool.state === "output-available" || tool.approval?.approved === false) {
+    return "done";
   }
+  return "running";
 }
 
-/**
- * Reasoning is rendered as a collapsible Trace line: "Thinking" while it
- * streams, then the accumulated text on demand.
- *
- * The block auto-collapses a moment after the model stops thinking, so a
- * finished answer is not buried under the reasoning that produced it.
- */
-function ReasoningPart({ text, running }: { text: string; running: boolean }) {
-  const { t } = useI18n();
-  // While the model is thinking the trace stays open; once it is done it
-  // folds away on its own and the user can reopen it.
-  const [open, setOpen] = React.useState(running);
-  const wasRunning = React.useRef(running);
-
-  React.useEffect(() => {
-    if (wasRunning.current && !running) {
-      const timer = setTimeout(() => setOpen(false), AUTO_COLLAPSE_DELAY);
-      wasRunning.current = false;
-      return () => clearTimeout(timer);
-    }
-    wasRunning.current = running;
-  }, [running]);
-
-  const line = (
-    <TraceLine status={running ? "running" : undefined}>
-      <TraceIcon>
-        <BotIcon />
-      </TraceIcon>
-      <TraceTitle>
-        {running ? t("chat.thinking") : t("message.thought")}
-      </TraceTitle>
-    </TraceLine>
-  );
-
-  if (!text) return line;
-
-  return (
-    <TraceCollapsible open={open} onOpenChange={setOpen}>
-      <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
-      <TraceCollapsibleContent className="text-sm whitespace-pre-wrap text-muted-foreground">
-        {text}
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
-  );
+function hostnameOf(url?: string): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname || null;
+  } catch {
+    return null;
+  }
 }
 
 function ToolPart({
@@ -186,6 +167,7 @@ function ToolPart({
   input,
   output,
   approval,
+  sources,
   onApproval,
 }: {
   toolName: string;
@@ -197,6 +179,7 @@ function ToolPart({
     approved?: boolean;
     requestReason?: string;
   };
+  sources?: Array<{ key: string; title: string; url?: string }>;
   onApproval?: (payload: { approvalId: string; approved: boolean }) => void;
 }) {
   const { t } = useI18n();
@@ -207,6 +190,14 @@ function ToolPart({
   // The user refused: the SDK records the refusal on the approval, so the
   // state can be "approval-responded" or already carry the denial output.
   const wasDenied = approval?.approved === false;
+  // Descriptive, input-derived wording ("Buscando «…»", "Leyó a.md") in
+  // the matching tense; approval/denial keep the raw tool name because
+  // their templates read as "{name} needs approval" / "{name} denied".
+  const phase: ToolLabelPhase = isError
+    ? "failed"
+    : isDone
+      ? "done"
+      : "running";
 
   return (
     <Trace>
@@ -221,11 +212,7 @@ function ToolPart({
             ? t("chat.tools.awaitingApproval", { name: toolName })
             : wasDenied
               ? t("chat.tools.denied", { name: toolName })
-              : isError
-                ? t("chat.tools.failed", { name: toolName })
-                : isDone
-                  ? toolName
-                  : t("chat.tools.running", { name: toolName })}
+              : describeToolCall({ toolName, input, phase, t })}
         </TraceTitle>
       </TraceLine>
 
@@ -278,7 +265,239 @@ function ToolPart({
           {typeof input === "string" ? input : JSON.stringify(input, null, 2)}
         </pre>
       ) : null}
+      {sources && sources.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5" data-slot="tool-sources">
+          {sources.map((source) => (
+            <Badge key={source.key} variant="secondary">
+              {hostnameOf(source.url) ?? source.title}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
       <span className="sr-only">{t("chat.tools.label")}</span>
+    </Trace>
+  );
+}
+
+/**
+ * A reasoning segment as its own collapsible step, like the blocks before
+ * the chain of thought existed: two expansions to read it (the CoT, then
+ * this step). Always collapsed by default — including the segment that
+ * is streaming right now, whose shimmering "Thinking…" title shows it is
+ * live without dumping paragraphs into the transcript. `keepMounted`
+ * preserves the user's own toggle when the CoT summary closes/reopens.
+ */
+function ReasoningStep({ text, running }: { text: string; running: boolean }) {
+  const { t } = useI18n();
+  const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
+  const open = userOpen ?? false;
+
+  return (
+    <TraceCollapsible open={open} onOpenChange={setUserOpen}>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={running ? "running" : undefined}>
+          <TraceIcon>
+            <BotIcon />
+          </TraceIcon>
+          <TraceTitle>
+            {running ? t("chat.thinking") : t("message.thought")}
+          </TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent
+        keepMounted
+        className="text-sm whitespace-pre-wrap text-muted-foreground"
+      >
+        {text}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  );
+}
+
+/**
+ * One step line inside the chain of thought. Reasoning steps are nested
+ * collapsibles (ReasoningStep); tool steps reuse ToolPart; artifact
+ * steps announce the published document (the actionable card still
+ * renders below the CoT).
+ */
+function ChainStep({
+  step,
+  running,
+  onToolApproval,
+}: {
+  step: ProcessStep;
+  running: boolean;
+  onToolApproval?: ChatMessageItemProps["onToolApproval"];
+}) {
+  const { t } = useI18n();
+
+  if (step.kind === "reasoning") {
+    return <ReasoningStep text={step.text} running={running} />;
+  }
+
+  if (step.kind === "artifact") {
+    const Icon =
+      step.artifact.type === "markdown" ? FileTextIcon : FileCode2Icon;
+    const label = t("chat.tools.editedArtifact", {
+      title: step.artifact.title,
+    });
+    return (
+      <TraceLine>
+        <TraceIcon>
+          <Icon />
+        </TraceIcon>
+        <TraceTitle title={`${label} · v${step.artifact.version}`}>
+          {label} · v{step.artifact.version}
+        </TraceTitle>
+      </TraceLine>
+    );
+  }
+
+  return (
+    <ToolPart
+      toolName={step.tool.toolName}
+      state={step.tool.state}
+      input={step.tool.input}
+      output={step.tool.output}
+      approval={step.tool.approval}
+      sources={step.tool.sources}
+      onApproval={onToolApproval}
+    />
+  );
+}
+
+/**
+ * Chain of thought: one collapsible summary over every process step the
+ * model took (reasoning, tool calls, artifacts), in production order.
+ *
+ * Collapsed by default — always. It never auto-expands on its own (not
+ * while streaming either): expanding is the user's call, and the summary
+ * line already names the current action while collapsed. The single
+ * exception is a tool waiting for approval, which forces it open (the
+ * approve/deny buttons live inside and the run is blocked on them).
+ * `keepMounted` keeps each step's own open state (e.g. a tool result)
+ * when the summary closes.
+ *
+ * "Finished" is a property of the stream, not of the steps: between a
+ * tool result landing and the model's next chunk there is a pause where
+ * every step is done but the run is still going (no final text yet, no
+ * interruption). Those pauses must keep the running state — a generic
+ * "Working…" — instead of flashing the checkmark and a step count.
+ */
+function ChainOfThought({
+  steps,
+  isStreaming,
+  hasText,
+  onToolApproval,
+}: {
+  steps: ProcessStep[];
+  isStreaming?: boolean;
+  hasText: boolean;
+  onToolApproval?: ChatMessageItemProps["onToolApproval"];
+}) {
+  const { t } = useI18n();
+  const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
+
+  const isStepRunning = (step: ProcessStep, index: number): boolean => {
+    if (step.kind === "tool") return toolStepStatus(step.tool) === "running";
+    if (step.kind === "reasoning") {
+      return Boolean(isStreaming) && !hasText && index === steps.length - 1;
+    }
+    return false;
+  };
+
+  const anyRunning = steps.some(isStepRunning);
+  const anyFailed = steps.some(
+    (step) => step.kind === "tool" && toolStepStatus(step.tool) === "error",
+  );
+  const awaitingApproval = steps.some(
+    (step) =>
+      step.kind === "tool" &&
+      step.tool.state === "approval-requested" &&
+      !step.tool.approval?.approved,
+  );
+  // Still generating the work phase: streaming and the final answer has
+  // not started. Covers the pauses between steps where no step is
+  // individually running (see the component doc above).
+  const generating = Boolean(isStreaming) && !hasText;
+  const inProgress = anyRunning || generating;
+
+  // The summary says what is happening: the last running step's action,
+  // or — when finished — how many steps the run took.
+  let summary: string;
+  if (anyRunning) {
+    let runningStep: ProcessStep | undefined;
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (isStepRunning(steps[i]!, i)) {
+        runningStep = steps[i];
+        break;
+      }
+    }
+    if (runningStep?.kind === "tool") {
+      summary =
+        runningStep.tool.state === "approval-requested" &&
+        !runningStep.tool.approval?.approved
+          ? t("chat.tools.awaitingApproval", {
+              name: runningStep.tool.toolName,
+            })
+          : describeToolCall({
+              toolName: runningStep.tool.toolName,
+              input: runningStep.tool.input,
+              phase: "running",
+              t,
+            });
+    } else {
+      summary = t("chat.thinking");
+    }
+  } else if (generating) {
+    // Pause between steps: the last tool answered and the model has not
+    // spoken yet. Still working — not done, and nothing failed.
+    summary = t("chat.working");
+  } else if (anyFailed) {
+    summary =
+      steps.length === 1
+        ? t("message.stepFailedOne")
+        : t("message.stepsFailed", { count: steps.length });
+  } else {
+    summary =
+      steps.length === 1
+        ? t("message.stepDoneOne")
+        : t("message.stepsDone", { count: steps.length });
+  }
+
+  const open = awaitingApproval || (userOpen ?? false);
+  const SummaryIcon = inProgress
+    ? BotIcon
+    : anyFailed
+      ? AlertTriangleIcon
+      : CheckIcon;
+
+  return (
+    <Trace data-slot="chain-of-thought">
+      <TraceCollapsible open={open} onOpenChange={setUserOpen}>
+        <TraceCollapsibleTrigger>
+          <TraceLine
+            status={inProgress ? "running" : anyFailed ? "error" : undefined}
+          >
+            <TraceIcon>
+              <SummaryIcon />
+            </TraceIcon>
+            <TraceTitle>{summary}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent keepMounted>
+          <Trace>
+            {steps.map((step, index) => (
+              <ChainStep
+                key={step.key}
+                step={step}
+                running={isStepRunning(step, index)}
+                onToolApproval={onToolApproval}
+              />
+            ))}
+          </Trace>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
     </Trace>
   );
 }
@@ -414,16 +633,87 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const [copied, setCopied] = React.useState(false);
 
   const text = getMessageText(message);
-  // Reasoning blocks are kept apart: the model can think, call a tool and
-  // then think again, and each block is its own collapsible row.
-  const reasoningBlocks = message.parts
-    .filter((p) => p.type === "reasoning")
-    .map((p) => ("text" in p ? (p.text ?? "") : ""))
-    .filter((t) => t.trim().length > 0);
-  const tools = message.parts.filter(
-    (p) => p.type === "dynamic-tool" || p.type.startsWith("tool-"),
-  );
-  const files = message.parts.filter((p) => p.type === "file");
+  const allParts = Array.isArray(message.parts) ? message.parts : [];
+  // One pass over the parts, in production order: the model can think,
+  // call a tool, think again and call another tool, and the chain of
+  // thought must keep that interleaving — grouping by type here is what
+  // used to reorder every thinking block above every tool call. Sources
+  // that directly follow a search/fetch step are badged under it; any
+  // other source (e.g. legacy persisted order, sources before tools)
+  // keeps the standalone list below the answer.
+  const steps: ProcessStep[] = [];
+  const legacySources: Array<{ key: string; title: string; url?: string }> = [];
+  allParts.forEach((part, index) => {
+    if (part.type === "reasoning") {
+      const reasoningText = "text" in part ? (part.text ?? "") : "";
+      if (reasoningText.trim().length > 0) {
+        steps.push({
+          kind: "reasoning",
+          key: `reasoning-${index}`,
+          text: reasoningText,
+        });
+      }
+      return;
+    }
+    if (part.type === "dynamic-tool" || part.type.startsWith("tool-")) {
+      const tool = part as {
+        toolCallId?: string;
+        state?: string;
+        input?: unknown;
+        output?: unknown;
+        approval?: ToolStepData["approval"];
+      };
+      steps.push({
+        kind: "tool",
+        key: tool.toolCallId ?? `tool-${index}`,
+        tool: {
+          toolCallId: tool.toolCallId,
+          toolName: readToolName(part),
+          state: tool.state ?? "input-available",
+          input: tool.input,
+          output: tool.output,
+          approval: tool.approval,
+          sources: [],
+        },
+      });
+      return;
+    }
+    if (part.type === "data-artifact") {
+      const artifact = modelArtifactFromPart(part);
+      if (artifact) {
+        steps.push({
+          kind: "artifact",
+          key: `artifact-${index}-${artifact.key}-v${artifact.version}`,
+          artifact,
+        });
+      }
+      return;
+    }
+    if (part.type === "source-url" || part.type === "source-document") {
+      const source = part as {
+        sourceId: string;
+        url?: string;
+        title?: string;
+        filename?: string;
+      };
+      const entry = {
+        key: source.sourceId,
+        title: source.title ?? source.filename ?? source.sourceId,
+        url: source.url,
+      };
+      const last = steps[steps.length - 1];
+      if (
+        last?.kind === "tool" &&
+        (last.tool.toolName === "web_search" ||
+          last.tool.toolName === "fetch_url")
+      ) {
+        last.tool.sources.push(entry);
+      } else {
+        legacySources.push(entry);
+      }
+    }
+  });
+  const files = allParts.filter((p) => p.type === "file");
   // Artifacts the model published with update_artifact. Their content is
   // versioned in the backend, so the message only carries the announcement.
   // Deduped by artifactId (keeping the newest version): a run that calls
@@ -433,10 +723,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const artifacts = extractModelArtifacts([
     { id: message.id, parts: message.parts },
   ]);
-  const sources = message.parts.filter(
-    (p) => p.type === "source-url" || p.type === "source-document",
-  );
-  const errors = message.parts
+  const errors = allParts
     .filter((p) => p.type === "data-error")
     .map(readErrorData)
     .filter((data): data is { code?: string; message?: string } =>
@@ -472,43 +759,14 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
       ) : null}
 
       <MessageContent>
-        {reasoningBlocks.map((block, index) => (
-          <ReasoningPart
-            key={`reasoning-${index}`}
-            text={block}
-            running={
-              Boolean(isStreaming) &&
-              !text &&
-              index === reasoningBlocks.length - 1
-            }
+        {steps.length > 0 ? (
+          <ChainOfThought
+            steps={steps}
+            isStreaming={isStreaming}
+            hasText={Boolean(text)}
+            onToolApproval={onToolApproval}
           />
-        ))}
-
-        {tools.map((part, index) => {
-          const tool = part as {
-            toolCallId?: string;
-            toolName?: string;
-            state?: string;
-            input?: unknown;
-            output?: unknown;
-            approval?: {
-              id: string;
-              approved?: boolean;
-              requestReason?: string;
-            };
-          };
-          return (
-            <ToolPart
-              key={tool.toolCallId ?? index}
-              toolName={readToolName(part)}
-              state={tool.state ?? "input-available"}
-              input={tool.input}
-              output={tool.output}
-              approval={tool.approval}
-              onApproval={onToolApproval}
-            />
-          );
-        })}
+        ) : null}
 
         {artifacts.length > 0 ? (
           <div className="space-y-2">
@@ -585,24 +843,8 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
           />
         ))}
 
-        {sources.length > 0 ? (
-          <SourcesList
-            sources={sources.map((part) => {
-              const source = part as {
-                type: string;
-                sourceId: string;
-                url?: string;
-                title?: string;
-                mediaType?: string;
-                filename?: string;
-              };
-              return {
-                key: source.sourceId,
-                title: source.title ?? source.filename ?? source.sourceId,
-                url: source.url,
-              };
-            })}
-          />
+        {legacySources.length > 0 ? (
+          <SourcesList sources={legacySources} />
         ) : null}
 
         {branch ? (

@@ -14,14 +14,6 @@ import { randomUUID } from "#/shared/uuid";
 interface KeryxChatTransportOptions {
   api: string;
   headers?: () => Promise<Record<string, string>>;
-  /**
-   * How much assistant text the client already has when a reconnect
-   * happens, as the `since` cursor so the backend only streams the
-   * remainder instead of replaying everything (which would duplicate the
-   * partial message). Must be counted in UTF-8 BYTES (Go string length),
-   * not JS `.length` — see chat.$id.tsx.
-   */
-  resumeTextLength?: number;
 }
 
 // parseMaybeJSON turns tool payloads into objects when they are valid JSON
@@ -54,7 +46,6 @@ function mergeHeaders(
 export class KeryxChatTransport implements ChatTransport<UIMessage> {
   private api: string;
   private getHeaders: () => Promise<Record<string, string>>;
-  private resumeTextLength?: number;
   /**
    * Sequence cursor of the most recent SSE event of the current run
    * (from the `id:` line, falling back to `data.seq`). Zero until the
@@ -66,7 +57,6 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
   constructor(options: KeryxChatTransportOptions) {
     this.api = options.api;
     this.getHeaders = options.headers ?? (async () => ({}));
-    this.resumeTextLength = options.resumeTextLength;
   }
 
   async sendMessages(options: {
@@ -278,19 +268,16 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
 
     let response: Response;
     try {
-      // `since` tells the backend how much assistant text the client
-      // already has, so it streams only the remainder. Per-request body
-      // wins (submit-time reconnects); otherwise the length captured from
-      // the rehydrated transcript at construction time; else full replay.
-      const bodySince = (options.body as any)?.sinceTextLength;
-      const since =
-        typeof bodySince === "number"
-          ? Math.max(0, Math.floor(bodySince))
-          : typeof this.resumeTextLength === "number" &&
-              this.resumeTextLength >= 0
-            ? Math.floor(this.resumeTextLength)
-            : 0;
-      response = await fetch(`${this.api}?since=${since}`, {
+      // Replay from the start of the run (sinceSeq=0): a fresh transport
+      // has no seq cursor, and the SDK rebuilds the resumed message from
+      // this stream — so the backend must resend every step in order
+      // (reasoning segments, tool calls/results, sources, artifacts,
+      // text), not just the accumulated strings. The old `since=<chars>`
+      // probe only ever replayed text/reasoning snapshots, which silently
+      // dropped every tool call from before the reload. If the backend's
+      // event ring has trimmed the earliest events, it falls back to a
+      // timeline prologue with the same ordering.
+      response = await fetch(`${this.api}?sinceSeq=0`, {
         method: "GET",
         headers: mergedHeaders,
         signal: options.abortSignal,

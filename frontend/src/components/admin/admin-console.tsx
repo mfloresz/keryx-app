@@ -40,6 +40,7 @@ import {
   deleteAdminInvitation,
   deleteMcpServer,
   deleteProviderKey,
+  getDailyQuota,
   deletePromptOverride,
   getModelPresets,
   getPromptOverrides,
@@ -55,6 +56,7 @@ import {
   setModelPreset,
   setPromptOverride,
   setTitleGenerationPolicy,
+  setDailyQuota,
   setWebSearchConfig,
   testMcpServer,
   updateAdminAgent,
@@ -63,6 +65,7 @@ import {
   updateAdminUserRole,
   upsertProviderKey,
   type CatalogModel,
+  type DailyQuota,
   type McpServerInfo,
   type GlobalAgent,
   type ModelPreset,
@@ -109,6 +112,10 @@ export function AdminConsole() {
   const prompts = useQuery({
     queryKey: ["admin", "prompts"],
     queryFn: getPromptOverrides,
+  });
+  const dailyQuota = useQuery({
+    queryKey: ["admin", "daily-quota"],
+    queryFn: getDailyQuota,
   });
   const mcpServers = useQuery({
     queryKey: ["admin", "mcp-servers"],
@@ -238,6 +245,11 @@ export function AdminConsole() {
           servers={mcpServers.data ?? []}
           isLoading={mcpServers.isLoading}
           onChanged={() => invalidate([["admin", "mcp-servers"]])}
+        />
+        <DailyQuotaCard
+          quota={dailyQuota.data}
+          isLoading={dailyQuota.isLoading}
+          onChanged={() => invalidate([["admin", "daily-quota"]])}
         />
       </TabsContent>
 
@@ -1634,6 +1646,90 @@ function McpServersCard({
           {isAdding ? t("app.loading") : t("admin.mcp.add")}
         </Button>
       </div>
+    </section>
+  );
+}
+
+/** Daily token quota card (connections tab): persisted setting with env fallback. */
+function DailyQuotaCard({
+  quota,
+  isLoading,
+  onChanged,
+}: {
+  quota: DailyQuota | undefined;
+  isLoading: boolean;
+  onChanged: () => void | Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = React.useState("");
+  const [isSaving, setIsSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    if (quota) setDraft(String(quota.tokens));
+  }, [quota?.tokens, quota?.source]);
+
+  async function handleSave() {
+    const tokens = Number(draft);
+    if (!Number.isInteger(tokens) || tokens < 0) {
+      toast.error(t("admin.dailyQuota.invalid"));
+      return;
+    }
+    setIsSaving(true);
+    try {
+      await setDailyQuota(tokens);
+      toast.success(t("admin.dailyQuota.saved"));
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.dailyQuota.saveFailed"),
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-lg border p-4">
+      <div>
+        <h2 className="font-medium">{t("admin.dailyQuota.title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("admin.dailyQuota.description")}
+        </p>
+      </div>
+      {isLoading ? (
+        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="daily-quota-tokens">
+              {t("admin.dailyQuota.tokensLabel")}
+            </Label>
+            <Input
+              id="daily-quota-tokens"
+              type="number"
+              min={0}
+              step={1000}
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              className="w-44"
+            />
+            <Button
+              type="button"
+              disabled={isSaving}
+              onClick={() => void handleSave()}
+            >
+              {isSaving ? t("app.loading") : t("admin.dailyQuota.save")}
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {quota?.source === "database"
+              ? t("admin.dailyQuota.sourceDatabase")
+              : t("admin.dailyQuota.sourceEnv", {
+                  tokens: quota?.envTokens ?? 0,
+                })}
+          </p>
+        </div>
+      )}
     </section>
   );
 }

@@ -116,6 +116,10 @@ const searchKnowledgeToolInputSchema = `{
     "query": {
       "type": "string",
       "description": "Search terms matching the information needed from the agent's knowledge files"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["query"]

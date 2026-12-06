@@ -983,6 +983,10 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if ag != nil {
 		params.temperature = ag.Temperature
 		params.maxSteps = ag.MaxSteps
+		if params.maxSteps <= 0 {
+			params.maxSteps = -1 // agent chats: no step cap (time/quota bound)
+		}
+		params.timeout = 30 * time.Minute
 	}
 
 	// Register the stream so clients that navigate away or reload can
@@ -1370,9 +1374,6 @@ func (s *Server) appendAssistantMessageWithError(chatID, userID, messageID, text
 }
 
 func (s *Server) persistAssistantMessage(chatID, userID, messageID, text, reasoning string, toolParts []map[string]any, sourceParts []map[string]any, artifactParts []map[string]any, errPart *assistantErrorPart, titleOverride ...string) string {
-	unlock := s.lockChat(chatID)
-	defer unlock()
-
 	parts := []map[string]any{}
 	if reasoning != "" {
 		parts = append(parts, map[string]any{"type": "reasoning", "text": reasoning})
@@ -1380,6 +1381,31 @@ func (s *Server) persistAssistantMessage(chatID, userID, messageID, text, reason
 	parts = append(parts, sourceParts...)
 	parts = append(parts, toolParts...)
 	parts = append(parts, artifactParts...)
+	return s.persistAssistantMessageParts(chatID, userID, messageID, text, parts, errPart, titleOverride...)
+}
+
+// appendAssistantMessageOrdered persists an assistant message whose
+// process parts (reasoning segments, tool calls, sources, artifacts) are
+// already in the order the provider produced them. The final text part
+// still goes last: it is the answer the timeline led up to.
+func (s *Server) appendAssistantMessageOrdered(chatID, userID, messageID, text string, processParts []map[string]any, titleOverride ...string) string {
+	return s.persistAssistantMessageParts(chatID, userID, messageID, text, processParts, nil, titleOverride...)
+}
+
+// appendAssistantMessageOrderedWithError is the ordered failure path: same
+// timeline plus a `data-error` part so the failure survives a reload.
+func (s *Server) appendAssistantMessageOrderedWithError(chatID, userID, messageID, text string, processParts []map[string]any, code, message string) string {
+	return s.persistAssistantMessageParts(chatID, userID, messageID, text, processParts, &assistantErrorPart{Code: code, Message: message})
+}
+
+// persistAssistantMessageParts upserts the assistant message built from
+// processParts (in order), the final text part and an optional error part.
+func (s *Server) persistAssistantMessageParts(chatID, userID, messageID, text string, processParts []map[string]any, errPart *assistantErrorPart, titleOverride ...string) string {
+	unlock := s.lockChat(chatID)
+	defer unlock()
+
+	parts := make([]map[string]any, 0, len(processParts)+2)
+	parts = append(parts, processParts...)
 	parts = append(parts, map[string]any{"type": "text", "text": text})
 	if errPart != nil {
 		parts = append(parts, map[string]any{"type": "data-error", "data": errPart})
@@ -1428,10 +1454,13 @@ func (s *Server) persistAssistantMessage(chatID, userID, messageID, text, reason
 
 // handleReconnectStream lets a client rejoin an in-progress chat stream
 // (after navigating away, reloading the page, or opening the chat in
-// another tab). It replays the text generated so far as a single snapshot
-// event, then forwards live chunks until the stream finishes. Responds
-// 204 when no active stream exists for the chat, so the client knows to
-// just load the persisted messages.
+// another tab). A client with a seq cursor (or a fresh one asking for
+// sinceSeq=0) gets the ordered event log replayed — every step, in
+// order — then live chunks until the stream finishes. Clients on the
+// legacy char cursor get a snapshot prologue synthesized from the
+// process timeline (or, failing that, the aggregated text/reasoning).
+// Responds 204 when no active stream exists for the chat, so the client
+// knows to just load the persisted messages.
 func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	chatID := r.PathValue("id")
@@ -1459,6 +1488,17 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 	// is replayed, which avoids duplicating text the client loaded from
 	// the store. `sinceSeq` is the alternative resume mechanism: the client
 	// replays the stream's seq-numbered event log from where it left off.
+	// An explicit `sinceSeq=0` means "from the start of the run": a fresh
+	// page load has no seq cursor, and replaying the whole log (reasoning
+	// segments, tool calls and results, sources, artifacts, text — in
+	// order) is what rebuilds the steps that happened before the reload.
+	// The AI SDK discards the store-loaded message on resume unless a tool
+	// part is in a resumable state, so the char-snapshot path alone lost
+	// every pre-reload tool call. Replay-from-start is only faithful while
+	// the ring has not trimmed the earliest events; past that, the client
+	// falls through to the snapshot path below, whose prologue is now
+	// synthesized from the process timeline instead of the aggregated
+	// reasoning string.
 	since := 0
 	if v := r.URL.Query().Get("since"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -1466,11 +1506,13 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sinceSeq := int64(0)
+	_, hasSinceSeq := r.URL.Query()["sinceSeq"]
 	if v := r.URL.Query().Get("sinceSeq"); v != "" {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
 			sinceSeq = n
 		}
 	}
+	useReplay := hasSinceSeq && (sinceSeq > 0 || active.ringIsComplete())
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1479,11 +1521,11 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	// sinceSeq path: replay the seq-numbered event log from where the client
-	// left off, then hand over to the shared live follow. Events emitted
-	// after the subscribe above carry a seq greater than the captured
-	// high-water mark and arrive through the channel instead, so there is no
-	// gap and no overlap.
-	if sinceSeq > 0 {
+	// left off (or from the start, for sinceSeq=0), then hand over to the
+	// shared live follow. Events emitted after the subscribe above carry a
+	// seq greater than the captured high-water mark and arrive through the
+	// channel instead, so there is no gap and no overlap.
+	if useReplay {
 		events, highWater := active.subscribe()
 		defer active.unsubscribe(events)
 
@@ -1532,10 +1574,27 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 	} else {
 		text = ""
 	}
-	// A client that already has text implicitly has all reasoning emitted
-	// before it, so only replay reasoning for fresh clients (since == 0).
-	if since == 0 && reasoning != "" {
-		writeSSEEvent(w, "reasoning_snapshot", map[string]string{"text": reasoning})
+	// Prologue from the ordered process timeline when available (fresh
+	// clients only, since == 0 — same guard the reasoning snapshot always
+	// had): reasoning segments and tool calls replay in production order
+	// instead of one aggregated reasoning blob with every tool dropped.
+	// Subscribed-before-snapshot ordering keeps the cut consistent: parts
+	// included here predate the snapshot, anything after arrives live.
+	useTimeline := false
+	if since == 0 {
+		if processParts := active.processPartsSnapshot(); len(processParts) > 0 {
+			for _, ev := range timelinePrologueEvents(processParts) {
+				writeSSEEvent(w, ev.event, ev.extra)
+			}
+			useTimeline = true
+		}
+	}
+	if !useTimeline {
+		// A client that already has text implicitly has all reasoning
+		// emitted before it, so only replay reasoning for fresh clients.
+		if since == 0 && reasoning != "" {
+			writeSSEEvent(w, "reasoning_snapshot", map[string]string{"text": reasoning})
+		}
 	}
 	if text != "" {
 		writeSSEEvent(w, "text_snapshot", map[string]string{"text": text})
@@ -1555,6 +1614,112 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 	// Live phase: shared with POST /api/chats/{id}/stream, whose observer
 	// subscribes before the run starts and follows the same loop.
 	followStream(w, flusher, r, active, events)
+}
+
+// timelinePrologueEvents converts the persisted process timeline into the
+// SSE events that rebuild it on a reconnecting client, in order: a
+// reasoning segment becomes one reasoning event (the transport closes it
+// at the next tool_call, preserving segmentation), a completed tool
+// becomes a tool_call/tool_result pair, a running one just the call, and
+// sources/artifacts become their announcement events. The events carry no
+// seq (written without an id line): the live follow that appends them
+// carries the real seqs the ring replay relies on.
+func timelinePrologueEvents(parts []map[string]any) []streamEvent {
+	events := make([]streamEvent, 0, len(parts))
+	// Tool results are deferred until the next reasoning/tool boundary:
+	// sources and artifacts produced during a tool's execution sit between
+	// its call and its result in the timeline (and on the live wire), so
+	// emitting the result immediately would reorder them.
+	var pendingResults []streamEvent
+	flushResults := func() {
+		events = append(events, pendingResults...)
+		pendingResults = nil
+	}
+	for _, part := range parts {
+		switch part["type"] {
+		case "reasoning":
+			if text, ok := part["text"].(string); ok && text != "" {
+				flushResults()
+				events = append(events, streamEvent{
+					event: "reasoning",
+					extra: map[string]string{"text": text},
+				})
+			}
+		case "dynamic-tool":
+			flushResults()
+			extra := map[string]string{
+				"name":       prologueStringField(part, "toolName"),
+				"toolCallId": prologueStringField(part, "toolCallId"),
+				"input":      prologueValueString(part["input"]),
+			}
+			events = append(events, streamEvent{event: "tool_call", extra: extra})
+			if output, ok := part["output"]; ok && output != nil {
+				pendingResults = append(pendingResults, streamEvent{
+					event: "tool_result",
+					extra: map[string]string{
+						"name":       extra["name"],
+						"toolCallId": extra["toolCallId"],
+						"output":     prologueValueString(output),
+					},
+				})
+			}
+		case "source-url":
+			events = append(events, streamEvent{
+				event: "source",
+				extra: map[string]string{
+					"title":    prologueStringField(part, "title"),
+					"url":      prologueStringField(part, "url"),
+					"sourceId": prologueStringField(part, "sourceId"),
+				},
+			})
+		case "data-artifact":
+			data, _ := part["data"].(map[string]any)
+			version := prologueValueString(data["version"])
+			if version == "" {
+				version = "1"
+			}
+			events = append(events, streamEvent{
+				event: "artifact",
+				extra: map[string]string{
+					"artifactId":   prologueStringField(data, "artifactId"),
+					"title":        prologueStringField(data, "title"),
+					"artifactType": prologueStringField(data, "artifactType"),
+					"version":      version,
+				},
+			})
+		}
+	}
+	flushResults()
+	return events
+}
+
+func prologueStringField(part map[string]any, key string) string {
+	if part == nil {
+		return ""
+	}
+	if value, ok := part[key].(string); ok {
+		return value
+	}
+	return ""
+}
+
+// prologueValueString renders a timeline value the way the live stream
+// would have carried it: strings verbatim (tool outputs and inputs are
+// text on the wire; the transport re-parses JSON inputs), everything else
+// as JSON (structured inputs, artifact versions).
+func prologueValueString(v any) string {
+	switch value := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return value
+	default:
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return fmt.Sprint(value)
+		}
+		return string(encoded)
+	}
 }
 
 // followStream forwards live stream events to an SSE observer until the run

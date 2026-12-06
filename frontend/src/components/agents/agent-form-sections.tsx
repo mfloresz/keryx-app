@@ -200,7 +200,7 @@ export function GenerationSection({
             id="agent-max-steps"
             type="number"
             min={1}
-            max={32}
+            max={64}
             step={1}
             value={maxSteps}
             onChange={(event) => onMaxStepsChange(event.target.value)}

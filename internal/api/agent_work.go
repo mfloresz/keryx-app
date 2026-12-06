@@ -21,13 +21,13 @@ import (
 
 // workRun carries one durable execution.
 type workRun struct {
-	ownerID      string
-	ag           *store.Agent
-	chat         *store.ChatRecord
-	messages     []ai.ChatMessage
+	ownerID       string
+	ag            *store.Agent
+	chat          *store.ChatRecord
+	messages      []ai.ChatMessage
 	userMessageID string
-	allowWrite   bool
-	outputSchema string
+	allowWrite    bool
+	outputSchema  string
 	// interactive runs (manual tasks) get the approval hook for writes and
 	// destructive MCP tools; unattended runs (scheduled) deny writes
 	// unless allowWrite and never include destructive MCP tools.
@@ -127,7 +127,8 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 			mcpDefs:         mcpDefs,
 		}),
 		temperature:        ag.Temperature,
-		maxSteps:           ag.MaxSteps,
+		maxSteps:           taskStepsFor(ag),
+		timeout:            taskRunTimeout,
 		responseSchema:     w.outputSchema,
 		mcpRefs:            mcpRefs,
 		extraUsage:         &ai.Usage{},
@@ -152,6 +153,20 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 		runErr = fmt.Errorf("output is not valid JSON matching the configured schema")
 	}
 	return result, assistantMessageID, runErr
+}
+
+// taskRunTimeout bounds one durable task execution end to end. Tasks have
+// no step cap (deep research can need 100+ turns), so time is the bound
+// together with the daily token quota.
+const taskRunTimeout = 2 * time.Hour
+
+// taskStepsFor resolves the step cap for a durable run: the agent's own
+// explicit setting wins; otherwise the run is unlimited (-1).
+func taskStepsFor(ag *store.Agent) int {
+	if ag != nil && ag.MaxSteps > 0 {
+		return ag.MaxSteps
+	}
+	return -1
 }
 
 // chatHistoryMessages converts a chat's stored UI messages into provider

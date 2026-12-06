@@ -1,12 +1,7 @@
 import * as React from "react";
 
 import { Spinner } from "#/components/ui/spinner";
-import {
-  Trace,
-  TraceIcon,
-  TraceLine,
-  TraceTitle,
-} from "#/components/ui/trace";
+import { Trace, TraceIcon, TraceLine, TraceTitle } from "#/components/ui/trace";
 import { useI18n } from "#/i18n";
 
 /**
@@ -45,6 +40,11 @@ export interface ThinkingIndicatorProps {
   status?: string;
   /** Tool currently running, if any; replaces the rotating phrase. */
   toolName?: string | null;
+  /**
+   * Descriptive label of the running tool (from utils/tool-labels),
+   * e.g. "Buscando «…»". Takes precedence over toolName and the phrases.
+   */
+  toolLabel?: string | null;
   className?: string;
 }
 
@@ -56,13 +56,14 @@ export interface ThinkingIndicatorProps {
 export function ThinkingIndicator({
   status,
   toolName,
+  toolLabel,
   className,
 }: ThinkingIndicatorProps) {
   const { t } = useI18n();
   const reducedMotion = useReducedMotion();
   const [index, setIndex] = React.useState(0);
 
-  const rotating = !toolName && !reducedMotion;
+  const rotating = !toolLabel && !toolName && !reducedMotion;
 
   React.useEffect(() => {
     if (!rotating) return;
@@ -76,9 +77,11 @@ export function ThinkingIndicator({
     return null;
   }
 
-  const label = toolName
-    ? t("chat.tools.running", { name: toolName })
-    : t(PHRASES[index] ?? PHRASES[0]!);
+  const label =
+    toolLabel ??
+    (toolName
+      ? t("chat.tools.running", { name: toolName })
+      : t(PHRASES[index] ?? PHRASES[0]!));
 
   return (
     <Trace className={className}>

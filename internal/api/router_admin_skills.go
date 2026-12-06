@@ -143,6 +143,10 @@ const loadSkillToolInputSchema = `{
     "path": {
       "type": "string",
       "description": "Optional bundled resource file of the skill (e.g. 'templates/email.md'); omit to load the skill instructions"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["name"]

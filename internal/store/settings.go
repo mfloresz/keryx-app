@@ -32,6 +32,7 @@ const (
 	SkillFilesCollection            = "skill_files"
 	UserMemoriesCollection          = "user_memories"
 	AgentTasksCollection            = "agent_tasks"
+	DailyQuotaConfigCollection      = "daily_quota_config"
 )
 
 // Chat kinds: "" (plain quick chat), agent home thread, or a task thread.

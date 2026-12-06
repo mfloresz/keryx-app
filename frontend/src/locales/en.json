@@ -194,8 +194,8 @@
       "temperature": "Temperature",
       "temperaturePlaceholder": "Provider default",
       "maxSteps": "Max tool steps",
-      "maxStepsPlaceholder": "Default",
-      "hint": "Pinned model, temperature and loop cap for runs of this agent. Leave empty to use the chat's settings."
+      "maxStepsPlaceholder": "Unlimited",
+      "hint": "Pinned model and temperature for runs of this agent. Max tool steps empty means no step limit — time and token quota bound the run instead."
     },
     "tasks": {
       "title": "Tasks",
@@ -281,6 +281,7 @@
     "attachmentConvertError": "The document could not be converted to text, so it was not attached.",
     "addPhotosOrFiles": "Add photos or files",
     "thinking": "Thinking...",
+    "working": "Working…",
     "thinkingIdle": "Connecting ideas...",
     "thinkingPonder": "Pondering the question...",
     "thinkingDraft": "Drafting a response...",
@@ -329,12 +330,41 @@
       "label": "Tool calls",
       "running": "{name} running…",
       "failed": "{name} failed",
+      "failedAction": "Failed: {action}",
       "denied": "{name} denied",
       "result": "Result",
       "awaitingApproval": "{name} needs your approval",
       "approvalDescription": "The agent wants to run {name}.",
       "approve": "Approve",
-      "deny": "Deny"
+      "deny": "Deny",
+      "searchingFor": "Searching for “{query}”…",
+      "searchedFor": "Searched for “{query}”",
+      "searchingKnowledgeFor": "Searching the knowledge base for “{query}”…",
+      "searchedKnowledgeFor": "Searched the knowledge base for “{query}”",
+      "openingSource": "Opening {host}…",
+      "openedSource": "Read {host}",
+      "editingArtifact": "Editing the document “{title}”…",
+      "editedArtifact": "Edited the document “{title}”",
+      "readingFile": "Reading {path}",
+      "readFile": "Read {path}",
+      "writingFile": "Writing {path}",
+      "wroteFile": "Wrote {path}",
+      "editingFile": "Editing {path}",
+      "editedFile": "Edited {path}",
+      "listingFiles": "Listing the project files",
+      "listedFiles": "Listed the project files",
+      "globbingFiles": "Looking for files matching “{pattern}”…",
+      "globbedFiles": "Looked for files matching “{pattern}”",
+      "searchingInProject": "Searching the project for “{pattern}”…",
+      "searchedInProject": "Searched the project for “{pattern}”",
+      "loadingSkill": "Loading the {name} skill…",
+      "loadedSkill": "Loaded the {name} skill",
+      "delegatingTo": "Delegating to {agent}…",
+      "delegatedTo": "Delegated to {agent}",
+      "remembering": "Saving a memory…",
+      "remembered": "Saved a memory",
+      "recallingMemory": "Checking memory…",
+      "recalledMemory": "Checked memory"
     },
     "attachFiles": "Attach files",
     "addTools": "Add tools",
@@ -373,7 +403,11 @@
     "reload": "Reload preview",
     "editDescription": "Edit your message and resend it to continue the conversation.",
     "sources": "sources",
-    "thought": "Thought"
+    "thought": "Thought",
+    "stepsDone": "Completed {count} steps",
+    "stepDoneOne": "Completed 1 step",
+    "stepsFailed": "Failed after {count} steps",
+    "stepFailedOne": "Failed after 1 step"
   },
   "artifact": {
     "openPanel": "Artifacts ({count})",
@@ -634,6 +668,17 @@
       "testFailed": "Connection failed",
       "toolsFound": "Tools",
       "empty": "No MCP servers yet."
+    },
+    "dailyQuota": {
+      "title": "Daily token quota",
+      "description": "Maximum tokens each user can consume per day across chats and tasks. 0 means unlimited. Takes effect immediately.",
+      "tokensLabel": "Tokens per day",
+      "save": "Save",
+      "saved": "Daily quota saved",
+      "saveFailed": "Failed to save daily quota",
+      "invalid": "Enter a whole number of 0 or more (0 = unlimited)",
+      "sourceDatabase": "Managed here (database setting).",
+      "sourceEnv": "Coming from the DAILY_TOKEN_QUOTA environment variable ({tokens}). Saving here overrides it."
     }
   },
   "auth": {

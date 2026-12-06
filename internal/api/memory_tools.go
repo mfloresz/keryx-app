@@ -31,10 +31,18 @@ const recallMemoryToolInputSchema = `{
     "query": {
       "type": "string",
       "description": "Search terms for memories about a topic"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["query"]
 }`
+
+// Note: remember deliberately has no "label" property — a user-visible
+// summary there would invite leaking the private fact being saved into
+// the timeline. The UI always shows a generic label for it.
 
 func buildRememberToolDefinition() ai.ToolDefinition {
 	return ai.ToolDefinition{

@@ -120,6 +120,9 @@ func (s *Store) EnsureSchema() error {
 	if err := s.ensureTitleGenerationPolicyCollection(); err != nil {
 		return fmt.Errorf("ensure title generation policy: %w", err)
 	}
+	if err := s.ensureDailyQuotaCollection(); err != nil {
+		return fmt.Errorf("ensure daily quota config: %w", err)
+	}
 	if err := s.ensureWebSearchConfigCollection(); err != nil {
 		return fmt.Errorf("ensure web search config: %w", err)
 	}

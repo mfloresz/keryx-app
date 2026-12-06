@@ -224,8 +224,9 @@ type ChatRequest struct {
 	Timeout   time.Duration `json:"timeout,omitempty"`
 	// Temperature is the sampling temperature; nil = provider default.
 	Temperature *float64 `json:"temperature,omitempty"`
-	// MaxToolSteps caps the model→tool loop iterations for this request
-	// (<=0 = default maxToolSteps). Set per agent.
+	// MaxToolSteps caps the model→tool loop iterations for this request:
+	// 0 = provider default, <0 = unlimited (bounded by timeout/quota).
+	// Set per agent.
 	MaxToolSteps int `json:"maxToolSteps,omitempty"`
 	// ResponseSchema is a JSON Schema the answer must match, sent as
 	// response_format json_schema when set. Empty = free-form text.
@@ -279,16 +280,23 @@ var idleChunkTimeout = 120 * time.Second
 // (generous enough for thinking models plus several tool round-trips).
 const totalLoopBudget = 10 * time.Minute
 
-// maxToolSteps bounds the model→tool→model loop within a single request.
-// The previous engine capped it at 5; 8 leaves room for deeper research
-// flows (search → read → refine → search …) without enabling runaway loops.
-// A request may override it (per-agent setting) up to a hard ceiling.
-const maxToolSteps = 8
+// maxToolSteps is the default loop cap for plain quick chats (no agent).
+// Agent runs and durable tasks pass MaxToolSteps < 0 for no step cap at
+// all (rakazo-style: bounded by time, token quota and context, not by a
+// step count — a deep-research task may legitimately need 100+ turns).
+const maxToolSteps = 16
 
-const maxToolStepsCeiling = 32
+const maxToolStepsCeiling = 64
+
+// maxToolStepsUnlimited is the effective cap when a caller passes a
+// negative MaxToolSteps: no step limit, only the request timeout.
+const maxToolStepsUnlimited = 1 << 30
 
 // stepsFor resolves the effective loop cap for a request.
 func stepsFor(req ChatRequest) int {
+	if req.MaxToolSteps < 0 {
+		return maxToolStepsUnlimited
+	}
 	if req.MaxToolSteps > 0 {
 		if req.MaxToolSteps > maxToolStepsCeiling {
 			return maxToolStepsCeiling

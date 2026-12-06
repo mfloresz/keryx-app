@@ -50,6 +50,10 @@ const fetchURLToolInputSchema = `{
     "max_chars": {
       "type": "integer",
       "description": "Optional cap on returned characters (default 60000, max 200000)"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters (e.g. 'Leyendo la página de Wikipedia'). Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["url"]

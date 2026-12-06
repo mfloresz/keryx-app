@@ -27,8 +27,10 @@ function renderMessage(
 }
 
 describe("ChatMessageItem", () => {
-  it("shows the tool name for a live (static) tool part", () => {
-    // The SDK represents live tool calls as "tool-<name>" parts.
+  it("describes a live (static) tool part from its input", () => {
+    // The SDK represents live tool calls as "tool-<name>" parts. The step
+    // line derives its wording from the input ("Read a.md"), not the raw
+    // tool name.
     const { container } = renderMessage([
       {
         type: "tool-read_file",
@@ -39,11 +41,11 @@ describe("ChatMessageItem", () => {
       },
     ]);
 
-    expect(container.textContent).toContain("read_file");
+    expect(container.textContent).toContain("Read a.md");
     expect(container.textContent).not.toContain("toolrunning");
   });
 
-  it("shows the tool name for a persisted (dynamic) tool part", () => {
+  it("describes a persisted (dynamic) tool part from its input", () => {
     const { container } = renderMessage([
       {
         type: "dynamic-tool",
@@ -55,7 +57,7 @@ describe("ChatMessageItem", () => {
       },
     ]);
 
-    expect(container.textContent).toContain("read_file");
+    expect(container.textContent).toContain("Read a.md");
   });
 
   it("keeps the reasoning collapsed once the model stops thinking", async () => {
@@ -97,32 +99,196 @@ describe("ChatMessageItem", () => {
       </I18nProvider>,
     );
 
-    // The label switches to the finished wording.
-    expect(container.textContent).toContain("Thought");
+    // The summary switches to the finished wording and the chain folds.
+    expect(container.textContent).toContain("Completed 1 step");
   });
 
-  it("renders each reasoning block separately", async () => {
+  it("renders each reasoning block as its own step inside one chain", async () => {
     const { container } = renderMessage([
       { type: "reasoning", text: "primera reflexion", state: "done" },
       { type: "reasoning", text: "segunda reflexion", state: "done" },
       { type: "text", text: "Respuesta", state: "done" },
     ]);
 
-    // Two separate collapsible rows, not one merged block.
-    const triggers = container.querySelectorAll(
+    // A single chain-of-thought collapsible, not one row per block.
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    expect(chain).not.toBeNull();
+    const trigger = chain?.querySelector(
       "[data-slot=trace-collapsible-trigger]",
-    );
-    expect(triggers).toHaveLength(2);
+    ) as HTMLButtonElement;
+    expect(trigger.textContent).toContain("Completed 2 steps");
 
-    // Each row keeps its own text: expanding one reveals only its block.
-    const first = triggers[0] as HTMLButtonElement;
-    fireEvent.click(first);
-
-    const expanded = container.querySelector(
+    // Expanding reveals both blocks, in order, as separate steps.
+    fireEvent.click(trigger);
+    const expanded = chain?.querySelector(
       "[data-slot=trace-collapsible-content]",
     );
-    expect(expanded?.textContent).toContain("primera reflexion");
-    expect(expanded?.textContent).not.toContain("segunda reflexion");
+    const text = expanded?.textContent ?? "";
+    expect(text.indexOf("primera reflexion")).toBeLessThan(
+      text.indexOf("segunda reflexion"),
+    );
+  });
+
+  it("keeps thinking and tool calls interleaved in production order", () => {
+    const { container } = renderMessage([
+      { type: "reasoning", text: "primera reflexion", state: "done" },
+      {
+        type: "tool-web_search",
+        toolCallId: "c1",
+        state: "output-available",
+        input: { query: "natalicio de Benito Juárez" },
+        output: "resultados",
+      },
+      { type: "reasoning", text: "segunda reflexion", state: "done" },
+      {
+        type: "tool-fetch_url",
+        toolCallId: "c2",
+        state: "output-available",
+        input: { url: "https://es.wikipedia.org/wiki/Benito_Juárez" },
+        output: "contenido",
+      },
+      { type: "text", text: "Respuesta final", state: "done" },
+    ]);
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    const trigger = chain?.querySelector(
+      "[data-slot=trace-collapsible-trigger]",
+    ) as HTMLButtonElement;
+    // Collapsed by default once finished, with the step count as summary.
+    expect(trigger.textContent).toContain("Completed 4 steps");
+    expect(trigger.getAttribute("aria-expanded")).not.toBe("true");
+
+    fireEvent.click(trigger);
+    const expanded = chain?.querySelector(
+      "[data-slot=trace-collapsible-content]",
+    );
+    const text = expanded?.textContent ?? "";
+    const order = [
+      text.indexOf("primera reflexion"),
+      text.indexOf("natalicio de Benito Juárez"),
+      text.indexOf("segunda reflexion"),
+      text.indexOf("es.wikipedia.org"),
+    ];
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("names the running action in the summary while streaming", () => {
+    const { container } = renderMessage(
+      [
+        { type: "reasoning", text: "pensando", state: "done" },
+        {
+          type: "tool-web_search",
+          toolCallId: "c1",
+          state: "input-available",
+          input: { query: "natalicio de Benito Juárez" },
+        },
+      ],
+      { isStreaming: true },
+    );
+
+    const trigger = container.querySelector(
+      "[data-slot=trace-collapsible-trigger]",
+    );
+    expect(trigger?.textContent).toContain("natalicio de Benito Juárez");
+    expect(trigger?.textContent).toContain("Searching");
+  });
+
+  it("stays in the working state during pauses between steps", () => {
+    // Every step is done and the final answer has not started, but the
+    // stream is still live (the model is about to speak again): the
+    // summary must not flash the finished checkmark/step count. The
+    // chain also stays collapsed — it only opens on the user's click.
+    const { container } = renderMessage(
+      [
+        { type: "reasoning", text: "pensando", state: "done" },
+        {
+          type: "tool-web_search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { query: "clima" },
+          output: "resultados",
+        },
+      ],
+      { isStreaming: true },
+    );
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    const trigger = chain?.querySelector(
+      "[data-slot=trace-collapsible-trigger]",
+    ) as HTMLButtonElement;
+    expect(trigger.textContent).toContain("Working…");
+    expect(trigger.textContent).not.toContain("Completed");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    const line = trigger.querySelector("[data-slot=trace-line]");
+    expect(line?.getAttribute("data-status")).toBe("running");
+  });
+
+  it("collapses each reasoning step inside the expanded chain", () => {
+    const { container } = renderMessage([
+      { type: "reasoning", text: "reflexion larga", state: "done" },
+      { type: "text", text: "Respuesta", state: "done" },
+    ]);
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    const triggers = chain?.querySelectorAll(
+      "[data-slot=trace-collapsible-trigger]",
+    );
+    // Header first, then the reasoning step's own trigger.
+    const header = triggers?.[0] as HTMLButtonElement;
+    const reasoningTrigger = triggers?.[1] as HTMLButtonElement;
+    expect(header).toBeDefined();
+    expect(reasoningTrigger).toBeDefined();
+
+    fireEvent.click(header);
+    expect(reasoningTrigger.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(reasoningTrigger);
+    expect(reasoningTrigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("badges the sources a search step produced, inside the step", () => {
+    const { container } = renderMessage([
+      {
+        type: "dynamic-tool",
+        toolCallId: "c1",
+        toolName: "web_search",
+        state: "output-available",
+        input: { query: "clima" },
+        output: "resultados",
+      },
+      {
+        type: "source-url",
+        sourceId: "src_1",
+        url: "https://example.com/clima",
+        title: "Clima hoy",
+      },
+      { type: "text", text: "Respuesta", state: "done" },
+    ]);
+
+    const badges = container.querySelector("[data-slot=tool-sources]");
+    expect(badges?.textContent).toContain("example.com");
+    // Not duplicated in the standalone sources list below the answer.
+    expect(container.textContent?.match(/example\.com/g)).toHaveLength(1);
+  });
+
+  it("prefers the model-provided label for a step", () => {
+    const { container } = renderMessage([
+      {
+        type: "dynamic-tool",
+        toolCallId: "c1",
+        toolName: "read_file",
+        state: "output-available",
+        input: {
+          path: "personajes/ana.md",
+          label: "Revisando el capítulo de Ana",
+        },
+        output: "contenido",
+      },
+      { type: "text", text: "Respuesta", state: "done" },
+    ]);
+
+    expect(container.textContent).toContain("Revisando el capítulo de Ana");
   });
 
   it("shows the approval prompt for a tool awaiting consent", () => {

@@ -640,4 +640,57 @@ describe("KeryxChatTransport", () => {
 
     fetchSpy.mockRestore();
   });
+
+  it("reconnects replaying the whole run so earlier steps keep their order", async () => {
+    // Page-reload resume: a fresh transport has no seq cursor, so it asks
+    // for sinceSeq=0 and the backend replays the full ordered log. The
+    // rebuilt message must contain the pre-reload reasoning segments and
+    // tool call/result interleaved, instead of only the latest thought.
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      sseResponse([
+        JSON.stringify({ type: "start", assistantMessageId: "msg_1" }),
+        JSON.stringify({ type: "reasoning", text: "antes" }),
+        JSON.stringify({
+          type: "tool_call",
+          toolCallId: "c1",
+          name: "web_search",
+          input: JSON.stringify({ query: "clima" }),
+        }),
+        JSON.stringify({
+          type: "tool_result",
+          toolCallId: "c1",
+          name: "web_search",
+          output: "soleado",
+        }),
+        JSON.stringify({ type: "reasoning", text: "después" }),
+        JSON.stringify({ type: "text", text: "respuesta" }),
+        JSON.stringify({ type: "finish" }),
+      ]) as unknown as Response,
+    );
+    const transport = new KeryxChatTransport({ api: "/api/chats/x/stream" });
+
+    const stream = await transport.reconnectToStream({ chatId: "x" });
+    expect(stream).not.toBeNull();
+    const chunks = await collect(stream as never);
+
+    expect(fetchSpy.mock.calls[0][0]).toBe("/api/chats/x/stream?sinceSeq=0");
+    const types = chunks.map((c) => c.type);
+    const idx = (type: string, from = 0) => types.indexOf(type, from);
+    const reasoningStart = idx("reasoning-start");
+    const reasoningEnd = idx("reasoning-end");
+    const toolInput = idx("tool-input-available");
+    const toolOutput = idx("tool-output-available");
+    const secondReasoning = idx("reasoning-start", reasoningStart + 1);
+    expect(reasoningStart).toBeGreaterThanOrEqual(0);
+    expect(reasoningEnd).toBeGreaterThan(reasoningStart);
+    expect(toolInput).toBeGreaterThan(reasoningEnd);
+    expect(toolOutput).toBeGreaterThan(toolInput);
+    expect(secondReasoning).toBeGreaterThan(toolOutput);
+    const deltas = chunks
+      .filter((c) => c.type === "reasoning-delta")
+      .map((c) => c.delta);
+    expect(deltas).toEqual(["antes", "después"]);
+
+    fetchSpy.mockRestore();
+  });
 });

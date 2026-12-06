@@ -38,10 +38,11 @@ type Agent struct {
 	ModelID string `json:"modelId,omitempty"`
 	// Temperature is the sampling temperature (nil = provider default).
 	Temperature *float64 `json:"temperature,omitempty"`
-	// MaxSteps caps the model→tool loop iterations (0 = server default).
-	MaxSteps int `json:"maxSteps,omitempty"`
-	CreatedAt      string      `json:"createdAt,omitempty"`
-	UpdatedAt      string      `json:"updatedAt,omitempty"`
+	// MaxSteps caps the model→tool loop iterations (0 = unlimited for
+	// agent/task runs; an explicit positive value caps them).
+	MaxSteps  int    `json:"maxSteps,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 const maxAgentsPerUser = 50
@@ -122,7 +123,7 @@ func validateAgentGeneration(ag *Agent) error {
 	if ag.Temperature != nil && (*ag.Temperature < 0 || *ag.Temperature > 2) {
 		return ErrInvalid
 	}
-	if ag.MaxSteps < 0 || ag.MaxSteps > 32 {
+	if ag.MaxSteps < 0 || ag.MaxSteps > 64 {
 		return ErrInvalid
 	}
 	return nil

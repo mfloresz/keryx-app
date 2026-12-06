@@ -194,8 +194,8 @@
       "temperature": "Temperatura",
       "temperaturePlaceholder": "Del proveedor",
       "maxSteps": "Pasos máx. de herramientas",
-      "maxStepsPlaceholder": "Por defecto",
-      "hint": "Modelo, temperatura y límite de pasos fijados para las ejecuciones de este agente. Déjalo vacío para usar los ajustes del chat."
+      "maxStepsPlaceholder": "Sin límite",
+      "hint": "Modelo y temperatura fijados para las ejecuciones de este agente. Pasos máx. vacío significa sin límite de pasos: acotan el tiempo y la cuota de tokens."
     },
     "tasks": {
       "title": "Tareas",
@@ -280,6 +280,7 @@
     "attachmentNoTextLayer": "Este PDF no contiene texto extraible (puede estar escaneado). Adjunta un PDF con capa de texto.",
     "attachmentConvertError": "No se pudo convertir el documento a texto, por lo que no se adjuntó.",
     "thinking": "Pensando...",
+    "working": "Trabajando…",
     "thinkingIdle": "Conectando ideas...",
     "thinkingPonder": "Reflexionando sobre la pregunta...",
     "thinkingDraft": "Redactando una respuesta...",
@@ -329,12 +330,41 @@
       "label": "Llamadas a herramientas",
       "running": "{name} en ejecución…",
       "failed": "{name} falló",
+      "failedAction": "Falló: {action}",
       "denied": "{name} denegado",
       "result": "Resultado",
       "awaitingApproval": "{name} necesita tu aprobación",
       "approvalDescription": "El agente quiere ejecutar {name}.",
       "approve": "Aprobar",
-      "deny": "Denegar"
+      "deny": "Denegar",
+      "searchingFor": "Buscando «{query}»…",
+      "searchedFor": "Buscó «{query}»",
+      "searchingKnowledgeFor": "Buscando en la base de conocimiento «{query}»…",
+      "searchedKnowledgeFor": "Buscó en la base de conocimiento «{query}»",
+      "openingSource": "Abriendo {host}…",
+      "openedSource": "Leyó {host}",
+      "editingArtifact": "Editando el documento «{title}»…",
+      "editedArtifact": "Editó el documento «{title}»",
+      "readingFile": "Leyendo {path}",
+      "readFile": "Leyó {path}",
+      "writingFile": "Escribiendo {path}",
+      "wroteFile": "Escribió {path}",
+      "editingFile": "Editando {path}",
+      "editedFile": "Editó {path}",
+      "listingFiles": "Listando los archivos del proyecto",
+      "listedFiles": "Listó los archivos del proyecto",
+      "globbingFiles": "Buscando archivos «{pattern}»…",
+      "globbedFiles": "Buscó archivos «{pattern}»",
+      "searchingInProject": "Buscando «{pattern}» en el proyecto…",
+      "searchedInProject": "Buscó «{pattern}» en el proyecto",
+      "loadingSkill": "Cargando la skill {name}…",
+      "loadedSkill": "Cargó la skill {name}",
+      "delegatingTo": "Delegando en {agent}…",
+      "delegatedTo": "Delegó en {agent}",
+      "remembering": "Guardando un recuerdo…",
+      "remembered": "Guardó un recuerdo",
+      "recallingMemory": "Consultando la memoria…",
+      "recalledMemory": "Consultó la memoria"
     },
     "attachFiles": "Adjuntar archivos",
     "addTools": "Añadir herramientas",
@@ -373,7 +403,11 @@
     "reload": "Recargar vista previa",
     "editDescription": "Edita tu mensaje y envíalo de nuevo para continuar la conversación.",
     "sources": "fuentes",
-    "thought": "Razonamiento"
+    "thought": "Razonamiento",
+    "stepsDone": "Realizó {count} pasos",
+    "stepDoneOne": "Realizó 1 paso",
+    "stepsFailed": "Falló tras {count} pasos",
+    "stepFailedOne": "Falló tras 1 paso"
   },
   "artifact": {
     "openPanel": "Artefactos ({count})",
@@ -634,6 +668,17 @@
       "testFailed": "Conexión fallida",
       "toolsFound": "Herramientas",
       "empty": "Todavía no hay servidores MCP."
+    },
+    "dailyQuota": {
+      "title": "Cuota diaria de tokens",
+      "description": "Máximo de tokens que cada usuario puede consumir al día entre chats y tareas. 0 significa sin límite. Se aplica de inmediato.",
+      "tokensLabel": "Tokens por día",
+      "save": "Guardar",
+      "saved": "Cuota diaria guardada",
+      "saveFailed": "No se pudo guardar la cuota diaria",
+      "invalid": "Introduce un entero mayor o igual a 0 (0 = sin límite)",
+      "sourceDatabase": "Gestionada aquí (ajuste en base de datos).",
+      "sourceEnv": "Viene de la variable de entorno DAILY_TOKEN_QUOTA ({tokens}). Al guardar aquí dejarás de usarla."
     }
   },
   "auth": {

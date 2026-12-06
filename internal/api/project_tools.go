@@ -24,6 +24,10 @@ const lsToolInputSchema = `{
     "path": {
       "type": "string",
       "description": "Optional path prefix to filter by (e.g. 'personajes')"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   }
 }`
@@ -42,6 +46,10 @@ const readFileToolInputSchema = `{
     "limit": {
       "type": "integer",
       "description": "Number of lines to read (default 200, max 1000)"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["path"]
@@ -57,6 +65,10 @@ const writeFileToolInputSchema = `{
     "content": {
       "type": "string",
       "description": "Full text content to write; overwrites the file if it exists"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["path", "content"]
@@ -80,6 +92,10 @@ const editFileToolInputSchema = `{
     "replace_all": {
       "type": "boolean",
       "description": "Replace every occurrence instead of requiring a unique match"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["path", "old_string", "new_string"]
@@ -91,6 +107,10 @@ const globToolInputSchema = `{
     "pattern": {
       "type": "string",
       "description": "Glob pattern relative to the project root, e.g. '**/*.md', 'personajes/*'"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["pattern"]
@@ -110,6 +130,10 @@ const grepToolInputSchema = `{
     "case_insensitive": {
       "type": "boolean",
       "description": "Ignore case when matching (default false)"
+    },
+    "label": {
+      "type": "string",
+      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["pattern"]

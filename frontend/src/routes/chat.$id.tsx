@@ -8,12 +8,12 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import type { FileUIPart, UIMessage } from "ai";
-import * as React from "react";
 import { PanelRightIcon } from "lucide-react";
+import * as React from "react";
 import { toast } from "sonner";
 
-import { ArtifactPanel } from "#/components/artifacts/artifact-panel";
 import { AgentPanelBody } from "#/components/agents/agent-panel";
+import { ArtifactPanel } from "#/components/artifacts/artifact-panel";
 import { ChatMessageItem } from "#/components/chat/chat-message-item";
 import { ChatPromptInput } from "#/components/chat/chat-prompt-input";
 import { ThinkingIndicator } from "#/components/chat/thinking-indicator";
@@ -43,8 +43,8 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "#/components/ui/message-scroller";
-import { Spinner } from "#/components/ui/spinner";
 import { Sheet, SheetContent, SheetTitle } from "#/components/ui/sheet";
+import { Spinner } from "#/components/ui/spinner";
 import { useI18n } from "#/i18n";
 import { chatSearchSchema } from "#/routes/-search";
 import {
@@ -70,6 +70,7 @@ import {
   extractHtmlArtifacts,
   extractModelArtifacts,
 } from "#/utils/html-artifacts";
+import { findRunningToolLabel } from "#/utils/tool-labels";
 
 export const Route = createFileRoute("/chat/$id")({
   validateSearch: chatSearchSchema,
@@ -361,34 +362,20 @@ function ChatConversation({
   );
 
   // ---- The chat session ----
-  // A page reload no longer cancels a server-side generation, so the
-  // transport carries how much assistant text the rehydrated transcript
-  // already contains: the reconnect then asks the backend to stream only
-  // the remainder instead of replaying the full accumulated text.
-  const transport = React.useMemo(() => {
-    const lastLoaded = loaded.messages.at(-1);
-    // The backend `since` cursor counts UTF-8 bytes (Go string length), so
-    // the client must count bytes too — JS `.length` (UTF-16 code units)
-    // would slice non-ASCII answers mid-character on resume.
-    const resumeTextLength =
-      lastLoaded?.role === "assistant"
-        ? (lastLoaded.parts ?? [])
-            .filter((p) => p.type === "text")
-            .reduce(
-              (sum, p) =>
-                sum +
-                ("text" in p
-                  ? new TextEncoder().encode(p.text ?? "").length
-                  : 0),
-              0,
-            )
-        : 0;
-    return new KeryxChatTransport({
-      api: getChatStreamApi(chatId),
-      headers: getChatTransportHeaders,
-      resumeTextLength,
-    });
-  }, [chatId, loaded.messages]);
+  // A page reload no longer cancels a server-side generation: on resume
+  // the transport asks the backend to replay the run's event log from the
+  // start (sinceSeq=0), so the rebuilt message keeps every step —
+  // reasoning, tool calls, artifacts — in order. (The previous
+  // char-length `since` cursor only replayed accumulated text/reasoning
+  // and dropped the pre-reload tool calls.)
+  const transport = React.useMemo(
+    () =>
+      new KeryxChatTransport({
+        api: getChatStreamApi(chatId),
+        headers: getChatTransportHeaders,
+      }),
+    [chatId],
+  );
 
   const chat = useChat<UIMessage>({
     id: chatId,
@@ -893,6 +880,12 @@ function ChatConversation({
   const showThinking =
     isBusy &&
     (lastMessage?.role !== "assistant" || !hasRenderableContent(lastMessage));
+  // When the running step is a tool, the placeholder names the action
+  // ("Buscando «…»") instead of a rotating generic phrase.
+  const runningToolLabel =
+    showThinking && lastMessage?.role === "assistant"
+      ? findRunningToolLabel(lastMessage.parts, t)
+      : null;
 
   // Starter prompt chips: only when the selected agent suggests them and
   // the conversation is still empty. Clicking fills the composer.
@@ -994,7 +987,10 @@ function ChatConversation({
 
                   {showThinking ? (
                     <MessageScrollerItem messageId="thinking">
-                      <ThinkingIndicator status={status} />
+                      <ThinkingIndicator
+                        status={status}
+                        toolLabel={runningToolLabel}
+                      />
                     </MessageScrollerItem>
                   ) : null}
                 </MessageScrollerContent>

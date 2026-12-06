@@ -107,6 +107,7 @@ func (s *Server) mcpToolSet(ctx context.Context, includeDestructive bool) ([]ai.
 			if strings.TrimSpace(schema) == "" {
 				schema = `{"type":"object","properties":{}}`
 			}
+			schema = withTimelineLabel(schema)
 			destructive := t.Annotations != nil && t.Annotations.DestructiveHint
 			defs = append(defs, ai.ToolDefinition{
 				Name:        name,
@@ -153,6 +154,51 @@ func (s *Server) isDestructiveMcpTool(name string) bool {
 	return ok && ref.destructive
 }
 
+// Timeline label (UI-only, like the first-party tools' optional "label"
+// input): withTimelineLabel advertises it in the exposed schema so the
+// model can say what it is doing in the activity timeline, and
+// stripTimelineLabel removes it before the call reaches the MCP server,
+// which never asked for it and might reject the unknown property.
+func withTimelineLabel(schema string) string {
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(schema), &decoded); err != nil {
+		return schema
+	}
+	props, ok := decoded["properties"].(map[string]any)
+	if !ok {
+		props = map[string]any{}
+		decoded["properties"] = props
+	}
+	if _, exists := props["label"]; exists {
+		return schema
+	}
+	props["label"] = map[string]any{
+		"type":        "string",
+		"description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters. Shown in the activity timeline; omit it if unsure.",
+	}
+	out, err := json.Marshal(decoded)
+	if err != nil {
+		return schema
+	}
+	return string(out)
+}
+
+func stripTimelineLabel(input json.RawMessage) json.RawMessage {
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(input, &args); err != nil {
+		return input
+	}
+	if _, ok := args["label"]; !ok {
+		return input
+	}
+	delete(args, "label")
+	out, err := json.Marshal(args)
+	if err != nil {
+		return input
+	}
+	return out
+}
+
 // execMcpTool calls the remote MCP tool behind an exposed name.
 func (s *Server) execMcpTool(ctx context.Context, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
 	ref, ok := refs[toolName]
@@ -166,7 +212,7 @@ func (s *Server) execMcpTool(ctx context.Context, refs map[string]mcpToolRef, to
 			return "", fmt.Errorf("unknown MCP tool: %s", toolName)
 		}
 	}
-	text, err := ref.client.CallTool(ctx, ref.remoteName, input)
+	text, err := ref.client.CallTool(ctx, ref.remoteName, stripTimelineLabel(input))
 	if err != nil {
 		return fmt.Sprintf("MCP tool %s failed: %v", toolName, err), nil
 	}

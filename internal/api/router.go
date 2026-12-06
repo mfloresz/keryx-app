@@ -220,6 +220,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/admin/title-generation-policy", s.adminRoute(s.handleAdminSetTitleGenerationPolicy))
 
 	// Admin web search config routes
+	mux.HandleFunc("GET /api/admin/daily-quota", s.adminRoute(s.handleAdminGetDailyQuota))
+	mux.HandleFunc("PUT /api/admin/daily-quota", s.adminRoute(s.handleAdminSetDailyQuota))
 	mux.HandleFunc("GET /api/admin/web-search-config", s.adminRoute(s.handleAdminGetWebSearchConfig))
 	mux.HandleFunc("PUT /api/admin/web-search-config", s.adminRoute(s.handleAdminSetWebSearchConfig))
 
