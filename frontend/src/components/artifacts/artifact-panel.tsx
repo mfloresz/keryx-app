@@ -1,8 +1,6 @@
 import * as React from "react";
 import {
   CheckIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   CodeIcon,
   CopyIcon,
   DownloadIcon,
@@ -46,7 +44,6 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
     tab,
     setTab,
     select,
-    step,
     close,
   } = useArtifactStore();
 
@@ -178,18 +175,17 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
     URL.revokeObjectURL(url);
   }
 
-  // Version stepping for model artifacts with more than one version.
+  // One selector per navigation axis: the title selector switches between
+  // artifacts and the version selector between versions of the active one.
+  // (Steppers next to those selectors duplicated the same controls — two
+  // near-identical "< n/m >" pagers once an artifact gained a version.)
   const hasVersions = activeIsModel && maxVersion > 1;
-  const stepVersion = (delta: -1 | 1) => {
-    if (!activeModel) return;
-    setViewVersion((current) => {
-      const from = current ?? activeModel.version;
-      const next = Math.min(maxVersion, Math.max(1, from + delta));
-      return next === activeModel.version ? null : next;
-    });
-  };
-
-  const hasMultiple = all.length > 1;
+  const versions = Array.from({ length: maxVersion }, (_, i) => i + 1);
+  const activeTitle = active
+    ? isModelArtifact(active)
+      ? active.title
+      : `v${activeIndex + 1}`
+    : "";
   const isLoadingModel = activeIsModel && fetching && !fetchedCode;
 
   return (
@@ -200,30 +196,6 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
     >
       {/* Header */}
       <div className="flex items-center gap-1 border-b px-2 py-2">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("artifact.previous")}
-          disabled={!hasMultiple}
-          onClick={() => step(-1)}
-        >
-          <ChevronLeftIcon />
-        </Button>
-
-        <span className="text-xs text-muted-foreground">
-          {activeIndex + 1} / {all.length}
-        </span>
-
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("artifact.next")}
-          disabled={!hasMultiple}
-          onClick={() => step(1)}
-        >
-          <ChevronRightIcon />
-        </Button>
-
         {all.length > 1 ? (
           <Select
             items={Object.fromEntries(
@@ -235,7 +207,11 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
             value={active?.key ?? ""}
             onValueChange={(v) => select(String(v))}
           >
-            <SelectTrigger size="sm" className="ml-1 h-7 w-24 text-xs">
+            <SelectTrigger
+              size="sm"
+              className="h-7 min-w-0 flex-1 text-xs"
+              title={activeTitle || undefined}
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -246,69 +222,46 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
               ))}
             </SelectContent>
           </Select>
-        ) : null}
+        ) : (
+          <p
+            className="min-w-0 flex-1 truncate text-sm font-medium"
+            title={activeTitle || undefined}
+          >
+            {activeTitle}
+          </p>
+        )}
 
         {hasVersions ? (
-          <div className="ml-1 flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("artifact.previousVersion")}
-              disabled={effectiveVersion! <= 1}
-              onClick={() => stepVersion(-1)}
+          <Select
+            items={Object.fromEntries(
+              versions.map((v) => [String(v), `v${v}`]),
+            )}
+            value={String(effectiveVersion)}
+            onValueChange={(v) => {
+              const num = Number(v);
+              if (!Number.isFinite(num)) return;
+              setViewVersion(num === maxVersion ? null : num);
+            }}
+          >
+            <SelectTrigger
+              size="sm"
+              className="h-7 shrink-0 text-xs"
+              aria-label={t("artifact.version")}
             >
-              <ChevronLeftIcon />
-            </Button>
-            <span className="text-xs text-muted-foreground">
-              v{effectiveVersion} / {maxVersion}
-            </span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("artifact.nextVersion")}
-              disabled={effectiveVersion! >= maxVersion}
-              onClick={() => stepVersion(1)}
-            >
-              <ChevronRightIcon />
-            </Button>
-            <Select
-              items={Object.fromEntries(
-                Array.from({ length: maxVersion }, (_, i) => i + 1).map((v) => [
-                  String(v),
-                  `v${v}`,
-                ]),
-              )}
-              value={String(effectiveVersion)}
-              onValueChange={(v) => {
-                const num = Number(v);
-                if (!Number.isFinite(num)) return;
-                setViewVersion(num === maxVersion ? null : num);
-              }}
-            >
-              <SelectTrigger size="sm" className="h-7 w-16 text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {Array.from({ length: maxVersion }, (_, i) => i + 1).map((v) => (
-                  <SelectItem key={v} value={String(v)}>
-                    v{v}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {versions.map((v) => (
+                <SelectItem key={v} value={String(v)}>
+                  v{v}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         ) : null}
 
-        <div className="ms-auto flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("artifact.code")}
-            aria-pressed={tab === "code"}
-            onClick={() => setTab(tab === "code" ? "preview" : "code")}
-          >
-            <CodeIcon />
-          </Button>
+        {/* No code-view toggle here: the Preview/Code tabs below own it. */}
+        <div className="flex shrink-0 items-center gap-1">
           <Button
             variant="ghost"
             size="icon-sm"

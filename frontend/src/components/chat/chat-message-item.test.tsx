@@ -206,6 +206,65 @@ describe("ChatMessageItem", () => {
     expect(card?.textContent).toContain("v2");
   });
 
+  it("renders a single card when the same artifact is announced twice in one message", () => {
+    // A run that publishes an artifact and immediately fixes it calls
+    // update_artifact twice, so the message carries v1 and v2 parts for the
+    // same artifact. Only the newest version gets a card/button; the older
+    // versions remain available from the panel's version selector.
+    const { container } = render(
+      <I18nProvider>
+        <ArtifactProvider>
+          <ChatMessageItem
+            message={
+              {
+                id: "m1",
+                role: "assistant",
+                parts: [
+                  {
+                    type: "data-artifact",
+                    id: "artpart-art_1-v1",
+                    data: {
+                      artifactId: "art_1",
+                      title: "Demo page",
+                      artifactType: "html",
+                      version: 1,
+                    },
+                  },
+                  {
+                    type: "data-artifact",
+                    id: "artpart-art_1-v2",
+                    data: {
+                      artifactId: "art_1",
+                      title: "Demo page",
+                      artifactType: "html",
+                      version: 2,
+                    },
+                  },
+                  {
+                    type: "data-artifact",
+                    id: "artpart-art_2-v1",
+                    data: {
+                      artifactId: "art_2",
+                      title: "Second page",
+                      artifactType: "html",
+                      version: 1,
+                    },
+                  },
+                ],
+              } as never
+            }
+          />
+        </ArtifactProvider>
+      </I18nProvider>,
+    );
+
+    const cards = container.querySelectorAll("[data-slot=artifact-card]");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.textContent).toContain("Demo page");
+    expect(cards[0]?.textContent).toContain("v2");
+    expect(cards[1]?.textContent).toContain("Second page");
+  });
+
   it("opens the artifact panel from the message card", () => {
     function StoreProbe() {
       const { isOpen, activeKey } = useArtifactStore();

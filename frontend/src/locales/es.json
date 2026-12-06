@@ -313,10 +313,6 @@
   "artifact": {
     "openPanel": "Artefactos ({count})",
     "version": "Versión del artefacto",
-    "previous": "Artefacto anterior",
-    "next": "Artefacto siguiente",
-    "previousVersion": "Versión anterior",
-    "nextVersion": "Versión siguiente",
     "loading": "Cargando artefacto…",
     "fetchError": "No se pudo cargar el artefacto.",
     "code": "Código",

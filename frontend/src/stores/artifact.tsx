@@ -39,7 +39,6 @@ interface ArtifactContextValue {
   openModelArtifact: (artifact: ModelArtifact) => void;
   openFromCodeBlock: (code: string) => void;
   select: (key: string) => void;
-  step: (delta: -1 | 1) => void;
   setTab: (tab: ArtifactTab) => void;
   close: () => void;
   reset: () => void;
@@ -180,19 +179,6 @@ export function ArtifactProvider({ children }: { children: React.ReactNode }) {
     [all],
   );
 
-  const step = React.useCallback(
-    (delta: -1 | 1) => {
-      if (!all.length) return;
-      setActiveKey((current) => {
-        const index = all.findIndex((a) => a.key === current);
-        const from = index < 0 ? all.length - 1 : index;
-        const next = (from + delta + all.length) % all.length;
-        return all[next]!.key;
-      });
-    },
-    [all],
-  );
-
   const close = React.useCallback(() => setIsOpen(false), []);
 
   const reset = React.useCallback(() => {
@@ -219,7 +205,6 @@ export function ArtifactProvider({ children }: { children: React.ReactNode }) {
       openModelArtifact,
       openFromCodeBlock,
       select,
-      step,
       setTab,
       close,
       reset,
@@ -238,7 +223,6 @@ export function ArtifactProvider({ children }: { children: React.ReactNode }) {
       openModelArtifact,
       openFromCodeBlock,
       select,
-      step,
       close,
       reset,
     ],

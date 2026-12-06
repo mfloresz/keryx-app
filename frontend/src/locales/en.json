@@ -313,10 +313,6 @@
   "artifact": {
     "openPanel": "Artifacts ({count})",
     "version": "Artifact version",
-    "previous": "Previous artifact",
-    "next": "Next artifact",
-    "previousVersion": "Previous version",
-    "nextVersion": "Next version",
     "loading": "Loading artifact…",
     "fetchError": "Could not load the artifact.",
     "code": "Code",

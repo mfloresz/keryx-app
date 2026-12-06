@@ -54,7 +54,7 @@ import {
 } from "#/utils/attachment-url";
 import { getChatErrorText } from "#/utils/chat-errors";
 import {
-  modelArtifactFromPart,
+  extractModelArtifacts,
   type ModelArtifact,
 } from "#/utils/html-artifacts";
 
@@ -426,9 +426,13 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const files = message.parts.filter((p) => p.type === "file");
   // Artifacts the model published with update_artifact. Their content is
   // versioned in the backend, so the message only carries the announcement.
-  const artifacts = message.parts
-    .map(modelArtifactFromPart)
-    .filter((a): a is ModelArtifact => a !== null);
+  // Deduped by artifactId (keeping the newest version): a run that calls
+  // update_artifact twice for the same artifact — e.g. to fix the content it
+  // just published — must show one card, not a "Vista previa" button per call.
+  // Earlier versions stay reachable from the panel's version selector.
+  const artifacts = extractModelArtifacts([
+    { id: message.id, parts: message.parts },
+  ]);
   const sources = message.parts.filter(
     (p) => p.type === "source-url" || p.type === "source-document",
   );
@@ -508,11 +512,8 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
 
         {artifacts.length > 0 ? (
           <div className="space-y-2">
-            {artifacts.map((artifact, index) => (
-              <ArtifactPart
-                key={`${artifact.key}-${artifact.version}-${index}`}
-                artifact={artifact}
-              />
+            {artifacts.map((artifact) => (
+              <ArtifactPart key={artifact.key} artifact={artifact} />
             ))}
           </div>
         ) : null}
