@@ -41,6 +41,7 @@ function AgentEditorPage() {
   const [modelId, setModelId] = React.useState("");
   const [temperature, setTemperature] = React.useState("");
   const [maxSteps, setMaxSteps] = React.useState("");
+  const [approvalMode, setApprovalMode] = React.useState("ask");
   const [loadedAgent, setLoadedAgent] = React.useState<Agent | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [isSaving, setIsSaving] = React.useState(false);
@@ -68,6 +69,7 @@ function AgentEditorPage() {
           agent.temperature != null ? String(agent.temperature) : "",
         );
         setMaxSteps(agent.maxSteps ? String(agent.maxSteps) : "");
+        setApprovalMode(agent.approvalMode || "ask");
       }
       setIsLoading(false);
     })();
@@ -97,6 +99,8 @@ function AgentEditorPage() {
         temperature:
           temperature.trim() === "" ? null : Number(temperature),
         maxSteps: maxSteps.trim() === "" ? 0 : Number(maxSteps),
+        approvalMode,
+        spaceId: loadedAgent?.spaceId ?? "",
       });
       toast.success("Agent saved");
       void navigate({ to: "/agents" });
@@ -211,6 +215,8 @@ function AgentEditorPage() {
           onTemperatureChange={setTemperature}
           maxSteps={maxSteps}
           onMaxStepsChange={setMaxSteps}
+          approvalMode={approvalMode}
+          onApprovalModeChange={setApprovalMode}
         />
 
         <SkillsSection selected={skills} onChange={setSkills} />

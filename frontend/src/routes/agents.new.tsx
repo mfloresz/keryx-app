@@ -14,6 +14,7 @@ import { Button } from "#/components/ui/button";
 import { Label } from "#/components/ui/label";
 import { useI18n } from "#/i18n";
 import { useAgentsStore } from "#/stores/agents";
+import { getActiveSpaceId } from "#/services/workspaces";
 
 export const Route = createFileRoute("/agents/new")({
   component: NewAgentPage,
@@ -34,6 +35,7 @@ function NewAgentPage() {
   const [modelId, setModelId] = React.useState("");
   const [temperature, setTemperature] = React.useState("");
   const [maxSteps, setMaxSteps] = React.useState("");
+  const [approvalMode, setApprovalMode] = React.useState("ask");
   const [isSaving, setIsSaving] = React.useState(false);
 
   async function handleSubmit(event: React.FormEvent) {
@@ -57,6 +59,8 @@ function NewAgentPage() {
         temperature:
           temperature.trim() === "" ? undefined : Number(temperature),
         maxSteps: maxSteps.trim() === "" ? undefined : Number(maxSteps),
+        approvalMode,
+        spaceId: getActiveSpaceId() || undefined,
       });
       void navigate({ to: "/agents/$id", params: { id: created.id } });
     } catch (err) {
@@ -118,6 +122,8 @@ function NewAgentPage() {
           onTemperatureChange={setTemperature}
           maxSteps={maxSteps}
           onMaxStepsChange={setMaxSteps}
+          approvalMode={approvalMode}
+          onApprovalModeChange={setApprovalMode}
         />
 
         <SkillsSection selected={skills} onChange={setSkills} />

@@ -1,0 +1,99 @@
+package store
+
+import (
+	"strings"
+
+	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
+)
+
+// Personal spaces (rakazo-style): a lightweight partition of one user's
+// chats, agents and tasks. Membership/sharing is out of scope — spaces
+// belong to their owner only, like rakazo's personal spaces.
+
+type Space struct {
+	ID        string `json:"id"`
+	OwnerID   string `json:"ownerId,omitempty"`
+	Name      string `json:"name"`
+	CreatedAt string `json:"createdAt,omitempty"`
+}
+
+func (s *Store) ensureSpacesCollection(users *core.Collection) (*core.Collection, error) {
+	if existing, err := s.App.FindCollectionByNameOrId(SpacesCollection); err == nil {
+		return existing, nil
+	}
+	c := core.NewBaseCollection(SpacesCollection)
+	ownerOnly := "@request.auth.id != '' && owner = @request.auth.id"
+	c.ListRule = new(ownerOnly)
+	c.ViewRule = new(ownerOnly)
+	c.CreateRule = new(ownerOnly)
+	c.UpdateRule = new(ownerOnly)
+	c.DeleteRule = new(ownerOnly)
+	c.Fields.Add(&core.RelationField{Name: "owner", Required: true, CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true})
+	c.Fields.Add(&core.TextField{Name: "name", Required: true, Max: 80})
+	addSystemDateFields(c)
+	c.AddIndex("idx_spaces_owner_name", true, "owner", "name")
+	if err := s.App.Save(c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func spaceFromRecord(r *core.Record) *Space {
+	return &Space{ID: r.Id, OwnerID: r.GetString("owner"), Name: r.GetString("name"), CreatedAt: r.GetString("created")}
+}
+
+func (s *Store) CreateSpace(ownerID, name string) (*Space, error) {
+	name = strings.TrimSpace(name)
+	if ownerID == "" || name == "" || len(name) > 80 {
+		return nil, ErrInvalid
+	}
+	if _, err := s.App.FindFirstRecordByFilter(SpacesCollection, "owner = {:o} && name = {:n}", dbx.Params{"o": ownerID, "n": name}); err == nil {
+		return nil, ErrInvalid
+	}
+	collection, err := s.App.FindCollectionByNameOrId(SpacesCollection)
+	if err != nil {
+		return nil, err
+	}
+	record := core.NewRecord(collection)
+	record.Set("owner", ownerID)
+	record.Set("name", name)
+	if err := s.App.Save(record); err != nil {
+		return nil, err
+	}
+	return spaceFromRecord(record), nil
+}
+
+func (s *Store) ListSpaces(ownerID string) ([]Space, error) {
+	records, err := s.App.FindRecordsByFilter(SpacesCollection, "owner = {:o}", "created", 100, 0, dbx.Params{"o": ownerID})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Space, 0, len(records))
+	for _, r := range records {
+		out = append(out, *spaceFromRecord(r))
+	}
+	return out, nil
+}
+
+// DeleteSpace removes the space and unassigns its chats and user agents
+// (they fall back to the default, unscoped bucket).
+func (s *Store) DeleteSpace(id, ownerID string) error {
+	rec, err := s.App.FindFirstRecordByFilter(SpacesCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
+	if err != nil {
+		return ErrNotFound
+	}
+	if chats, err := s.App.FindRecordsByFilter(ChatsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id}); err == nil {
+		for _, chat := range chats {
+			chat.Set("space_id", "")
+			_ = s.App.Save(chat)
+		}
+	}
+	if agents, err := s.App.FindRecordsByFilter(AgentsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id}); err == nil {
+		for _, agent := range agents {
+			agent.Set("space_id", "")
+			_ = s.App.Save(agent)
+		}
+	}
+	return s.App.Delete(rec)
+}

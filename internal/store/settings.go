@@ -33,12 +33,17 @@ const (
 	UserMemoriesCollection          = "user_memories"
 	AgentTasksCollection            = "agent_tasks"
 	DailyQuotaConfigCollection      = "daily_quota_config"
+	MemoryProposalsCollection       = "memory_proposals"
+	BotGroupsCollection             = "bot_groups"
+	SpacesCollection                = "spaces"
+	TelegramConfigCollection        = "telegram_config"
 )
 
 // Chat kinds: "" (plain quick chat), agent home thread, or a task thread.
 const (
-	ChatKindHome = "agent_home"
-	ChatKindTask = "task"
+	ChatKindHome  = "agent_home"
+	ChatKindTask  = "task"
+	ChatKindGroup = "group"
 )
 
 // User roles
@@ -92,6 +97,8 @@ type ChatRecord struct {
 	// or ChatKindTask for a durable task's own conversation.
 	Kind      string `json:"kind,omitempty"`
 	TaskID    string `json:"taskId,omitempty"`
+	GroupID   string `json:"groupId,omitempty"`
+	SpaceID   string `json:"spaceId,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
@@ -104,6 +111,8 @@ type ChatIndexEntry struct {
 	AgentID    string `json:"agentId,omitempty"`
 	Kind       string `json:"kind,omitempty"`
 	TaskID     string `json:"taskId,omitempty"`
+	GroupID    string `json:"groupId,omitempty"`
+	SpaceID    string `json:"spaceId,omitempty"`
 }
 
 type FavoriteMessageEntry struct {

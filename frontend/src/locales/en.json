@@ -47,7 +47,13 @@
     "actions": "Actions",
     "skillsPlugins": "Skills & plugins",
     "myAgents": "My agents",
-    "activity": "Activity"
+    "activity": "Activity",
+    "activeSpace": "Space",
+    "noSpace": "Default (no space)",
+    "newSpace": "New space",
+    "newSpacePlaceholder": "Space name",
+    "createSpace": "Create",
+    "spaceHint": "Spaces partition your chats, agents and tasks. Global agents and shared items stay visible everywhere."
   },
   "settings": {
     "title": "Settings",
@@ -131,7 +137,13 @@
       "hint": "Facts your agents saved about you across chats. They are included in new chats; delete any you no longer want kept.",
       "empty": "No memories yet. Ask the assistant to remember something.",
       "delete": "Delete memory",
-      "deleteFailed": "Failed to delete memory"
+      "deleteFailed": "Failed to delete memory",
+      "globalScope": "Global",
+      "botScope": "Bot: {name}",
+      "proposalsTitle": "Suggested memories awaiting review",
+      "accept": "Accept",
+      "reject": "Reject",
+      "reviewFailed": "Failed to review memory"
     }
   },
   "favorites": {
@@ -195,7 +207,12 @@
       "temperaturePlaceholder": "Provider default",
       "maxSteps": "Max tool steps",
       "maxStepsPlaceholder": "Unlimited",
-      "hint": "Pinned model and temperature for runs of this agent. Max tool steps empty means no step limit — time and token quota bound the run instead."
+      "hint": "Pinned model and temperature for runs of this agent. Max tool steps empty means no step limit — time and token quota bound the run instead.",
+      "approvalLabel": "Approval mode",
+      "approvalAsk": "Ask before risky actions",
+      "approvalAuto": "Auto-approve writes (destructive MCP excluded)",
+      "approvalNever": "Never ask",
+      "approvalHint": "Ask waits for your approval in chat. Auto/Never let runs proceed without waiting (scheduled tasks governed by their own write toggle)."
     },
     "tasks": {
       "title": "Tasks",
@@ -239,6 +256,20 @@
       "description": "Description",
       "descriptionPlaceholder": "What does this agent do?",
       "icon": "Icon"
+    },
+    "groups": {
+      "title": "Bot groups",
+      "description": "A master bot coordinates the conversation and delegates subtasks to its members.",
+      "name": "Group name",
+      "namePlaceholder": "e.g. Launch team",
+      "master": "Master bot",
+      "masterLabel": "Master",
+      "members": "Members",
+      "create": "Create group",
+      "createFailed": "Failed to create group",
+      "deleteFailed": "Failed to delete group",
+      "open": "Open conversation",
+      "empty": "No groups yet. Create one above."
     }
   },
   "chat": {
@@ -679,6 +710,23 @@
       "invalid": "Enter a whole number of 0 or more (0 = unlimited)",
       "sourceDatabase": "Managed here (database setting).",
       "sourceEnv": "Coming from the DAILY_TOKEN_QUOTA environment variable ({tokens}). Saving here overrides it."
+    },
+    "telegram": {
+      "title": "Telegram bot",
+      "description": "Talk to your main bot from Telegram: plain messages run in its main conversation, /tarea launches durable tasks, and finished tasks can notify here.",
+      "enabled": "Enabled",
+      "token": "Bot token",
+      "tokenPlaceholder": "Paste the token from @BotFather",
+      "tokenConfigured": "Configured — leave empty to keep it",
+      "mainAgent": "Main bot",
+      "noMainAgent": "Not configured",
+      "allowedIds": "Allowed Telegram user ids",
+      "allowedIdsPlaceholder": "123456789, 987654321",
+      "allowedIdsHint": "Ids allowed to talk to the bot (comma separated). Send /id to the bot to learn yours.",
+      "notifyTasks": "Notify finished tasks here",
+      "save": "Save",
+      "saved": "Telegram config saved",
+      "saveFailed": "Failed to save Telegram config"
     }
   },
   "auth": {
@@ -905,5 +953,19 @@
     "pluginsEmptyHint": "Plugins are MCP tool servers configured by an admin (Admin → Connections). Their tools show up here and in chats.",
     "pluginTools": "{count} tools",
     "destructiveBadge": "asks first"
+  },
+  "activity": {
+    "title": "Activity",
+    "subtitle": "Every agent run across your workspace, newest first.",
+    "status": "Status",
+    "agent": "Agent",
+    "allStatuses": "All statuses",
+    "allAgents": "All agents",
+    "search": "Search",
+    "searchPlaceholder": "Search runs…",
+    "empty": "No runs match.",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "older": "Older"
   }
 }

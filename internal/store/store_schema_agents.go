@@ -32,6 +32,8 @@ func (s *Store) ensureAgentsCollection(users *core.Collection) (*core.Collection
 	c.Fields.Add(&core.TextField{Name: "model_id", Max: 160})
 	c.Fields.Add(&core.NumberField{Name: "temperature"})
 	c.Fields.Add(&core.NumberField{Name: "max_steps", OnlyInt: true})
+	c.Fields.Add(&core.TextField{Name: "approval_mode", Max: 10})
+	c.Fields.Add(&core.TextField{Name: "space_id", Max: 30})
 	addSystemDateFields(c)
 
 	// One override per builtin per owner; unique name per owner. SQLite partial
@@ -59,7 +61,13 @@ func (s *Store) migrateChatsCollectionForAgents(c *core.Collection) error {
 	if err := s.ensureField(c, &core.TextField{Name: "kind", Max: 20}); err != nil {
 		return err
 	}
-	return s.ensureField(c, &core.TextField{Name: "task_id", Max: 30})
+	if err := s.ensureField(c, &core.TextField{Name: "task_id", Max: 30}); err != nil {
+		return err
+	}
+	if err := s.ensureField(c, &core.TextField{Name: "group_id", Max: 30}); err != nil {
+		return err
+	}
+	return s.ensureField(c, &core.TextField{Name: "space_id", Max: 30})
 }
 
 // migrateAgentsCollectionForBundles adds the JSON bundle columns (tools,
@@ -75,6 +83,8 @@ func (s *Store) migrateAgentsCollectionForBundles(c *core.Collection) error {
 		&core.TextField{Name: "model_id", Max: 160},
 		&core.NumberField{Name: "temperature"},
 		&core.NumberField{Name: "max_steps", OnlyInt: true},
+		&core.TextField{Name: "approval_mode", Max: 10},
+		&core.TextField{Name: "space_id", Max: 30},
 	} {
 		if err := s.ensureField(c, f); err != nil {
 			return err

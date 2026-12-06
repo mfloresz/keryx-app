@@ -44,6 +44,7 @@ import { useI18n } from "#/i18n";
 import { getAuthAdapter } from "#/services/runtime";
 import { useAuth } from "#/stores/auth";
 import { useChatStore } from "#/stores/chat";
+import { useAgentsStore } from "#/stores/agents";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -657,24 +658,52 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
 interface UserMemory {
   id: string;
   content: string;
+  agentId?: string;
+  createdAt?: string;
+}
+
+interface MemoryProposal {
+  id: string;
+  content: string;
+  agentId?: string;
   createdAt?: string;
 }
 
 /** Lists the durable memories the agent stored and lets the user delete them. */
 function MemoriesManager() {
   const { t } = useI18n();
+  const { all: allAgents, fetchAgents } = useAgentsStore();
   const [memories, setMemories] = React.useState<UserMemory[] | null>(null);
+  const [proposals, setProposals] = React.useState<MemoryProposal[] | null>(
+    null,
+  );
+
+  React.useEffect(() => {
+    void fetchAgents();
+  }, [fetchAgents]);
+
+  const agentName = React.useCallback(
+    (id?: string) =>
+      id ? (allAgents.find((a) => a.id === id)?.name ?? id) : null,
+    [allAgents],
+  );
 
   const load = React.useCallback(async () => {
     try {
       const auth = await getAuthAdapter();
-      const res = await fetch("/api/memories", {
-        headers: await auth.getAuthorizationHeaders(),
-      });
-      if (!res.ok) throw new Error("memories");
-      setMemories((await res.json()) as UserMemory[]);
+      const headers = await auth.getAuthorizationHeaders();
+      const [memRes, propRes] = await Promise.all([
+        fetch("/api/memories", { headers }),
+        fetch("/api/memories/proposals", { headers }),
+      ]);
+      if (!memRes.ok) throw new Error("memories");
+      setMemories((await memRes.json()) as UserMemory[]);
+      setProposals(
+        propRes.ok ? ((await propRes.json()) as MemoryProposal[]) : [],
+      );
     } catch {
       setMemories([]);
+      setProposals([]);
     }
   }, []);
 
@@ -696,12 +725,73 @@ function MemoriesManager() {
     }
   }
 
+  async function handleReview(id: string, accept: boolean) {
+    try {
+      const auth = await getAuthAdapter();
+      const res = await fetch(`/api/memories/proposals/${id}/review`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(await auth.getAuthorizationHeaders()),
+        },
+        body: JSON.stringify({ accept }),
+      });
+      if (!res.ok) throw new Error("review");
+      await load();
+    } catch {
+      toast.error(t("settings.memories.reviewFailed"));
+    }
+  }
+
   return (
     <div className="space-y-2">
       <Label>{t("settings.memories.title")}</Label>
       <p className="text-xs text-muted-foreground">
         {t("settings.memories.hint")}
       </p>
+      {proposals && proposals.length > 0 ? (
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium">
+            {t("settings.memories.proposalsTitle")}
+          </p>
+          {proposals.map((proposal) => (
+            <div
+              key={proposal.id}
+              className="flex items-start justify-between gap-3 rounded-md border border-dashed px-3 py-2"
+            >
+              <div className="min-w-0">
+                <p className="text-sm">{proposal.content}</p>
+                <p className="text-xs text-muted-foreground">
+                  {proposal.agentId
+                    ? t("settings.memories.botScope", {
+                        name: agentName(proposal.agentId) ?? "",
+                      })
+                    : t("settings.memories.globalScope")}
+                </p>
+              </div>
+              <span className="flex shrink-0 gap-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleReview(proposal.id, true)}
+                >
+                  {t("settings.memories.accept")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive"
+                  onClick={() => void handleReview(proposal.id, false)}
+                >
+                  {t("settings.memories.reject")}
+                </Button>
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
       {memories === null ? (
         <p className="text-xs text-muted-foreground">{t("app.loading")}</p>
       ) : memories.length === 0 ? (
@@ -715,7 +805,16 @@ function MemoriesManager() {
               key={memory.id}
               className="flex items-start justify-between gap-3 px-3 py-2"
             >
-              <p className="min-w-0 text-sm">{memory.content}</p>
+              <span className="min-w-0">
+                <span className="block text-sm">{memory.content}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {memory.agentId
+                    ? t("settings.memories.botScope", {
+                        name: agentName(memory.agentId) ?? "",
+                      })
+                    : t("settings.memories.globalScope")}
+                </span>
+              </span>
               <Button
                 type="button"
                 variant="ghost"

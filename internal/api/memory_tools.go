@@ -71,7 +71,7 @@ func (s *Server) execRememberTool(p *chatRunParams, input json.RawMessage) (stri
 	if params.Content == "" {
 		return "remember: content is required", nil
 	}
-	mem, err := s.Store.AddUserMemory(p.userID, params.Content, p.chatID)
+	mem, err := s.Store.AddUserMemory(p.userID, params.Content, p.chatID, p.agentID)
 	if err != nil {
 		return fmt.Sprintf("remember failed: %v", err), nil
 	}
@@ -85,7 +85,7 @@ func (s *Server) execRecallMemoryTool(p *chatRunParams, input json.RawMessage) (
 	if err := json.Unmarshal(input, &params); err != nil {
 		return "", fmt.Errorf("invalid recall_memory params: %w", err)
 	}
-	hits, err := s.Store.SearchUserMemories(p.userID, params.Query)
+	hits, err := s.Store.SearchUserMemories(p.userID, params.Query, p.agentID)
 	if err != nil {
 		return fmt.Sprintf("recall_memory failed: %v", err), nil
 	}
@@ -118,6 +118,37 @@ func (s *Server) handleDeleteMemory(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	if err := s.Store.DeleteUserMemory(r.PathValue("id"), userID); err != nil {
 		errorResponse(w, "Memory not found", http.StatusNotFound)
+		return
+	}
+	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
+}
+
+// handleListMemoryProposals returns pending consolidation proposals.
+func (s *Server) handleListMemoryProposals(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	proposals, err := s.Store.ListMemoryProposals(userID, store.MemoryProposalPending)
+	if err != nil {
+		internalError(w, r, "Failed to list memory proposals", err)
+		return
+	}
+	if proposals == nil {
+		proposals = []store.MemoryProposal{}
+	}
+	jsonResponse(w, proposals, http.StatusOK)
+}
+
+// handleReviewMemoryProposal accepts or rejects one proposal.
+func (s *Server) handleReviewMemoryProposal(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	var req struct {
+		Accept bool `json:"accept"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if err := s.Store.ReviewMemoryProposal(r.PathValue("id"), userID, req.Accept); err != nil {
+		errorResponse(w, "Proposal not found", http.StatusNotFound)
 		return
 	}
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)

@@ -153,6 +153,8 @@ func (s *Store) ensureChatsCollection(users *core.Collection) (*core.Collection,
 	c.Fields.Add(&core.TextField{Name: "summary_through", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "kind", Max: 20})
 	c.Fields.Add(&core.TextField{Name: "task_id", Max: 30})
+	c.Fields.Add(&core.TextField{Name: "group_id", Max: 30})
+	c.Fields.Add(&core.TextField{Name: "space_id", Max: 30})
 	addSystemDateFields(c)
 	c.AddIndex("idx_chats_owner", false, "owner", "")
 	if err := s.App.Save(c); err != nil {

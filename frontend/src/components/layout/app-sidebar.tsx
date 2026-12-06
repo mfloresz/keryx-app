@@ -19,6 +19,23 @@ import { toast } from "sonner";
 
 import { CommandPalette } from "#/components/layout/command-palette";
 import { UserMenu } from "#/components/layout/user-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "#/components/ui/dialog";
+import { Input } from "#/components/ui/input";
+import { Label } from "#/components/ui/label";
+import {
+  createSpace,
+  deleteSpace,
+  getActiveSpaceId,
+  listSpaces,
+  setActiveSpaceId,
+  type Space,
+} from "#/services/workspaces";
 import { SettingsDialog } from "#/components/settings/settings-dialog";
 import { Button } from "#/components/ui/button";
 import { ConfirmDialog } from "#/components/ui/confirm-dialog";
@@ -65,6 +82,12 @@ export function AppSidebar() {
   const [expandedAgents, setExpandedAgents] = React.useState<Set<string>>(
     new Set(),
   );
+  const [spaces, setSpaces] = React.useState<Space[]>([]);
+  const [activeSpaceId, setActiveSpaceIdState] = React.useState(() =>
+    getActiveSpaceId(),
+  );
+  const [spaceDialogOpen, setSpaceDialogOpen] = React.useState(false);
+  const [newSpaceName, setNewSpaceName] = React.useState("");
   const { session } = useAuth();
   const navigate = useNavigate();
   const routerState = useRouterState();
@@ -81,6 +104,53 @@ export function AppSidebar() {
   React.useEffect(() => {
     void fetchAgents();
   }, [fetchAgents]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const list = await listSpaces();
+        if (!cancelled) setSpaces(list);
+      } catch {
+        // Space switcher stays in the default bucket on failure.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const activeSpace = spaces.find((space) => space.id === activeSpaceId);
+
+  function selectSpace(id: string) {
+    setActiveSpaceId(id);
+    setActiveSpaceIdState(id);
+    setSpaceDialogOpen(false);
+    void fetchChats();
+  }
+
+  async function handleCreateSpace() {
+    const name = newSpaceName.trim();
+    if (!name) return;
+    try {
+      const space = await createSpace(name);
+      setSpaces((current) => [...current, space]);
+      setNewSpaceName("");
+      selectSpace(space.id);
+    } catch {
+      // Keep the dialog open so the user can retry.
+    }
+  }
+
+  async function handleDeleteSpace(id: string) {
+    try {
+      await deleteSpace(id);
+      setSpaces((current) => current.filter((space) => space.id !== id));
+      if (activeSpaceId === id) selectSpace("");
+    } catch {
+      // Non-fatal.
+    }
+  }
 
   React.useEffect(() => {
     let cancelled = false;
@@ -140,11 +210,16 @@ export function AppSidebar() {
         .map((group) => ({
           ...group,
           items: group.items.filter(
-            (item) => item.kind !== "agent_home" && item.kind !== "task",
+            (item) =>
+              item.kind !== "agent_home" &&
+              item.kind !== "task" &&
+              (activeSpaceId === ""
+                ? !item.spaceId
+                : item.spaceId === activeSpaceId),
           ),
         }))
         .filter((group) => group.items.length > 0),
-    [groups],
+    [groups, activeSpaceId],
   );
 
   const agentNameById = React.useMemo(() => {
@@ -272,6 +347,18 @@ export function AppSidebar() {
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton
+                  onClick={() => setSpaceDialogOpen(true)}
+                  tooltip={t("sidebar.activeSpace")}
+                >
+                  <FolderIcon className="size-4 opacity-70" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {activeSpace ? activeSpace.name : t("sidebar.noSpace")}
+                  </span>
+                  <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
                   isActive={pathname.startsWith("/agents")}
                   onClick={() => void navigate({ to: "/agents" })}
                   tooltip={t("sidebar.agents")}
@@ -319,7 +406,13 @@ export function AppSidebar() {
             <SidebarGroupLabel>{t("sidebar.myAgents")}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {allAgents.slice(0, 12).map((agent) => {
+                {allAgents
+                  .filter(
+                    (agent) =>
+                      !agent.spaceId || agent.spaceId === activeSpaceId,
+                  )
+                  .slice(0, 12)
+                  .map((agent) => {
                   const Icon =
                     AGENT_ICON_MAP[
                       (agent.icon ?? "").toLowerCase().trim()
@@ -413,7 +506,15 @@ export function AppSidebar() {
 
         {agentTasks.length > 0 ? (
           <SidebarGroup>
-            <SidebarGroupLabel>{t("sidebar.activity")}</SidebarGroupLabel>
+            <SidebarGroupLabel>
+              <button
+                type="button"
+                className="text-left hover:text-sidebar-foreground"
+                onClick={() => void navigate({ to: "/activity" })}
+              >
+                {t("sidebar.activity")}
+              </button>
+            </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
                 {agentTasks.slice(0, 8).map((task) => (
@@ -563,6 +664,74 @@ export function AppSidebar() {
 
       <CommandPalette open={searchOpen} onOpenChange={setSearchOpen} />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+
+            <Dialog open={spaceDialogOpen} onOpenChange={setSpaceDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("sidebar.activeSpace")}</DialogTitle>
+            <DialogDescription>{t("sidebar.spaceHint")}</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={() => selectSpace("")}
+              className={
+                "flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-sm hover:bg-accent " +
+                (activeSpaceId === "" ? "bg-accent font-medium" : "")
+              }
+            >
+              {t("sidebar.noSpace")}
+            </button>
+            {spaces.map((space) => (
+              <div
+                key={space.id}
+                className={
+                  "flex items-center gap-1 rounded-md px-1 hover:bg-accent " +
+                  (activeSpaceId === space.id ? "bg-accent" : "")
+                }
+              >
+                <button
+                  type="button"
+                  onClick={() => selectSpace(space.id)}
+                  className="min-w-0 flex-1 truncate px-2 py-2 text-left text-sm font-medium"
+                >
+                  {space.name}
+                </button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="shrink-0 text-destructive"
+                  aria-label={t("app.delete")}
+                  onClick={() => void handleDeleteSpace(space.id)}
+                >
+                  <Trash2Icon className="size-4" />
+                </Button>
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 border-t pt-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <Label htmlFor="new-space-name" className="sr-only">
+                {t("sidebar.newSpace")}
+              </Label>
+              <Input
+                id="new-space-name"
+                value={newSpaceName}
+                onChange={(event) => setNewSpaceName(event.target.value)}
+                placeholder={t("sidebar.newSpacePlaceholder")}
+              />
+            </div>
+            <Button
+              type="button"
+              disabled={!newSpaceName.trim()}
+              onClick={() => void handleCreateSpace()}
+            >
+              {t("sidebar.createSpace")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={chatToDelete !== null}

@@ -241,6 +241,10 @@ type ChatRequest struct {
 	// If nil, tools are defined to the model but execution falls back to the
 	// provider's default behaviour (e.g. OpenRouter server-side tools).
 	ToolExec ToolExecFunc `json:"-"`
+	// SteerFunc, when set, is drained between loop steps: each returned
+	// text is appended as a user message for the next model turn
+	// (mid-task steering) and extends the step budget.
+	SteerFunc func() []string `json:"-"`
 	// ToolApproval is called before a tool runs, for tools that require the
 	// user's consent (e.g. writing files). It receives the tool call and
 	// returns whether the tool may run. A nil hook means every tool runs
@@ -390,7 +394,16 @@ func bindTools(tools []*schema.ToolInfo, opts []model.Option) []model.Option {
 func runToolLoopGenerate(ctx context.Context, cm model.BaseChatModel, msgs []*schema.Message, tools []*schema.ToolInfo, req ChatRequest, opts []model.Option) (ChatStreamResult, error) {
 	var result ChatStreamResult
 	opts = bindTools(tools, opts)
+	stepLimit := stepsFor(req)
 	for step := 0; ; step++ {
+		if req.SteerFunc != nil {
+			for _, text := range req.SteerFunc() {
+				if strings.TrimSpace(text) != "" {
+					msgs = append(msgs, schema.UserMessage(text))
+					stepLimit += 16
+				}
+			}
+		}
 		var msg *schema.Message
 		var err error
 		for attempt := 0; ; attempt++ {
@@ -406,7 +419,7 @@ func runToolLoopGenerate(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 			return result, err
 		}
 		result.Usage.add(msg.ResponseMeta)
-		if len(msg.ToolCalls) == 0 || req.ToolExec == nil || step+1 >= stepsFor(req) {
+		if len(msg.ToolCalls) == 0 || req.ToolExec == nil || step+1 >= stepLimit {
 			result.Text = strings.TrimSpace(msg.Content)
 			result.Reasoning = strings.TrimSpace(msg.ReasoningContent)
 			finishReason := ""
@@ -471,7 +484,16 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 
 	retriedThinkingStep := false
 	streamRetries := 0
+	stepLimit := stepsFor(req)
 	for step := 0; ; step++ {
+		if req.SteerFunc != nil {
+			for _, text := range req.SteerFunc() {
+				if strings.TrimSpace(text) != "" {
+					msgs = append(msgs, schema.UserMessage(text))
+					stepLimit += 16
+				}
+			}
+		}
 		sr, err := cm.Stream(streamCtx, msgs, opts...)
 		if err != nil {
 			if streamRetries < maxTransientRetries && result.Text == "" && !idleFired() && isTransientProviderError(err) {
@@ -545,7 +567,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 			return result, fmt.Errorf("concat stream chunks: %w", err)
 		}
 		result.Usage.add(final.ResponseMeta)
-		if len(final.ToolCalls) > 0 && req.ToolExec != nil && step+1 < stepsFor(req) {
+		if len(final.ToolCalls) > 0 && req.ToolExec != nil && step+1 < stepLimit {
 			msgs = append(msgs, final)
 			for _, tc := range final.ToolCalls {
 				emit(StreamChunk{Kind: StreamChunkToolCall, ToolCallID: tc.ID, ToolName: tc.Function.Name, Input: tc.Function.Arguments})

@@ -77,6 +77,8 @@ type agentBundleFields struct {
 	ModelID        string   `json:"modelId"`
 	Temperature    *float64 `json:"temperature"`
 	MaxSteps       int      `json:"maxSteps"`
+	ApprovalMode   string   `json:"approvalMode"`
+	SpaceID        string   `json:"spaceId"`
 }
 
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
@@ -104,6 +106,8 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		ModelID:        req.ModelID,
 		Temperature:    req.Temperature,
 		MaxSteps:       req.MaxSteps,
+		ApprovalMode:   req.ApprovalMode,
+		SpaceID:        req.SpaceID,
 	}, userID, "")
 	if err != nil {
 		agentErrorResponse(w, err, "Failed to create agent")
@@ -146,6 +150,8 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		StarterPrompts *[]string `json:"starterPrompts"`
 		ModelID        *string   `json:"modelId"`
 		MaxSteps       *int      `json:"maxSteps"`
+		ApprovalMode   *string   `json:"approvalMode"`
+		SpaceID        *string   `json:"spaceId"`
 		// Temperature is a double pointer so an explicit null clears it.
 		Temperature **float64 `json:"temperature"`
 	}
@@ -185,6 +191,12 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.MaxSteps != nil {
 			next.MaxSteps = *req.MaxSteps
+		}
+		if req.ApprovalMode != nil {
+			next.ApprovalMode = *req.ApprovalMode
+		}
+		if req.SpaceID != nil {
+			next.SpaceID = *req.SpaceID
 		}
 		if req.Temperature != nil {
 			if *req.Temperature == nil {
@@ -282,6 +294,8 @@ func (s *Server) handleAdminCreateAgent(w http.ResponseWriter, r *http.Request) 
 		ModelID:        req.ModelID,
 		Temperature:    req.Temperature,
 		MaxSteps:       req.MaxSteps,
+		ApprovalMode:   req.ApprovalMode,
+		SpaceID:        req.SpaceID,
 	}, "", req.BuiltinID)
 	if err != nil {
 		agentErrorResponse(w, err, "Failed to create agent")

@@ -32,6 +32,7 @@ type workRun struct {
 	// destructive MCP tools; unattended runs (scheduled) deny writes
 	// unless allowWrite and never include destructive MCP tools.
 	interactive bool
+	depth       int
 }
 
 func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamResult, string, error) {
@@ -57,7 +58,7 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	systemPrompt += renderSkillSections(s.resolveAgentSkills(ag.Skills), skillHeaderBound)
 	agentKnowledge := s.loadAgentKnowledge(ag.Knowledge, w.ownerID)
 	systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
-	systemPrompt += s.Store.UserMemoryPromptSection(w.ownerID)
+	systemPrompt += s.Store.UserMemoryPromptSection(w.ownerID, ag.ID)
 	webSearchActive, braveAPIKey := s.webSearchAvailabilityFor(ag.Tools)
 	fetchActive := webSearchActive || slices.Contains(ag.Tools, store.AgentToolFetchURL)
 	if webSearchActive {
@@ -105,7 +106,9 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 		}
 	}
 	assistantMessageID := generateID()
-	mcpDefs, mcpRefs := s.mcpToolSet(ctx, w.interactive)
+	mode := approvalModeOf(ag)
+	includeDestructive := w.interactive && mode != "auto"
+	mcpDefs, mcpRefs := s.mcpToolSet(ctx, includeDestructive)
 	budget := contextBudgetFor(modelID)
 	params := chatRunParams{
 		chatID:        chatID,
@@ -126,13 +129,19 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 			agentTools:      ag.Tools,
 			mcpDefs:         mcpDefs,
 		}),
-		temperature:        ag.Temperature,
-		maxSteps:           taskStepsFor(ag),
-		timeout:            taskRunTimeout,
-		responseSchema:     w.outputSchema,
-		mcpRefs:            mcpRefs,
-		extraUsage:         &ai.Usage{},
-		knowledgeFiles:     agentKnowledge,
+		temperature:    ag.Temperature,
+		maxSteps:       taskStepsFor(ag),
+		timeout:        taskRunTimeout,
+		responseSchema: w.outputSchema,
+		mcpRefs:        mcpRefs,
+		extraUsage:     &ai.Usage{},
+		knowledgeFiles: agentKnowledge,
+		agentID:        ag.ID,
+		projectID:      chat.ProjectID,
+		delegateDepth:  w.depth,
+		steerDrain: func() []string {
+			return s.drainSteer(chatID)
+		},
 		projectExec:        projectExec,
 		webSearchActive:    webSearchActive,
 		braveAPIKey:        braveAPIKey,
@@ -142,7 +151,7 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 		assistantMessageID: assistantMessageID,
 		titleChat:          nil,
 	}
-	if w.interactive && !w.allowWrite {
+	if w.interactive && mode == "ask" && !w.allowWrite {
 		params.approvalHook = func(active *activeStream) ai.ToolApprovalFunc {
 			return s.toolApprovalHook(chatID, active)
 		}
@@ -159,6 +168,14 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 // no step cap (deep research can need 100+ turns), so time is the bound
 // together with the daily token quota.
 const taskRunTimeout = 2 * time.Hour
+
+// approvalModeOf resolves an agent's approval mode ("" = ask).
+func approvalModeOf(ag *store.Agent) string {
+	if ag == nil || ag.ApprovalMode == "" {
+		return "ask"
+	}
+	return ag.ApprovalMode
+}
 
 // taskStepsFor resolves the step cap for a durable run: the agent's own
 // explicit setting wins; otherwise the run is unlimited (-1).

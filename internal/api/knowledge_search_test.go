@@ -48,7 +48,7 @@ func TestMemoryToolsRoundTrip(t *testing.T) {
 		t.Fatalf("remember: %q, %v", out, err)
 	}
 
-	if section := env.store.UserMemoryPromptSection(u.User.ID); !strings.Contains(section, "Mercadona") {
+	if section := env.store.UserMemoryPromptSection(u.User.ID, ""); !strings.Contains(section, "Mercadona") {
 		t.Fatalf("prompt section missing memory:\n%s", section)
 	}
 
@@ -64,7 +64,7 @@ func TestMemoryToolsRoundTrip(t *testing.T) {
 	if err := env.store.DeleteUserMemory(memories[0].ID, u.User.ID); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if section := env.store.UserMemoryPromptSection(u.User.ID); section != "" {
+	if section := env.store.UserMemoryPromptSection(u.User.ID, ""); section != "" {
 		t.Fatalf("memory should be gone:\n%s", section)
 	}
 }

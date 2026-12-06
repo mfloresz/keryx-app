@@ -4,17 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"keryx-server/internal/ai"
 	"keryx-server/internal/store"
 )
 
-// delegate tool: run another agent as a sub-agent for one subtask. The
-// child run reuses the parent provider/tools plumbing but is never
-// persisted as chat messages (its result comes back as the tool output),
-// denies workspace writes, has no MCP tools, and is depth-capped.
+// delegate tool: run another agent as an asynchronous sub-agent for one
+// subtask. The child runs as a durable background task in its own chat;
+// its result is posted back into the parent chat when it finishes.
 
 const maxDelegateDepth = 2
 
@@ -81,21 +79,15 @@ func (s *Server) resolveAgentPublicModelID(id string) (string, bool) {
 	return "", false
 }
 
-// delegateStepsFor resolves a delegated sub-agent's step cap: the child
-// agent's own setting wins; otherwise the subtask is unlimited like other
-// agent work (the parent run's timeout still bounds the whole tree).
-func delegateStepsFor(child *store.Agent) int {
-	if child.MaxSteps > 0 {
-		return child.MaxSteps
-	}
-	return -1
-}
-
 type delegateInput struct {
 	AgentID string `json:"agent_id"`
 	Task    string `json:"task"`
 }
 
+// execDelegateTool launches the subtask as a durable background task
+// (rakazo-style async subagents): it returns immediately, the child runs
+// in its own chat with its own lifecycle, and its result is posted back
+// into the parent chat when it finishes (see runTaskExecution).
 func (s *Server) execDelegateTool(ctx context.Context, p *chatRunParams, input json.RawMessage) (string, error) {
 	if p.delegateDepth >= maxDelegateDepth {
 		return "delegate: maximum delegation depth reached", nil
@@ -116,88 +108,39 @@ func (s *Server) execDelegateTool(ctx context.Context, p *chatRunParams, input j
 	if err != nil {
 		return fmt.Sprintf("delegate: agent %q is not available to you", params.AgentID), nil
 	}
-
-	systemPrompt := child.SystemPrompt
-	systemPrompt += renderSkillSections(s.resolveAgentSkills(child.Skills), skillHeaderBound)
-	childKnowledge := s.loadAgentKnowledge(child.Knowledge, p.userID)
-	systemPrompt += buildKnowledgeSection(capKnowledgeFiles(childKnowledge, knowledgeBudgetChars))
-	webSearchActive, braveAPIKey := s.webSearchAvailabilityFor(child.Tools)
-	childFetch := webSearchActive || slices.Contains(child.Tools, store.AgentToolFetchURL)
-	if webSearchActive {
-		systemPrompt += s.buildSearchSystemPrompt()
-	} else if childFetch {
-		systemPrompt += s.buildFetchSystemPrompt()
-	}
-	skills, sErr := s.Store.ListEnabledSkills()
-	if sErr != nil {
-		skills = nil
-	}
-	if len(skills) > 0 {
-		systemPrompt += s.buildSkillsPromptWithResources(skills)
-	}
-	systemPrompt = s.applyUserContext(systemPrompt, "", "", "", "", p.userID)
-
-	provider := p.provider
-	model := p.model
 	if pub, ok := s.resolveAgentPublicModelID(child.ModelID); ok {
 		if err := s.Store.AssertModelAllowed(p.userID, pub); err != nil {
 			return fmt.Sprintf("delegate: model %q is not allowed for your account", pub), nil
 		}
-		prov, upstream, perr := s.getProviderForModel(pub, ai.SessionForChat(p.chatID))
-		if perr != nil {
-			return fmt.Sprintf("delegate: provider unavailable for model %q: %v", pub, perr), nil
-		}
-		provider, model = prov, upstream
 	}
 
-	var projectExec ai.ToolExecFunc
-	if p.projectExec != nil {
-		projectExec = guardWriteTools(p.projectExec, false)
+	title := child.Name + " \u26a1 " + firstLineOf(params.Task, 60)
+	saved, cErr := s.Store.SaveChat(&store.ChatRecord{
+		Title:     title,
+		AgentID:   child.ID,
+		ProjectID: p.projectID,
+		Kind:      store.ChatKindTask,
+	}, p.userID)
+	if cErr != nil {
+		return fmt.Sprintf("delegate: failed to create subtask chat: %v", cErr), nil
 	}
-	childParams := chatRunParams{
-		chatID:          p.chatID,
-		userID:          p.userID,
-		model:           model,
-		provider:        provider,
-		providerID:      p.providerID,
-		braveAPIKey:     braveAPIKey,
-		webSearchActive: webSearchActive,
-		projectExec:     projectExec,
-		delegateDepth:   p.delegateDepth + 1,
-		knowledgeFiles:  childKnowledge,
-		active:          p.active,
-		extraUsage:      p.extraUsage,
-		// The child's sources/artifacts are recorded on the parent's
-		// timeline (at the delegate step's position) instead of local
-		// slices that were discarded, so they survive a reload.
-		timeline: p.timeline,
+	if _, pErr := s.persistTaskUserMessage(saved.ID, params.Task); pErr != nil {
+		return fmt.Sprintf("delegate: failed to persist subtask: %v", pErr), nil
 	}
-	childExec := s.chatToolExec(&childParams, p.active)
-	tools := chatToolSet(chatToolOptions{
-		webSearchActive: webSearchActive,
-		fetchURL:        childFetch,
-		delegate:        p.delegateDepth+1 < maxDelegateDepth,
-		searchKnowledge: knowledgeOverflowsPrompt(childKnowledge),
-		project:         p.projectExec != nil,
-		loadSkill:       len(skills) > 0,
-		agentTools:      child.Tools,
-	})
-
-	result, err := provider.ChatStream(ctx, ai.ChatRequest{
-		Model:        model,
-		Messages:     []ai.ChatMessage{{Role: "user", Content: params.Task}},
-		System:       systemPrompt,
-		Temperature:  child.Temperature,
-		MaxToolSteps: delegateStepsFor(child),
-		Tools:        tools,
-		ToolExec:     childExec,
-	}, nil)
-	if p.extraUsage != nil {
-		p.extraUsage.Add(result.Usage)
+	task, tErr := s.Store.CreateTask(&store.AgentTask{
+		AgentID:      child.ID,
+		ChatID:       saved.ID,
+		Kind:         store.TaskKindDelegated,
+		Title:        title,
+		TaskPrompt:   params.Task,
+		ParentChatID: p.chatID,
+		Depth:        p.delegateDepth + 1,
+		ProjectID:    p.projectID,
+	}, p.userID)
+	if tErr != nil {
+		return fmt.Sprintf("delegate: failed to create subtask: %v", tErr), nil
 	}
-	if err != nil {
-		partial := ai.TruncateText(strings.TrimSpace(result.Text), 4000)
-		return fmt.Sprintf("Delegated agent %q failed: %v\nPartial result:\n%s", child.Name, err, partial), nil
-	}
-	return fmt.Sprintf("Result from agent %q:\n%s", child.Name, ai.TruncateText(strings.TrimSpace(result.Text), 60_000)), nil
+	s.linkChatTask(saved.ID, p.userID, task.ID)
+	s.enqueueTask(task.ID)
+	return fmt.Sprintf("Delegated to %q as background task %s (chat %s). It is running now; its result will be posted in this chat when it finishes. Continue working on other parts meanwhile.", child.Name, task.ID, saved.ID), nil
 }

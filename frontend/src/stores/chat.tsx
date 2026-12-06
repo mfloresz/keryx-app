@@ -12,6 +12,8 @@ export interface ChatListItem {
   visibility?: "public" | "private";
   kind?: string;
   agentId?: string;
+  groupId?: string;
+  spaceId?: string;
 }
 
 export interface ChatGroup {
@@ -146,6 +148,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
               : ("private" as const),
           kind: chat.kind,
           agentId: chat.agentId,
+          groupId: chat.groupId,
+          spaceId: chat.spaceId,
         })),
       );
       return true;

@@ -305,3 +305,30 @@ export const setDailyQuota = (tokens: number) =>
     method: "PUT",
     body: JSON.stringify({ tokens }),
   }).then((r) => readJson<DailyQuota>(r));
+
+export interface TelegramConfig {
+  enabled: boolean;
+  configured: boolean;
+  mainAgentId: string;
+  allowedIds: number[];
+  notifyChatId: number;
+  notifyTasks: boolean;
+}
+
+export const getTelegramConfig = () =>
+  adminFetch("/api/admin/telegram-config").then((r) =>
+    readJson<TelegramConfig>(r),
+  );
+
+export const setTelegramConfig = (payload: {
+  enabled: boolean;
+  botToken?: string;
+  mainAgentId: string;
+  allowedIds: number[];
+  notifyChatId: number;
+  notifyTasks: boolean;
+}) =>
+  adminFetch("/api/admin/telegram-config", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  }).then((r) => readJson<TelegramConfig>(r));

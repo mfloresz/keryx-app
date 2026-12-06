@@ -90,6 +90,8 @@ export interface ChatPromptInputProps {
    * chips). The nonce makes each request unique.
    */
   prefill?: { text: string; nonce: number } | null;
+  /** Called when the user sends a message while a run is streaming (steering). */
+  onSteer?: (text: string) => void;
   onSubmit: (payload: {
     text: string;
     files: PendingAttachment[];
@@ -116,6 +118,7 @@ export function ChatPromptInput({
   projectId,
   prefill,
   onSubmit,
+  onSteer,
   onStop,
   onPresetChange,
   onAgentChange,
@@ -264,6 +267,11 @@ export function ChatPromptInput({
   function handleSubmit() {
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return;
+    if (isBusy && onSteer && trimmed && files.length === 0) {
+      onSteer(trimmed);
+      setText("");
+      return;
+    }
     if (isBusy || isConverting) return;
 
     onSubmit({

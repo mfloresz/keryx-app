@@ -868,7 +868,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
 	}
 	// Durable user memory rides along in every chat of this user.
-	systemPrompt += s.Store.UserMemoryPromptSection(userID)
+	{
+		scopeID := ""
+		if ag != nil {
+			scopeID = ag.ID
+		}
+		systemPrompt += s.Store.UserMemoryPromptSection(userID, scopeID)
+	}
 	// Client-pinned skills: user-requested preloads for this run only.
 	if len(req.PinnedSkills) > 0 {
 		systemPrompt += renderSkillSections(s.resolveAgentSkills(req.PinnedSkills), skillHeaderPinned)
@@ -908,8 +914,15 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		systemPrompt += s.buildSkillsPromptWithResources(skills)
 	}
 
+	// Group chats: the master coordinates member bots via delegation.
+	isGroupChat := chat.Kind == store.ChatKindGroup && chat.GroupID != ""
+	if isGroupChat {
+		if group, gErr := s.Store.GetBotGroup(chat.GroupID, userID); gErr == nil {
+			systemPrompt += s.buildGroupPromptSection(group, userID)
+		}
+	}
 	// Delegation: list the agents this run may delegate subtasks to.
-	delegateActive := ag != nil && agentToolAllowed(store.AgentToolDelegate, ag.Tools)
+	delegateActive := (ag != nil && agentToolAllowed(store.AgentToolDelegate, ag.Tools)) || isGroupChat
 	if delegateActive {
 		systemPrompt += s.buildDelegationPrompt(userID)
 	}
@@ -943,7 +956,11 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// The run's parameters: the tool set and dispatcher are finalized inside
 	// startChatRun, where the activeStream exists (citations, artifacts and
 	// the approval hook broadcast through it).
-	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), true)
+	chatMode := "ask"
+	if ag != nil {
+		chatMode = approvalModeOf(ag)
+	}
+	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), chatMode != "auto")
 	extraUsage := &ai.Usage{}
 	params := chatRunParams{
 		chatID:        chatID,
@@ -957,6 +974,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			webSearchActive: webSearchActive,
 			fetchURL:        fetchActive,
 			delegate:        delegateActive,
+			delegateForced:  isGroupChat,
 			searchKnowledge: knowledgeOverflowsPrompt(agentKnowledge),
 			remember:        true,
 			project:         project != nil,
@@ -964,7 +982,10 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			agentTools:      agentTools,
 			mcpDefs:         mcpDefs,
 		}),
-		knowledgeFiles:     agentKnowledge,
+		knowledgeFiles: agentKnowledge,
+		steerDrain: func() []string {
+			return s.drainSteer(chatID)
+		},
 		projectExec:        projectExec,
 		webSearchActive:    webSearchActive,
 		braveAPIKey:        braveAPIKey,
@@ -979,6 +1000,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		approvalHook: func(active *activeStream) ai.ToolApprovalFunc {
 			return s.toolApprovalHook(chatID, active)
 		},
+	}
+	if ag != nil {
+		params.agentID = ag.ID
+	}
+	params.projectID = chat.ProjectID
+	if chatMode != "ask" {
+		params.approvalHook = nil
 	}
 	if ag != nil {
 		params.temperature = ag.Temperature

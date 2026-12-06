@@ -121,6 +121,8 @@ export function GenerationSection({
   onTemperatureChange,
   maxSteps,
   onMaxStepsChange,
+  approvalMode = "ask",
+  onApprovalModeChange,
 }: {
   modelId: string;
   onModelIdChange: (value: string) => void;
@@ -128,6 +130,8 @@ export function GenerationSection({
   onTemperatureChange: (value: string) => void;
   maxSteps: string;
   onMaxStepsChange: (value: string) => void;
+  approvalMode?: string;
+  onApprovalModeChange?: (value: string) => void;
 }) {
   const { t } = useI18n();
   const [presets, setPresets] = React.useState<PresetOption[] | null>(null);
@@ -208,6 +212,28 @@ export function GenerationSection({
           />
         </div>
       </div>
+      {onApprovalModeChange ? (
+        <div className="max-w-xs space-y-1.5">
+          <Label htmlFor="agent-approval-mode">
+            {t("agents.generation.approvalLabel")}
+          </Label>
+          <select
+            id="agent-approval-mode"
+            value={approvalMode}
+            onChange={(event) => onApprovalModeChange(event.target.value)}
+            className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <option value="ask">{t("agents.generation.approvalAsk")}</option>
+            <option value="auto">{t("agents.generation.approvalAuto")}</option>
+            <option value="never">
+              {t("agents.generation.approvalNever")}
+            </option>
+          </select>
+          <p className="text-xs text-muted-foreground">
+            {t("agents.generation.approvalHint")}
+          </p>
+        </div>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         {t("agents.generation.hint")}
       </p>

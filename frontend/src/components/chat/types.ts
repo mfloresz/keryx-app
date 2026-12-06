@@ -32,6 +32,8 @@ export interface ChatAgent {
   temperature?: number;
   /** Cap on model-tool loop iterations; absent/0 = server default. */
   maxSteps?: number;
+  approvalMode?: string;
+  spaceId?: string;
   /** Skills the agent has access to (configured by the admin). */
   skills?: string[];
   /** Suggested first messages shown on an empty conversation. */

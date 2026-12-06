@@ -58,6 +58,12 @@ type chatRunParams struct {
 	// delegateDepth is the delegation nesting level of this run (0 = direct
 	// user/automation run); execDelegateTool refuses beyond the cap.
 	delegateDepth int
+	// agentID is the effective agent of this run ("" for plain chats);
+	// used to scope memories and delegated task chats.
+	agentID   string
+	projectID string
+	// steerDrain returns queued mid-run steering messages for this chat.
+	steerDrain func() []string
 	// extraUsage accumulates sub-agent (delegate) token usage so the run's
 	// total can be accounted against the user quota.
 	extraUsage *ai.Usage
@@ -81,8 +87,11 @@ type chatToolOptions struct {
 	delegate        bool
 	searchKnowledge bool
 	remember        bool
-	project         bool
-	loadSkill       bool
+	// delegateForced lets group chats delegate even when the master
+	// agent's whitelist does not list the delegate tool.
+	delegateForced bool
+	project        bool
+	loadSkill      bool
 	// mcpDefs are the discovered MCP tool definitions for this run.
 	mcpDefs []ai.ToolDefinition
 	// agentTools is the agent bundle's Tools whitelist (empty = defaults).
@@ -110,7 +119,7 @@ func chatToolSet(o chatToolOptions) []ai.ToolDefinition {
 	if o.fetchURL && agentToolAllowed(store.AgentToolFetchURL, o.agentTools) {
 		tools = append(tools, buildFetchURLToolDefinition())
 	}
-	if o.delegate && agentToolAllowed(store.AgentToolDelegate, o.agentTools) {
+	if o.delegate && (o.delegateForced || agentToolAllowed(store.AgentToolDelegate, o.agentTools)) {
 		tools = append(tools, buildDelegateToolDefinition())
 	}
 	if o.searchKnowledge {
@@ -283,12 +292,18 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	}
 
 	streamResult, err := p.provider.ChatStream(ctx, ai.ChatRequest{
-		Model:          p.model,
-		Messages:       p.messages,
-		System:         p.systemPrompt,
-		Temperature:    p.temperature,
-		MaxToolSteps:   p.maxSteps,
-		Timeout:        p.timeout,
+		Model:        p.model,
+		Messages:     p.messages,
+		System:       p.systemPrompt,
+		Temperature:  p.temperature,
+		MaxToolSteps: p.maxSteps,
+		Timeout:      p.timeout,
+		SteerFunc: func() []string {
+			if p.steerDrain == nil {
+				return nil
+			}
+			return p.steerDrain()
+		},
 		ResponseSchema: p.responseSchema,
 		// Stable per-chat grouping key for prompt-cache affinity
 		// (prompt_cache_key on OpenAI-compat, session_id on OpenRouter).
@@ -452,6 +467,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	// Background memory: fold older history into the chat's summary once
 	// the conversation grows past half the default context budget.
 	s.maybeSummarizeAsync(p.chatID, p.userID, p.provider, p.fullMessages, p.contextBudget)
+	s.maybeConsolidateAsync(p.chatID, p.userID, p.provider, p.fullMessages, p.contextBudget, p.agentID)
 	streamResult.Usage = totalUsage()
 	s.recordRunUsage(p.userID, streamResult.Usage)
 	return streamResult, nil

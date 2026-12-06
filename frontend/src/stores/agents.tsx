@@ -40,6 +40,8 @@ interface AgentPayload {
   modelId?: string;
   temperature?: number | null;
   maxSteps?: number;
+  approvalMode?: string;
+  spaceId?: string;
 }
 
 interface AgentsContextValue {

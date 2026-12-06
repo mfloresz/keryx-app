@@ -29,6 +29,8 @@ export interface ChatRecord {
   branches?: Record<string, ChatBranchState>;
   kind?: string;
   taskId?: string;
+  groupId?: string;
+  spaceId?: string;
 }
 
 export interface ChatIndexEntry {
@@ -39,6 +41,8 @@ export interface ChatIndexEntry {
   agentId?: string;
   kind?: string;
   taskId?: string;
+  groupId?: string;
+  spaceId?: string;
 }
 
 /** Read-only view of a shared chat, served to unauthenticated visitors. */

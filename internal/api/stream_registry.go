@@ -8,8 +8,8 @@ import (
 
 const (
 	// staleStreamMaxAge bounds how long a run may stay registered without
-	// finishing. Comfortably above the 10-minute generation budget.
-	staleStreamMaxAge = 15 * time.Minute
+	// finishing. Comfortably above the longest run budget (2h tasks).
+	staleStreamMaxAge = 2*time.Hour + 5*time.Minute
 	// doneStreamGrace keeps finished entries briefly after completion so a
 	// client reconnecting right after a stream ends still gets a clean
 	// finish/replay instead of racing a removed entry.

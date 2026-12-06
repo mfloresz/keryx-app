@@ -49,6 +49,7 @@ import { useI18n } from "#/i18n";
 import { chatSearchSchema } from "#/routes/-search";
 import {
   cancelChatStream,
+  steerChat,
   getChatStreamApi,
   getChatTransportHeaders,
 } from "#/services/chat-transport";
@@ -1011,6 +1012,16 @@ function ChatConversation({
             projectId={selectedProjectId}
             prefill={prefill}
             onSubmit={handleSubmit}
+            onSteer={(text) => {
+              void (async () => {
+                try {
+                  await steerChat(chatId, text);
+                  toast.success(t("chat.steerSent"));
+                } catch {
+                  toast.error(t("chat.steerFailed"));
+                }
+              })();
+            }}
             onStop={() => {
               // Server-side cancel first (the local abort only stops the UI);
               // the runtime's cancelRun performs the local abort plus the

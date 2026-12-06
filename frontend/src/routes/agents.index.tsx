@@ -17,6 +17,16 @@ import { useI18n } from "#/i18n";
 import { useAuth } from "#/stores/auth";
 import { useAgentsStore, type Agent } from "#/stores/agents";
 import { listAllTasks, openAgentHomeChat } from "#/services/tasks";
+import {
+  createBotGroup,
+  deleteBotGroup,
+  getActiveSpaceId,
+  listBotGroups,
+  type BotGroup,
+} from "#/services/workspaces";
+import { Input } from "#/components/ui/input";
+import { Label } from "#/components/ui/label";
+import { toast } from "sonner";
 
 export const Route = createFileRoute("/agents/")({
   component: AgentsPage,
@@ -178,6 +188,8 @@ function AgentsPage() {
               ))}
             </div>
           )}
+
+          <GroupsSection agents={all} />
         </div>
       </div>
 
@@ -264,5 +276,208 @@ function AgentsPage() {
         onConfirm={() => void confirmDelete()}
       />
     </div>
+  );
+}
+
+/**
+ * Bot groups (master + members): the master coordinates the conversation
+ * and delegates subtasks to members.
+ */
+function GroupsSection({ agents }: { agents: Agent[] }) {
+  const { t } = useI18n();
+  const navigate = useNavigate();
+  const [groups, setGroups] = React.useState<BotGroup[] | null>(null);
+  const [name, setName] = React.useState("");
+  const [masterId, setMasterId] = React.useState("");
+  const [members, setMembers] = React.useState<Set<string>>(new Set());
+  const [busy, setBusy] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    try {
+      setGroups(await listBotGroups());
+    } catch {
+      setGroups([]);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  React.useEffect(() => {
+    if (!masterId && agents.length > 0) setMasterId(agents[0].id);
+  }, [agents, masterId]);
+
+  const agentName = React.useCallback(
+    (id: string) => agents.find((a) => a.id === id)?.name ?? id,
+    [agents],
+  );
+
+  function toggleMember(id: string) {
+    setMembers((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function handleCreate() {
+    if (!name.trim() || !masterId || busy) return;
+    setBusy(true);
+    try {
+      const group = await createBotGroup({
+        name: name.trim(),
+        masterAgentId: masterId,
+        memberAgentIds: [...members].filter((id) => id !== masterId),
+        spaceId: getActiveSpaceId() || undefined,
+      });
+      setName("");
+      setMembers(new Set());
+      setGroups((current) => [group, ...(current ?? [])]);
+      if (group.chatId) {
+        void navigate({ to: "/chat/$id", params: { id: group.chatId } });
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("agents.groups.createFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDelete(group: BotGroup) {
+    try {
+      await deleteBotGroup(group.id);
+      setGroups((current) => (current ?? []).filter((g) => g.id !== group.id));
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("agents.groups.deleteFailed"),
+      );
+    }
+  }
+
+  const selectClass =
+    "h-9 rounded-md border border-input bg-transparent px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+
+  return (
+    <section className="mt-10 space-y-3">
+      <div>
+        <h2 className="text-lg font-semibold tracking-tight">
+          {t("agents.groups.title")}
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {t("agents.groups.description")}
+        </p>
+      </div>
+
+      <div className="space-y-3 rounded-xl border p-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="group-name">{t("agents.groups.name")}</Label>
+            <Input
+              id="group-name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder={t("agents.groups.namePlaceholder")}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="group-master">{t("agents.groups.master")}</Label>
+            <select
+              id="group-master"
+              value={masterId}
+              onChange={(event) => setMasterId(event.target.value)}
+              className={selectClass + " w-full"}
+            >
+              {agents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="space-y-1.5">
+          <Label>{t("agents.groups.members")}</Label>
+          <div className="flex flex-wrap gap-1.5">
+            {agents
+              .filter((agent) => agent.id !== masterId)
+              .map((agent) => {
+                const active = members.has(agent.id);
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => toggleMember(agent.id)}
+                    className={
+                      "rounded-full border px-2.5 py-1 text-xs transition-colors " +
+                      (active ? "bg-foreground text-background" : "hover:bg-accent")
+                    }
+                  >
+                    {agent.name}
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+        <Button
+          type="button"
+          disabled={busy || !name.trim() || !masterId}
+          onClick={() => void handleCreate()}
+        >
+          {busy ? t("app.loading") : t("agents.groups.create")}
+        </Button>
+      </div>
+
+      {groups === null ? (
+        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
+      ) : groups.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t("agents.groups.empty")}</p>
+      ) : (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {groups.map((group) => (
+            <div
+              key={group.id}
+              className="flex flex-col gap-1 rounded-xl border bg-card p-4 shadow-sm"
+            >
+              <p className="truncate font-medium">{group.name}</p>
+              <p className="text-xs text-muted-foreground">
+                {t("agents.groups.masterLabel")}: {agentName(group.masterAgentId)} ·{" "}
+                {(group.memberAgentIds?.length ?? 0).toString()}
+              </p>
+              <div className="mt-auto flex items-center gap-2 pt-2">
+                {group.chatId ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      void navigate({
+                        to: "/chat/$id",
+                        params: { id: group.chatId as string },
+                      })
+                    }
+                  >
+                    {t("agents.groups.open")}
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="text-destructive"
+                  onClick={() => void handleDelete(group)}
+                >
+                  {t("app.delete")}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

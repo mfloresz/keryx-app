@@ -66,6 +66,12 @@ type Server struct {
 	taskMu      sync.Mutex
 	taskCancels map[string]context.CancelFunc
 	taskSem     chan struct{}
+	// Steering queues: user messages injected mid-run, per chat.
+	steerMu     sync.Mutex
+	steerQueues map[string][]string
+	// Telegram poller lifecycle.
+	telegramMu     sync.Mutex
+	telegramCancel context.CancelFunc
 
 	mcpMu      sync.Mutex
 	mcpClients map[string]*mcp.Client
@@ -140,6 +146,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/agents/{id}/tasks", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateTask)))
 	mux.HandleFunc("GET /api/agents/{id}/tasks", s.withAuth(s.handleListAgentTasks))
 	mux.HandleFunc("POST /api/agents/{id}/home-chat", s.withAuth(s.handleAgentHomeChat))
+	// Bot groups + spaces
+	mux.HandleFunc("POST /api/groups", s.withAuth(s.handleCreateBotGroup))
+	mux.HandleFunc("GET /api/groups", s.withAuth(s.handleListBotGroups))
+	mux.HandleFunc("DELETE /api/groups/{id}", s.withAuth(s.handleDeleteBotGroup))
+	mux.HandleFunc("POST /api/spaces", s.withAuth(s.handleCreateSpace))
+	mux.HandleFunc("GET /api/spaces", s.withAuth(s.handleListSpaces))
+	mux.HandleFunc("DELETE /api/spaces/{id}", s.withAuth(s.handleDeleteSpace))
 	mux.HandleFunc("GET /api/tasks", s.withAuth(s.handleListAllTasks))
 	mux.HandleFunc("GET /api/plugins", s.withAuth(s.handleListPlugins))
 	mux.HandleFunc("GET /api/tasks/{id}", s.withAuth(s.handleGetTask))
@@ -187,6 +200,7 @@ func (s *Server) Handler() http.Handler {
 	// Cancel is deliberately NOT behind the stream limiter: stopping a
 	// stream must never be rate-limited away.
 	mux.HandleFunc("POST /api/chats/{id}/cancel", s.withAuth(s.handleCancelStream))
+	mux.HandleFunc("POST /api/chats/{id}/steer", s.withAuth(s.handleSteerChat))
 	mux.HandleFunc("PATCH /api/chats/{id}/agent", s.withAuth(s.handleUpdateChatAgent))
 	mux.HandleFunc("PATCH /api/chats/{id}/preset", s.withAuth(s.handleUpdateChatPreset))
 	mux.HandleFunc("PATCH /api/chats/{id}/project", s.withAuth(s.handleUpdateChatProject))
@@ -220,6 +234,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/admin/title-generation-policy", s.adminRoute(s.handleAdminSetTitleGenerationPolicy))
 
 	// Admin web search config routes
+	mux.HandleFunc("GET /api/admin/telegram-config", s.adminRoute(s.handleAdminGetTelegramConfig))
+	mux.HandleFunc("PUT /api/admin/telegram-config", s.adminRoute(s.handleAdminSetTelegramConfig))
 	mux.HandleFunc("GET /api/admin/daily-quota", s.adminRoute(s.handleAdminGetDailyQuota))
 	mux.HandleFunc("PUT /api/admin/daily-quota", s.adminRoute(s.handleAdminSetDailyQuota))
 	mux.HandleFunc("GET /api/admin/web-search-config", s.adminRoute(s.handleAdminGetWebSearchConfig))
@@ -250,6 +266,8 @@ func (s *Server) Handler() http.Handler {
 	// User memories (owner-scoped management UI)
 	mux.HandleFunc("GET /api/memories", s.withAuth(s.handleListMemories))
 	mux.HandleFunc("DELETE /api/memories/{id}", s.withAuth(s.handleDeleteMemory))
+	mux.HandleFunc("GET /api/memories/proposals", s.withAuth(s.handleListMemoryProposals))
+	mux.HandleFunc("POST /api/memories/proposals/{id}/review", s.withAuth(s.handleReviewMemoryProposal))
 
 	// Usage (user): today's token usage vs quota
 	mux.HandleFunc("GET /api/usage/today", s.withAuth(s.handleGetUsageToday))

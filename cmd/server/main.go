@@ -51,6 +51,7 @@ func main() {
 	handler := server.Handler()
 	server.StartScheduler()
 	server.RecoverTasks()
+	server.StartTelegramBot()
 
 	slog.Info("keryx-server listening", "addr", cfg.Addr, "dataDir", cfg.DataDir)
 	slog.Warn("serving plain HTTP; terminate TLS at a reverse proxy (Caddy, nginx, cloud LB) before exposing this server", "addr", cfg.Addr)

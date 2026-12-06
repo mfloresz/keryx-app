@@ -41,6 +41,7 @@ import {
   deleteMcpServer,
   deleteProviderKey,
   getDailyQuota,
+  getTelegramConfig,
   deletePromptOverride,
   getModelPresets,
   getPromptOverrides,
@@ -57,6 +58,7 @@ import {
   setPromptOverride,
   setTitleGenerationPolicy,
   setDailyQuota,
+  setTelegramConfig,
   setWebSearchConfig,
   testMcpServer,
   updateAdminAgent,
@@ -66,6 +68,7 @@ import {
   upsertProviderKey,
   type CatalogModel,
   type DailyQuota,
+  type TelegramConfig,
   type McpServerInfo,
   type GlobalAgent,
   type ModelPreset,
@@ -112,6 +115,10 @@ export function AdminConsole() {
   const prompts = useQuery({
     queryKey: ["admin", "prompts"],
     queryFn: getPromptOverrides,
+  });
+  const telegramCfg = useQuery({
+    queryKey: ["admin", "telegram-config"],
+    queryFn: getTelegramConfig,
   });
   const dailyQuota = useQuery({
     queryKey: ["admin", "daily-quota"],
@@ -250,6 +257,12 @@ export function AdminConsole() {
           quota={dailyQuota.data}
           isLoading={dailyQuota.isLoading}
           onChanged={() => invalidate([["admin", "daily-quota"]])}
+        />
+        <TelegramCard
+          config={telegramCfg.data}
+          isLoading={telegramCfg.isLoading}
+          agents={globalAgents.data ?? []}
+          onChanged={() => invalidate([["admin", "telegram-config"]])}
         />
       </TabsContent>
 
@@ -1728,6 +1741,146 @@ function DailyQuotaCard({
                   tokens: quota?.envTokens ?? 0,
                 })}
           </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Telegram bot card (connections tab): main bot, allowed ids, task notices. */
+function TelegramCard({
+  config,
+  isLoading,
+  agents,
+  onChanged,
+}: {
+  config: TelegramConfig | undefined;
+  isLoading: boolean;
+  agents: GlobalAgent[];
+  onChanged: () => void | Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [enabled, setEnabled] = React.useState(false);
+  const [token, setToken] = React.useState("");
+  const [mainAgentId, setMainAgentId] = React.useState("");
+  const [allowedIds, setAllowedIds] = React.useState("");
+  const [notifyTasks, setNotifyTasks] = React.useState(true);
+  const [isSaving, setIsSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!config) return;
+    setEnabled(config.enabled);
+    setMainAgentId(config.mainAgentId ?? "");
+    setAllowedIds((config.allowedIds ?? []).join(", "));
+    setNotifyTasks(config.notifyTasks);
+  }, [config?.enabled, config?.mainAgentId, config?.notifyTasks]);
+
+  async function handleSave() {
+    const ids = allowedIds
+      .split(/[\s,]+/)
+      .map((part) => Number(part.trim()))
+      .filter((n) => Number.isInteger(n) && n !== 0);
+    setIsSaving(true);
+    try {
+      await setTelegramConfig({
+        enabled,
+        botToken: token.trim() || undefined,
+        mainAgentId,
+        allowedIds: ids,
+        notifyChatId: ids[0] ?? 0,
+        notifyTasks,
+      });
+      setToken("");
+      toast.success(t("admin.telegram.saved"));
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.telegram.saveFailed"),
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-lg border p-4">
+      <div>
+        <h2 className="font-medium">{t("admin.telegram.title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("admin.telegram.description")}
+        </p>
+      </div>
+      {isLoading ? (
+        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
+      ) : (
+        <div className="space-y-3">
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={enabled} onCheckedChange={setEnabled} />
+            {t("admin.telegram.enabled")}
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="telegram-token">
+                {t("admin.telegram.token")}
+              </Label>
+              <Input
+                id="telegram-token"
+                type="password"
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                placeholder={
+                  config?.configured
+                    ? t("admin.telegram.tokenConfigured")
+                    : t("admin.telegram.tokenPlaceholder")
+                }
+                autoComplete="off"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="telegram-main-agent">
+                {t("admin.telegram.mainAgent")}
+              </Label>
+              <select
+                id="telegram-main-agent"
+                value={mainAgentId}
+                onChange={(event) => setMainAgentId(event.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <option value="">{t("admin.telegram.noMainAgent")}</option>
+                {agents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="telegram-allowed">
+                {t("admin.telegram.allowedIds")}
+              </Label>
+              <Input
+                id="telegram-allowed"
+                value={allowedIds}
+                onChange={(event) => setAllowedIds(event.target.value)}
+                placeholder={t("admin.telegram.allowedIdsPlaceholder")}
+                className="font-mono text-xs"
+              />
+              <p className="text-xs text-muted-foreground">
+                {t("admin.telegram.allowedIdsHint")}
+              </p>
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={notifyTasks} onCheckedChange={setNotifyTasks} />
+            {t("admin.telegram.notifyTasks")}
+          </label>
+          <Button
+            type="button"
+            disabled={isSaving}
+            onClick={() => void handleSave()}
+          >
+            {isSaving ? t("app.loading") : t("admin.telegram.save")}
+          </Button>
         </div>
       )}
     </section>

@@ -105,6 +105,18 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureAgentTasksCollection(users); err != nil {
 		return fmt.Errorf("ensure agent tasks: %w", err)
 	}
+	if _, err := s.ensureBotGroupsCollection(users); err != nil {
+		return fmt.Errorf("ensure bot groups: %w", err)
+	}
+	if _, err := s.ensureSpacesCollection(users); err != nil {
+		return fmt.Errorf("ensure spaces: %w", err)
+	}
+	if err := s.ensureTelegramConfigCollection(); err != nil {
+		return fmt.Errorf("ensure telegram config: %w", err)
+	}
+	if _, err := s.ensureMemoryProposalsCollection(users); err != nil {
+		return fmt.Errorf("ensure memory proposals: %w", err)
+	}
 	if _, err := s.ensureUserMemoriesCollection(users); err != nil {
 		return fmt.Errorf("ensure user memories: %w", err)
 	}

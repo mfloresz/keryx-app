@@ -24,3 +24,21 @@ export async function cancelChatStream(chatId: string): Promise<void> {
     // Fire-and-forget: the local abort already stopped the UI.
   }
 }
+
+/**
+ * Queue a steering message into the chat's active run (it is injected
+ * between model steps; the run keeps going instead of being cancelled).
+ */
+export async function steerChat(chatId: string, text: string): Promise<void> {
+  const res = await fetch(`/api/chats/${chatId}/steer`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      ...(await getChatTransportHeaders()),
+    },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) {
+    throw new Error(`steer failed: ${res.status}`);
+  }
+}

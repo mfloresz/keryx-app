@@ -19,14 +19,19 @@ const (
 )
 
 type UserMemory struct {
-	ID        string `json:"id"`
+	ID string `json:"id"`
 	Content   string `json:"content"`
 	ChatID    string `json:"chatId,omitempty"`
+	// AgentID scopes the memory to one bot ("" = global user memory).
+	AgentID   string `json:"agentId,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
 }
 
 func (s *Store) ensureUserMemoriesCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(UserMemoriesCollection); err == nil {
+		if err := s.ensureField(existing, &core.TextField{Name: "scope_agent_id", Max: 80}); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	c := core.NewBaseCollection(UserMemoriesCollection)
@@ -39,6 +44,7 @@ func (s *Store) ensureUserMemoriesCollection(users *core.Collection) (*core.Coll
 	c.Fields.Add(&core.RelationField{Name: "owner", Required: true, CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true})
 	c.Fields.Add(&core.TextField{Name: "content", Required: true, Max: maxUserMemoryChars})
 	c.Fields.Add(&core.TextField{Name: "chat_id", Max: 30})
+	c.Fields.Add(&core.TextField{Name: "scope_agent_id", Max: 80})
 	addSystemDateFields(c)
 	c.AddIndex("idx_user_memories_owner_created", false, "owner", "created")
 	if err := s.App.Save(c); err != nil {
@@ -52,6 +58,7 @@ func userMemoryFromRecord(r *core.Record) UserMemory {
 		ID:        r.Id,
 		Content:   r.GetString("content"),
 		ChatID:    r.GetString("chat_id"),
+		AgentID:   r.GetString("scope_agent_id"),
 		CreatedAt: r.GetString("created"),
 	}
 }
@@ -72,17 +79,18 @@ func (s *Store) ListUserMemories(userID string) ([]UserMemory, error) {
 	return out, nil
 }
 
-// AddUserMemory stores one memory (deduplicated by exact content, capped
-// per user: oldest memories are dropped beyond the cap).
-func (s *Store) AddUserMemory(userID, content, chatID string) (*UserMemory, error) {
+// AddUserMemory stores one memory (deduplicated by exact content+scope,
+// capped per user: oldest memories are dropped beyond the cap). agentID
+// scopes the memory to one bot; "" means global user memory.
+func (s *Store) AddUserMemory(userID, content, chatID, agentID string) (*UserMemory, error) {
 	content = strings.TrimSpace(content)
 	if userID == "" || content == "" || len(content) > maxUserMemoryChars {
 		return nil, ErrInvalid
 	}
 	existing, err := s.App.FindFirstRecordByFilter(
 		UserMemoriesCollection,
-		"owner = {:o} && content = {:c}",
-		dbx.Params{"o": userID, "c": content},
+		"owner = {:o} && content = {:c} && scope_agent_id = {:a}",
+		dbx.Params{"o": userID, "c": content, "a": agentID},
 	)
 	if err == nil && existing != nil {
 		m := userMemoryFromRecord(existing)
@@ -96,6 +104,7 @@ func (s *Store) AddUserMemory(userID, content, chatID string) (*UserMemory, erro
 	record.Set("owner", userID)
 	record.Set("content", content)
 	record.Set("chat_id", chatID)
+	record.Set("scope_agent_id", agentID)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}
@@ -121,12 +130,14 @@ func (s *Store) DeleteUserMemory(id, userID string) error {
 	return s.App.Delete(rec)
 }
 
-// SearchUserMemories ranks memories by lexical overlap with query.
-func (s *Store) SearchUserMemories(userID, query string) ([]UserMemory, error) {
+// SearchUserMemories ranks memories by lexical overlap with query,
+// considering global memories plus those scoped to agentID.
+func (s *Store) SearchUserMemories(userID, query, agentID string) ([]UserMemory, error) {
 	all, err := s.ListUserMemories(userID)
 	if err != nil {
 		return nil, err
 	}
+	all = filterMemoriesByScope(all, agentID)
 	terms := map[string]bool{}
 	for t := range strings.FieldsSeq(strings.ToLower(query)) {
 		terms[strings.Trim(t, ".,;:!?\"'()[]{}")] = true
@@ -156,11 +167,26 @@ func (s *Store) SearchUserMemories(userID, query string) ([]UserMemory, error) {
 	return out, nil
 }
 
-// UserMemoryPromptSection renders the user's memories for prompt injection
-// within a character budget (newest kept when trimming).
-func (s *Store) UserMemoryPromptSection(userID string) string {
+func filterMemoriesByScope(all []UserMemory, agentID string) []UserMemory {
+	out := all[:0]
+	for _, m := range all {
+		if m.AgentID == "" || m.AgentID == agentID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// UserMemoryPromptSection renders the user's memories (global + this
+// bot's) for prompt injection within a character budget (newest kept
+// when trimming).
+func (s *Store) UserMemoryPromptSection(userID, agentID string) string {
 	all, err := s.ListUserMemories(userID)
 	if err != nil || len(all) == 0 {
+		return ""
+	}
+	all = filterMemoriesByScope(all, agentID)
+	if len(all) == 0 {
 		return ""
 	}
 	var b strings.Builder

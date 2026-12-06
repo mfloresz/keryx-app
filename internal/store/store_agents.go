@@ -40,7 +40,12 @@ type Agent struct {
 	Temperature *float64 `json:"temperature,omitempty"`
 	// MaxSteps caps the model→tool loop iterations (0 = unlimited for
 	// agent/task runs; an explicit positive value caps them).
-	MaxSteps  int    `json:"maxSteps,omitempty"`
+	MaxSteps int `json:"maxSteps,omitempty"`
+	// ApprovalMode: "ask" (default), "auto" (writes auto-approved,
+	// destructive MCP tools excluded) or "never" (nothing asks).
+	ApprovalMode string `json:"approvalMode,omitempty"`
+	// SpaceID optionally scopes a user_custom agent to a personal space.
+	SpaceID   string `json:"spaceId,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
@@ -126,6 +131,11 @@ func validateAgentGeneration(ag *Agent) error {
 	if ag.MaxSteps < 0 || ag.MaxSteps > 64 {
 		return ErrInvalid
 	}
+	switch ag.ApprovalMode {
+	case "", "ask", "auto", "never":
+	default:
+		return ErrInvalid
+	}
 	return nil
 }
 
@@ -188,6 +198,8 @@ func agentFromRecord(r *core.Record) *Agent {
 		StarterPrompts: recordStringSlice(r, "starter_prompts"),
 		ModelID:        r.GetString("model_id"),
 		MaxSteps:       int(r.GetFloat("max_steps")),
+		ApprovalMode:   r.GetString("approval_mode"),
+		SpaceID:        r.GetString("space_id"),
 		CreatedAt:      r.GetString("created"),
 		UpdatedAt:      r.GetString("updated"),
 	}
@@ -209,6 +221,8 @@ func setGenerationFields(record *core.Record, ag *Agent) {
 		record.Set("temperature", nil)
 	}
 	record.Set("max_steps", ag.MaxSteps)
+	record.Set("approval_mode", ag.ApprovalMode)
+	record.Set("space_id", ag.SpaceID)
 }
 
 func (s *Store) findAgentRecord(filter string, params dbx.Params) (*core.Record, error) {
@@ -333,6 +347,8 @@ func (s *Store) GetAgentForStream(agentID, userID string) (*Agent, error) {
 			ag.ModelID = ovAg.ModelID
 			ag.Temperature = ovAg.Temperature
 			ag.MaxSteps = ovAg.MaxSteps
+			ag.ApprovalMode = ovAg.ApprovalMode
+			ag.SpaceID = ovAg.SpaceID
 			ag.Source = AgentSourceOverride
 		}
 		return ag, nil
@@ -472,5 +488,6 @@ func (s *Store) DuplicateAgent(fromID, userID string) (*Agent, error) {
 		ModelID:        src.ModelID,
 		Temperature:    temp,
 		MaxSteps:       src.MaxSteps,
+		ApprovalMode:   src.ApprovalMode,
 	}, userID, "")
 }

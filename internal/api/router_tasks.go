@@ -129,7 +129,8 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		userMessageID: lastUserID,
 		allowWrite:    task.AllowWriteTools,
 		outputSchema:  task.OutputSchema,
-		interactive:   task.Kind == store.TaskKindManual,
+		interactive:   task.Kind == store.TaskKindManual || task.Kind == store.TaskKindDelegated,
+		depth:         task.Depth,
 	})
 
 	summary := result.Text
@@ -153,6 +154,18 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		}
 	})
 
+	// Delegated results land back in the parent conversation.
+	if task.ParentChatID != "" {
+		body := truncateRunes(strings.TrimSpace(result.Text), 4000)
+		if body == "" && runErr != nil {
+			body = runErr.Error()
+		}
+		msg := "[Delegated task " + task.ID + " by " + ag.Name + " — " + status + "]\n" + body
+		if _, pErr := s.persistTaskUserMessage(task.ParentChatID, msg); pErr != nil {
+			slog.Warn("failed to post delegated result to parent chat", "task", task.ID, "error", pErr)
+		}
+	}
+
 	if auto != nil {
 		s.recordAutomationOutcome(*auto, runErr == nil && ctx.Err() == nil, truncateRunes(summary, 500), assistantID, result.Usage.OutputTokens, nextRun)
 		ws := store.AutomationRunStatusSuccess
@@ -167,6 +180,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		}
 		s.postWebhookOut(task.ID, task.AgentID, task.WebhookOutURL, ws, truncateRunes(summary, 500), task.ChatID)
 	}
+	s.notifyTelegramTaskDone(&task, status, summary)
 	slog.Info("task finished", "task", task.ID, "status", status, "chat", task.ChatID)
 }
 

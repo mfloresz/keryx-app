@@ -59,13 +59,16 @@ func TestExecDelegateTool(t *testing.T) {
 		t.Fatalf("generation fields lost: %+v temperature=%v", got, got.Temperature)
 	}
 
-	usage := &ai.Usage{}
+	parentChat, err := env.store.SaveChat(&store.ChatRecord{Title: "Parent"}, u.User.ID)
+	if err != nil {
+		t.Fatalf("save parent chat: %v", err)
+	}
+	env.server.AIProviders["chutes"] = fakeDelegateProvider{}
 	params := chatRunParams{
-		chatID:        "chat-1",
+		chatID:        parentChat.ID,
 		userID:        u.User.ID,
 		provider:      fakeDelegateProvider{},
 		model:         "parent-model",
-		extraUsage:    usage,
 		delegateDepth: 0,
 	}
 	out, err := env.server.execDelegateTool(context.Background(), &params,
@@ -73,11 +76,26 @@ func TestExecDelegateTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("delegate: %v", err)
 	}
-	if !strings.Contains(out, "child answer for: say hi") {
-		t.Fatalf("unexpected delegate output: %s", out)
+	if !strings.Contains(out, "background task") {
+		t.Fatalf("expected immediate async acknowledgement, got: %s", out)
 	}
-	if usage.OutputTokens != 7 {
-		t.Fatalf("child usage not accumulated: %+v", usage)
+
+	// The subtask runs in the background in its own chat; its result is
+	// posted back into the parent chat when it finishes.
+	tasks, err := env.store.ListTasks(u.User.ID, child.ID)
+	if err != nil || len(tasks) != 1 {
+		t.Fatalf("expected one delegated task, got %v (%v)", tasks, err)
+	}
+	done := waitTaskStatus(t, env, tasks[0].ID, u.User.ID, store.TaskStatusSucceeded)
+	if done.ParentChatID != parentChat.ID || done.Depth != 1 {
+		t.Errorf("delegated task linkage wrong: parent=%q depth=%d", done.ParentChatID, done.Depth)
+	}
+	parent, err := env.store.GetChat(parentChat.ID, u.User.ID)
+	if err != nil {
+		t.Fatalf("get parent chat: %v", err)
+	}
+	if !strings.Contains(string(parent.Messages), "child answer for: say hi") {
+		t.Fatalf("parent chat missing delegated result: %s", parent.Messages)
 	}
 
 	// Depth cap.

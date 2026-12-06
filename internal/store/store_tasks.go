@@ -28,6 +28,7 @@ const (
 const (
 	TaskKindManual    = "manual"
 	TaskKindScheduled = "scheduled"
+	TaskKindDelegated = "delegated"
 )
 
 type AgentTask struct {
@@ -44,18 +45,26 @@ type AgentTask struct {
 	OutputSchema    string `json:"outputSchema,omitempty"`
 	WebhookOutURL   string `json:"webhookOutUrl,omitempty"`
 	ProjectID       string `json:"projectId,omitempty"`
-	Tokens          int64  `json:"tokens"`
-	Attempts        int    `json:"attempts"`
-	LastError       string `json:"lastError,omitempty"`
-	Summary         string `json:"summary,omitempty"`
-	StartedAt       string `json:"startedAt,omitempty"`
-	FinishedAt      string `json:"finishedAt,omitempty"`
-	CreatedAt       string `json:"createdAt,omitempty"`
-	UpdatedAt       string `json:"updatedAt,omitempty"`
+	// ParentChatID is set for delegated tasks: the result is posted there
+	// when the subtask finishes.
+	ParentChatID string `json:"parentChatId,omitempty"`
+	// Depth is the delegation nesting level (0 = directly launched).
+	Depth      int    `json:"depth"`
+	Tokens     int64  `json:"tokens"`
+	Attempts   int    `json:"attempts"`
+	LastError  string `json:"lastError,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	StartedAt  string `json:"startedAt,omitempty"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+	CreatedAt  string `json:"createdAt,omitempty"`
+	UpdatedAt  string `json:"updatedAt,omitempty"`
 }
 
 func (s *Store) ensureAgentTasksCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(AgentTasksCollection); err == nil {
+		if err := s.migrateAgentTasksCollection(existing); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	c := core.NewBaseCollection(AgentTasksCollection)
@@ -77,6 +86,8 @@ func (s *Store) ensureAgentTasksCollection(users *core.Collection) (*core.Collec
 	c.Fields.Add(&core.TextField{Name: "output_schema", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "webhook_out_url", Max: 1000})
 	c.Fields.Add(&core.TextField{Name: "project_id", Max: 80})
+	c.Fields.Add(&core.TextField{Name: "parent_chat_id", Max: 30})
+	c.Fields.Add(&core.NumberField{Name: "depth", OnlyInt: true})
 	c.Fields.Add(&core.NumberField{Name: "tokens", OnlyInt: true})
 	c.Fields.Add(&core.NumberField{Name: "attempts", OnlyInt: true})
 	c.Fields.Add(&core.TextField{Name: "last_error", Max: 1000})
@@ -90,6 +101,13 @@ func (s *Store) ensureAgentTasksCollection(users *core.Collection) (*core.Collec
 		return nil, err
 	}
 	return c, nil
+}
+
+func (s *Store) migrateAgentTasksCollection(c *core.Collection) error {
+	if err := s.ensureField(c, &core.TextField{Name: "parent_chat_id", Max: 30}); err != nil {
+		return err
+	}
+	return s.ensureField(c, &core.NumberField{Name: "depth", OnlyInt: true})
 }
 
 func taskFromRecord(r *core.Record) *AgentTask {
@@ -107,6 +125,8 @@ func taskFromRecord(r *core.Record) *AgentTask {
 		OutputSchema:    r.GetString("output_schema"),
 		WebhookOutURL:   r.GetString("webhook_out_url"),
 		ProjectID:       r.GetString("project_id"),
+		ParentChatID:    r.GetString("parent_chat_id"),
+		Depth:           int(r.GetFloat("depth")),
 		Tokens:          int64(r.GetFloat("tokens")),
 		Attempts:        int(r.GetFloat("attempts")),
 		LastError:       r.GetString("last_error"),
@@ -153,6 +173,8 @@ func (s *Store) CreateTask(t *AgentTask, ownerID string) (*AgentTask, error) {
 	record.Set("output_schema", t.OutputSchema)
 	record.Set("webhook_out_url", t.WebhookOutURL)
 	record.Set("project_id", t.ProjectID)
+	record.Set("parent_chat_id", t.ParentChatID)
+	record.Set("depth", t.Depth)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}

@@ -22,6 +22,7 @@ import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
 import { useI18n } from "#/i18n";
 import { getAuthAdapter, getChatRepository } from "#/services/runtime";
+import { getActiveSpaceId } from "#/services/workspaces";
 import { useAuth } from "#/stores/auth";
 import { useChatStore } from "#/stores/chat";
 import { useProjectsStore } from "#/stores/projects";
@@ -170,6 +171,7 @@ function NewChat() {
         preset: selectedPreset,
         agentId: selectedAgentId,
         projectId: selectedProjectId ?? undefined,
+        spaceId: getActiveSpaceId() || undefined,
       };
       const saved = await repo.createChat(baseChat);
       const chatId = saved.id;
