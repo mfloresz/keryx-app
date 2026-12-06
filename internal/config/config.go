@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"keryx-server/internal/secure"
@@ -41,6 +42,9 @@ type Config struct {
 	// Defaults to the prompt from prompts.ts.
 	// Override via BASE_SYSTEM_PROMPT env var or BASE_SYSTEM_PROMPT_PATH file.
 	BaseSystemPrompt string
+
+	// DailyTokenQuota caps tokens per user per day (0 = unlimited).
+	DailyTokenQuota int64
 
 	// TitleGenerationSystemPrompt is the system prompt used for generating
 	// chat titles. Defaults to the prompt from prompts.ts.
@@ -112,6 +116,11 @@ func Load() (*Config, error) {
 	cfg.InferXAPIKey = strings.TrimSpace(os.Getenv("INFERX_API_KEY"))
 	cfg.LiquidAPIKey = strings.TrimSpace(os.Getenv("LIQUID_API_KEY"))
 	cfg.AppBaseURL = strings.TrimSpace(os.Getenv("APP_BASE_URL"))
+	if raw := strings.TrimSpace(os.Getenv("DAILY_TOKEN_QUOTA")); raw != "" {
+		if n, perr := strconv.ParseInt(raw, 10, 64); perr == nil && n >= 0 {
+			cfg.DailyTokenQuota = n
+		}
+	}
 
 	// System prompts — env var > file path > default
 	cfg.BaseSystemPrompt = loadPrompt("BASE_SYSTEM_PROMPT", defaultBaseSystemPrompt)

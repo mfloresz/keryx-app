@@ -16,6 +16,7 @@ import (
 var toolsRequiringApproval = map[string]bool{
 	"write_file": true,
 	"edit_file":  true,
+	"remember":   true,
 }
 
 // approvalTimeout bounds how long a tool call waits for the user's answer.
@@ -31,7 +32,7 @@ const approvalTimeout = 5 * time.Minute
 // POST /api/chats/{id}/tool-approval.
 func (s *Server) toolApprovalHook(chatID string, active *activeStream) ai.ToolApprovalFunc {
 	return func(ctx context.Context, toolCallID, toolName, input string) (bool, string) {
-		if !toolsRequiringApproval[toolName] {
+		if !toolsRequiringApproval[toolName] && !s.isDestructiveMcpTool(toolName) {
 			return true, ""
 		}
 

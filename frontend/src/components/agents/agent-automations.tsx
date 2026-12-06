@@ -296,6 +296,7 @@ function CreateAutomationDialog({
   const [dailyTime, setDailyTime] = React.useState("09:00");
   const [taskPrompt, setTaskPrompt] = React.useState("");
   const [webhookOutUrl, setWebhookOutUrl] = React.useState("");
+  const [outputSchema, setOutputSchema] = React.useState("");
   const [allowWriteTools, setAllowWriteTools] = React.useState(false);
   const [isCreating, setIsCreating] = React.useState(false);
 
@@ -304,6 +305,7 @@ function CreateAutomationDialog({
     setDailyTime("09:00");
     setTaskPrompt("");
     setWebhookOutUrl("");
+    setOutputSchema("");
     setAllowWriteTools(false);
   }
 
@@ -319,6 +321,7 @@ function CreateAutomationDialog({
         taskPrompt: prompt,
         schedule,
         webhookOutUrl: webhookOutUrl.trim() || undefined,
+        outputSchema: outputSchema.trim() || undefined,
         allowWriteTools,
       });
       onCreated(created);
@@ -405,6 +408,23 @@ function CreateAutomationDialog({
               onChange={(event) => setWebhookOutUrl(event.target.value)}
               placeholder={t("automations.webhookUrlPlaceholder")}
             />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="automation-output-schema">
+              {t("automations.outputSchema")}
+            </Label>
+            <textarea
+              id="automation-output-schema"
+              value={outputSchema}
+              onChange={(event) => setOutputSchema(event.target.value)}
+              placeholder={t("automations.outputSchemaPlaceholder")}
+              rows={4}
+              className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            />
+            <p className="text-xs text-muted-foreground">
+              {t("automations.outputSchemaHint")}
+            </p>
           </div>
 
           <label className="flex items-start gap-3">

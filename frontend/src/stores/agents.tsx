@@ -37,6 +37,9 @@ interface AgentPayload {
   tools?: string[];
   skills?: string[];
   starterPrompts?: string[];
+  modelId?: string;
+  temperature?: number | null;
+  maxSteps?: number;
 }
 
 interface AgentsContextValue {

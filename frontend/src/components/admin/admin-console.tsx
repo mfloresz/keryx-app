@@ -35,8 +35,10 @@ import { useI18n } from "#/i18n";
 import {
   createAdminAgent,
   createAdminInvitation,
+  createMcpServer,
   deleteAdminAgent,
   deleteAdminInvitation,
+  deleteMcpServer,
   deleteProviderKey,
   deletePromptOverride,
   getModelPresets,
@@ -47,17 +49,21 @@ import {
   listAdminInvitations,
   listAdminModels,
   listAdminUsers,
+  listMcpServers,
   listProviderKeys,
   sendAdminInvitation,
   setModelPreset,
   setPromptOverride,
   setTitleGenerationPolicy,
   setWebSearchConfig,
+  testMcpServer,
   updateAdminAgent,
+  updateMcpServer,
   updateAdminModel,
   updateAdminUserRole,
   upsertProviderKey,
   type CatalogModel,
+  type McpServerInfo,
   type GlobalAgent,
   type ModelPreset,
   type PromptOverride,
@@ -103,6 +109,10 @@ export function AdminConsole() {
   const prompts = useQuery({
     queryKey: ["admin", "prompts"],
     queryFn: getPromptOverrides,
+  });
+  const mcpServers = useQuery({
+    queryKey: ["admin", "mcp-servers"],
+    queryFn: listMcpServers,
   });
   const globalAgents = useQuery({
     queryKey: ["admin", "agents"],
@@ -223,6 +233,11 @@ export function AdminConsole() {
           config={webSearch.data}
           isLoading={webSearch.isLoading}
           onChanged={() => invalidate([["admin", "web-search"]])}
+        />
+        <McpServersCard
+          servers={mcpServers.data ?? []}
+          isLoading={mcpServers.isLoading}
+          onChanged={() => invalidate([["admin", "mcp-servers"]])}
         />
       </TabsContent>
 
@@ -1409,5 +1424,216 @@ function GlobalAgentDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** MCP servers card (connections tab): CRUD + connection test. */
+function McpServersCard({
+  servers,
+  isLoading,
+  onChanged,
+}: {
+  servers: McpServerInfo[];
+  isLoading: boolean;
+  onChanged: () => void | Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [name, setName] = React.useState("");
+  const [url, setUrl] = React.useState("");
+  const [headers, setHeaders] = React.useState("");
+  const [enabled, setEnabled] = React.useState(true);
+  const [isAdding, setIsAdding] = React.useState(false);
+  const [testResults, setTestResults] = React.useState<
+    Record<string, string>
+  >({});
+
+  async function handleAdd() {
+    let parsedHeaders: Record<string, string> | undefined;
+    if (headers.trim()) {
+      try {
+        const value = JSON.parse(headers) as Record<string, unknown>;
+        parsedHeaders = {};
+        for (const [k, v] of Object.entries(value)) {
+          if (typeof v !== "string") throw new Error("not strings");
+          parsedHeaders[k] = v;
+        }
+      } catch {
+        toast.error(t("admin.mcp.headersInvalid"));
+        return;
+      }
+    }
+    setIsAdding(true);
+    try {
+      await createMcpServer({
+        name: name.trim(),
+        url: url.trim(),
+        enabled,
+        headers: parsedHeaders,
+      });
+      toast.success(t("admin.mcp.addSuccess"));
+      setName("");
+      setUrl("");
+      setHeaders("");
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.mcp.addFailed"),
+      );
+    } finally {
+      setIsAdding(false);
+    }
+  }
+
+  async function handleToggle(server: McpServerInfo, next: boolean) {
+    try {
+      await updateMcpServer(server.id, {
+        name: server.name,
+        url: server.url,
+        enabled: next,
+      });
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.mcp.updateFailed"),
+      );
+    }
+  }
+
+  async function handleDelete(server: McpServerInfo) {
+    try {
+      await deleteMcpServer(server.id);
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.mcp.deleteFailed"),
+      );
+    }
+  }
+
+  async function handleTest(server: McpServerInfo) {
+    try {
+      const { tools } = await testMcpServer(server.id);
+      setTestResults((current) => ({
+        ...current,
+        [server.id]: `${t("admin.mcp.toolsFound")}: ${tools
+          .map((tool) => tool.name)
+          .join(", ")}`,
+      }));
+    } catch (err) {
+      setTestResults((current) => ({
+        ...current,
+        [server.id]: `${t("admin.mcp.testFailed")}: ${
+          err instanceof Error ? err.message : ""
+        }`,
+      }));
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-lg border p-4">
+      <div>
+        <h2 className="font-medium">{t("admin.mcp.title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("admin.mcp.description")}
+        </p>
+      </div>
+
+      {isLoading ? (
+        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
+      ) : servers.length === 0 ? (
+        <p className="text-sm text-muted-foreground">{t("admin.mcp.empty")}</p>
+      ) : (
+        <div className="divide-y rounded-lg border">
+          {servers.map((server) => (
+            <div
+              key={server.id}
+              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{server.name}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {server.url}
+                  {server.headerNames?.length
+                    ? ` · ${server.headerNames.join(", ")}`
+                    : ""}
+                </p>
+                {testResults[server.id] ? (
+                  <p className="mt-1 text-xs">{testResults[server.id]}</p>
+                ) : null}
+              </div>
+              <div className="flex items-center gap-2">
+                <Switch
+                  checked={server.enabled}
+                  onCheckedChange={(next) => void handleToggle(server, next)}
+                  aria-label={t("admin.mcp.enabled")}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleTest(server)}
+                >
+                  {t("admin.mcp.test")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("app.delete")}
+                  className="text-destructive"
+                  onClick={() => void handleDelete(server)}
+                >
+                  <Trash2Icon className="size-4" />
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="mcp-name">{t("admin.mcp.name")}</Label>
+          <Input
+            id="mcp-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="mcp-url">{t("admin.mcp.url")}</Label>
+          <Input
+            id="mcp-url"
+            type="url"
+            value={url}
+            onChange={(event) => setUrl(event.target.value)}
+            placeholder="http://localhost:3000/mcp"
+          />
+        </div>
+        <div className="space-y-1.5 sm:col-span-2">
+          <Label htmlFor="mcp-headers">{t("admin.mcp.headers")}</Label>
+          <Input
+            id="mcp-headers"
+            value={headers}
+            onChange={(event) => setHeaders(event.target.value)}
+            placeholder={t("admin.mcp.headersPlaceholder")}
+            className="font-mono text-xs"
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <Switch checked={enabled} onCheckedChange={setEnabled} />
+        <span className="text-sm">{t("admin.mcp.enabled")}</span>
+        <Button
+          type="button"
+          disabled={isAdding || !name.trim() || !url.trim()}
+          onClick={() => void handleAdd()}
+        >
+          <PlusIcon className="size-4" />
+          {isAdding ? t("app.loading") : t("admin.mcp.add")}
+        </Button>
+      </div>
+    </section>
   );
 }

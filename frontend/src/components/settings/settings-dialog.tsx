@@ -41,6 +41,7 @@ import {
 } from "#/composables/use-app-font";
 import { useTheme, type Theme } from "#/composables/use-theme";
 import { useI18n } from "#/i18n";
+import { getAuthAdapter } from "#/services/runtime";
 import { useAuth } from "#/stores/auth";
 import { useChatStore } from "#/stores/chat";
 
@@ -606,6 +607,8 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
 
                 {activeSection === "privacy" ? (
                   <div className="space-y-2">
+                    <MemoriesManager />
+                    <Separator />
                     <Label>{t("settings.data")}</Label>
                     <Button
                       variant="destructive"
@@ -648,5 +651,85 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
         onConfirm={() => void handleDeleteAllChats()}
       />
     </>
+  );
+}
+
+interface UserMemory {
+  id: string;
+  content: string;
+  createdAt?: string;
+}
+
+/** Lists the durable memories the agent stored and lets the user delete them. */
+function MemoriesManager() {
+  const { t } = useI18n();
+  const [memories, setMemories] = React.useState<UserMemory[] | null>(null);
+
+  const load = React.useCallback(async () => {
+    try {
+      const auth = await getAuthAdapter();
+      const res = await fetch("/api/memories", {
+        headers: await auth.getAuthorizationHeaders(),
+      });
+      if (!res.ok) throw new Error("memories");
+      setMemories((await res.json()) as UserMemory[]);
+    } catch {
+      setMemories([]);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function handleDelete(id: string) {
+    try {
+      const auth = await getAuthAdapter();
+      const res = await fetch(`/api/memories/${id}`, {
+        method: "DELETE",
+        headers: await auth.getAuthorizationHeaders(),
+      });
+      if (!res.ok) throw new Error("delete");
+      setMemories((current) => current?.filter((m) => m.id !== id) ?? []);
+    } catch {
+      toast.error(t("settings.memories.deleteFailed"));
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <Label>{t("settings.memories.title")}</Label>
+      <p className="text-xs text-muted-foreground">
+        {t("settings.memories.hint")}
+      </p>
+      {memories === null ? (
+        <p className="text-xs text-muted-foreground">{t("app.loading")}</p>
+      ) : memories.length === 0 ? (
+        <p className="text-xs text-muted-foreground">
+          {t("settings.memories.empty")}
+        </p>
+      ) : (
+        <div className="divide-y rounded-md border">
+          {memories.map((memory) => (
+            <div
+              key={memory.id}
+              className="flex items-start justify-between gap-3 px-3 py-2"
+            >
+              <p className="min-w-0 text-sm">{memory.content}</p>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="shrink-0 text-destructive"
+                aria-label={t("settings.memories.delete")}
+                onClick={() => void handleDelete(memory.id)}
+              >
+                <Trash2Icon className="size-4" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

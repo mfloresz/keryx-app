@@ -1,14 +1,18 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   BotIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   FolderIcon,
   MoreHorizontalIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
   Share2Icon,
+  SparklesIcon,
   StarIcon,
-  Trash2Icon,
+   Trash2Icon,
+  ZapIcon,
 } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
@@ -41,10 +45,26 @@ import { useI18n } from "#/i18n";
 import { getChatRepository } from "#/services/runtime";
 import { useAuth } from "#/stores/auth";
 import { useChatStore, type ChatListItem } from "#/stores/chat";
+import { useAgentsStore } from "#/stores/agents";
+import {
+  AGENT_ICON_MAP,
+  getAgentHeaderColor,
+} from "#/components/agents/agent-card";
+import {
+  listAllTasks,
+  openAgentHomeChat,
+  type AgentTask,
+} from "#/services/tasks";
 
 export function AppSidebar() {
   const { t } = useI18n();
-  const { chats, groups, isLoading, updateChat, removeChat } = useChatStore();
+  const { chats, groups, isLoading, updateChat, removeChat, fetchChats } =
+    useChatStore();
+  const { all: allAgents, fetchAgents } = useAgentsStore();
+  const [agentTasks, setAgentTasks] = React.useState<AgentTask[]>([]);
+  const [expandedAgents, setExpandedAgents] = React.useState<Set<string>>(
+    new Set(),
+  );
   const { session } = useAuth();
   const navigate = useNavigate();
   const routerState = useRouterState();
@@ -57,6 +77,100 @@ export function AppSidebar() {
   const [renameValue, setRenameValue] = React.useState("");
 
   const isAdmin = session?.user.role === "admin";
+
+  React.useEffect(() => {
+    void fetchAgents();
+  }, [fetchAgents]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const loadTasks = async () => {
+      try {
+        const list = await listAllTasks();
+        if (!cancelled) setAgentTasks(list);
+      } catch {
+        // Roster status is decorative; keep the last known state.
+      }
+    };
+    void loadTasks();
+    const timer = setInterval(() => void loadTasks(), 20000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  const currentChatId = React.useMemo(() => {
+    const match = pathname.match(/^\/chat\/([^/]+)/);
+    return match ? match[1] : null;
+  }, [pathname]);
+  const currentAgentId = React.useMemo(() => {
+    if (currentChatId) {
+      return chats.find((item) => item.id === currentChatId)?.agentId;
+    }
+    const editorMatch = pathname.match(/^\/agents\/([^/]+)$/);
+    if (editorMatch && editorMatch[1] !== "new") return editorMatch[1];
+    return undefined;
+  }, [chats, currentChatId, pathname]);
+
+  const runningByAgent = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const task of agentTasks) {
+      if (task.status === "running" || task.status === "queued") {
+        counts.set(task.agentId, (counts.get(task.agentId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [agentTasks]);
+
+  const taskStatusByChat = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const task of agentTasks) {
+      if (task.chatId) map.set(task.chatId, task.status);
+    }
+    return map;
+  }, [agentTasks]);
+
+  // Bot home threads and task threads live under their agent (roster +
+  // Activity), not in the generic recent-chats list — same split as
+  // rakazo: the sidebar lists bots, quick chats stay separate below.
+  const visibleGroups = React.useMemo(
+    () =>
+      groups
+        .map((group) => ({
+          ...group,
+          items: group.items.filter(
+            (item) => item.kind !== "agent_home" && item.kind !== "task",
+          ),
+        }))
+        .filter((group) => group.items.length > 0),
+    [groups],
+  );
+
+  const agentNameById = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const agent of allAgents) map.set(agent.id, agent.name);
+    return map;
+  }, [allAgents]);
+
+  async function openAgentHome(agentId: string) {
+    try {
+      const { chatId, created } = await openAgentHomeChat(agentId);
+      if (created) void fetchChats();
+      void navigate({ to: "/chat/$id", params: { id: chatId } });
+    } catch {
+      // Non-fatal: the roster row simply does not navigate.
+    }
+  }
+
+  function toggleAgentExpanded(agentId: string) {
+    setExpandedAgents((current) => {
+      const next = new Set(current);
+      if (next.has(agentId)) next.delete(agentId);
+      else next.add(agentId);
+      return next;
+    });
+  }
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -168,6 +282,16 @@ export function AppSidebar() {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton
+                  isActive={pathname.startsWith("/skills")}
+                  onClick={() => void navigate({ to: "/skills" })}
+                  tooltip={t("sidebar.skillsPlugins")}
+                >
+                  <SparklesIcon className="size-4 opacity-70" />
+                  <span>{t("sidebar.skillsPlugins")}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <SidebarMenuButton
                   isActive={pathname.startsWith("/projects")}
                   onClick={() => void navigate({ to: "/projects" })}
                   tooltip={t("sidebar.projects")}
@@ -190,6 +314,145 @@ export function AppSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
 
+        {allAgents.length > 0 ? (
+          <SidebarGroup>
+            <SidebarGroupLabel>{t("sidebar.myAgents")}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {allAgents.slice(0, 12).map((agent) => {
+                  const Icon =
+                    AGENT_ICON_MAP[
+                      (agent.icon ?? "").toLowerCase().trim()
+                    ] ?? BotIcon;
+                  const running = runningByAgent.get(agent.id) ?? 0;
+                  const expanded = expandedAgents.has(agent.id);
+                  const agentTaskChats = chats.filter(
+                    (item) =>
+                      item.kind === "task" && item.agentId === agent.id,
+                  );
+                  return (
+                    <SidebarMenuItem key={agent.id}>
+                      <div className="flex items-center">
+                        <SidebarMenuButton
+                          isActive={currentAgentId === agent.id}
+                          onClick={() => void openAgentHome(agent.id)}
+                          tooltip={agent.name}
+                          className="min-w-0 flex-1"
+                        >
+                          <span
+                            className="flex size-6 shrink-0 items-center justify-center rounded-full"
+                            style={{
+                              backgroundColor: getAgentHeaderColor(
+                                agent.id,
+                                agent.source,
+                              ),
+                            }}
+                          >
+                            <Icon className="size-3.5" />
+                          </span>
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="truncate">{agent.name}</span>
+                            {running > 0 ? (
+                              <span className="text-[11px] text-amber-600">
+                                {t("agents.tasks.statusRunning")}
+                              </span>
+                            ) : null}
+                          </span>
+                          {running > 0 ? (
+                            <span
+                              className="size-2 shrink-0 animate-pulse rounded-full bg-amber-500"
+                              title={t("agents.tasks.statusRunning")}
+                            />
+                          ) : null}
+                        </SidebarMenuButton>
+                        {agentTaskChats.length > 0 ? (
+                          <button
+                            type="button"
+                            aria-label={agent.name}
+                            aria-expanded={expanded}
+                            onClick={() => toggleAgentExpanded(agent.id)}
+                            className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-sidebar-accent"
+                          >
+                            {expanded ? (
+                              <ChevronDownIcon className="size-3.5" />
+                            ) : (
+                              <ChevronRightIcon className="size-3.5" />
+                            )}
+                          </button>
+                        ) : null}
+                      </div>
+                      {expanded && agentTaskChats.length > 0 ? (
+                        <div className="ml-9 space-y-0.5 py-1">
+                          {agentTaskChats.slice(0, 5).map((item) => (
+                            <Link
+                              key={item.id}
+                              to="/chat/$id"
+                              params={{ id: item.id }}
+                              activeProps={{
+                                className:
+                                  "bg-accent font-medium text-sidebar-accent-foreground",
+                              }}
+                              className="flex items-center gap-1.5 truncate rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                            >
+                              <ZapIcon className="size-3 shrink-0" />
+                              <span className="truncate">{item.label}</span>
+                              {taskStatusByChat.get(item.id) === "running" ? (
+                                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />
+                              ) : null}
+                            </Link>
+                          ))}
+                        </div>
+                      ) : null}
+                    </SidebarMenuItem>
+                  );
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ) : null}
+
+        {agentTasks.length > 0 ? (
+          <SidebarGroup>
+            <SidebarGroupLabel>{t("sidebar.activity")}</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {agentTasks.slice(0, 8).map((task) => (
+                  <SidebarMenuItem key={task.id}>
+                    <SidebarMenuButton
+                      isActive={task.chatId === currentChatId}
+                      tooltip={task.title}
+                      onClick={() => {
+                        if (task.chatId) {
+                          void navigate({
+                            to: "/chat/$id",
+                            params: { id: task.chatId },
+                          });
+                        }
+                      }}
+                    >
+                      <span
+                        className={
+                          task.status === "running" || task.status === "queued"
+                            ? "size-2 shrink-0 animate-pulse rounded-full bg-amber-500"
+                            : task.status === "succeeded"
+                              ? "size-2 shrink-0 rounded-full bg-emerald-500"
+                              : task.status === "failed"
+                                ? "size-2 shrink-0 rounded-full bg-destructive"
+                                : "size-2 shrink-0 rounded-full bg-muted-foreground"
+                        }
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        {agentNameById.get(task.agentId) ?? task.agentId} ·{" "}
+                        {task.title}
+                      </span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                ))}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ) : null}
+
         <SidebarGroup className="min-h-0 flex-1">
           <SidebarGroupLabel>{t("sidebar.recentChats")}</SidebarGroupLabel>
           <SidebarGroupContent className="min-h-0 flex-1">
@@ -204,7 +467,7 @@ export function AppSidebar() {
               </p>
             ) : (
               <div className="space-y-4">
-                {groups.map((group) => (
+                {visibleGroups.map((group) => (
                   <div key={group.id}>
                     <div className="px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-widest text-muted-foreground/60 uppercase">
                       {groupLabel(group)}
@@ -221,6 +484,17 @@ export function AppSidebar() {
                                 "bg-foreground font-medium text-background shadow-sm hover:bg-foreground hover:text-background",
                             }}
                           >
+                            {item.kind === "task" ? (
+                              <ZapIcon
+                                className={
+                                  taskStatusByChat.get(item.id) === "running"
+                                    ? "size-3.5 shrink-0 animate-pulse text-amber-500"
+                                    : "size-3.5 shrink-0 opacity-70"
+                                }
+                              />
+                            ) : item.kind === "agent_home" ? (
+                              <BotIcon className="size-3.5 shrink-0 opacity-70" />
+                            ) : null}
                             <span className="truncate">{item.label}</span>
                           </Link>
                           <DropdownMenu>

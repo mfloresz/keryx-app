@@ -10,6 +10,8 @@ export interface ChatListItem {
   createdAt: string;
   /** Sharing state; undefined is treated as private. */
   visibility?: "public" | "private";
+  kind?: string;
+  agentId?: string;
 }
 
 export interface ChatGroup {
@@ -142,6 +144,8 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
             chat.visibility === "public"
               ? ("public" as const)
               : ("private" as const),
+          kind: chat.kind,
+          agentId: chat.agentId,
         })),
       );
       return true;

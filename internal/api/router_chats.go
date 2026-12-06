@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -679,16 +680,17 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	chatID := r.PathValue("id")
 
 	var req struct {
-		Model        string           `json:"model"`
-		Preset       string           `json:"preset"`
-		Messages     []ai.ChatMessage `json:"messages"`
-		System       string           `json:"system"`
-		WebSearch    bool             `json:"webSearch"`
-		SearchEngine string           `json:"searchEngine"`
-		Language     string           `json:"language"`
-		Username     string           `json:"username"`
-		Datetime     string           `json:"datetime"`
-		Timezone     string           `json:"timezone"`
+		Model    string           `json:"model"`
+		Preset   string           `json:"preset"`
+		Messages []ai.ChatMessage `json:"messages"`
+		// System is accepted for wire compatibility but IGNORED (see below).
+		System       string `json:"system"`
+		WebSearch    bool   `json:"webSearch"`
+		SearchEngine string `json:"searchEngine"`
+		Language     string `json:"language"`
+		Username     string `json:"username"`
+		Datetime     string `json:"datetime"`
+		Timezone     string `json:"timezone"`
 		// UserMessage is the full client-side UI message object for the new
 		// user message (id, role, createdAt, parts). The backend persists it
 		// verbatim before streaming so it survives failed/aborted streams.
@@ -755,15 +757,41 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Messages = filtered
 
+	// Resolve the agent early: its pinned model (when configured) replaces
+	// the chat model for this run, so allowance, quota, context budget and
+	// provider resolution below all see the effective model.
+	var ag *store.Agent
+	if req.AgentID != "" {
+		if resolved, agErr := s.Store.GetAgentForStream(req.AgentID, userID); agErr == nil {
+			ag = resolved
+			slog.Info("stream agent", "agentId", ag.ID, "source", string(ag.Source), "chat", chatID)
+		} else {
+			slog.Warn("agent not found, fallback to base", "agentId", req.AgentID, "chat", chatID)
+		}
+	}
+	effectiveModelID := req.Model
+	if ag != nil && ag.ModelID != "" {
+		if pub, ok := s.resolveAgentPublicModelID(ag.ModelID); ok {
+			effectiveModelID = pub
+		} else {
+			slog.Warn("agent model_id unresolved, using chat model", "agentId", ag.ID, "modelId", ag.ModelID, "chat", chatID)
+		}
+	}
+
 	// Keep the full (pre-trim) conversation for the background summarizer,
 	// then apply the model's context budget: keep the newest messages that
 	// fit the model's window (~4 chars/token), so long conversations stay
 	// under the provider's prompt limit instead of failing outright.
 	fullMessages := req.Messages
-	req.Messages = ai.FitMessagesToBudget(req.Messages, contextBudgetFor(req.Model))
+	req.Messages = ai.FitMessagesToBudget(req.Messages, contextBudgetFor(effectiveModelID))
 
-	if err := s.Store.AssertModelAllowed(userID, req.Model); err != nil {
+	if err := s.Store.AssertModelAllowed(userID, effectiveModelID); err != nil {
 		errorResponse(w, "Model not allowed", http.StatusForbidden)
+		return
+	}
+
+	if s.dailyQuotaExceeded(userID) {
+		errorResponse(w, "Daily token quota exceeded", http.StatusTooManyRequests)
 		return
 	}
 
@@ -813,7 +841,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// The OpenCode session groups a chat's requests for prompt-cache
 	// optimization. Stable per chat (including retries); a fork gets a fresh
 	// session via its new chat ID. Restarts must create a new chat.
-	provider, resolvedModel, err := s.getProviderForModel(req.Model, ai.SessionForChat(chatID))
+	provider, resolvedModel, err := s.getProviderForModel(effectiveModelID, ai.SessionForChat(chatID))
 	if err != nil {
 		// getProviderForModel errors are operator-facing configuration issues
 		// (e.g. missing API key), so they're safe and useful to surface.
@@ -821,41 +849,35 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// System prompt resolution priority: agent > legacy client system > base.
-	// An agent's prompt fully overrides the base prompt; search section and
-	// user context are appended afterwards either way. A missing/inaccessible
-	// agent degrades gracefully to the effective base prompt.
-	var ag *store.Agent
+	// System prompt resolution: agent > base. The client-supplied System
+	// field is deliberately ignored: letting callers inject an arbitrary
+	// system prompt would bypass the admin-configured base prompt.
 	var systemPrompt string
-	if req.AgentID != "" {
-		if resolved, agErr := s.Store.GetAgentForStream(req.AgentID, userID); agErr == nil {
-			ag = resolved
-			systemPrompt = ag.SystemPrompt
-			slog.Info("stream agent", "agentId", ag.ID, "source", string(ag.Source), "chat", chatID)
-		} else {
-			slog.Warn("agent not found, fallback to base", "agentId", req.AgentID, "chat", chatID)
-			systemPrompt = s.Store.GetEffectiveBasePrompt(s.Cfg.BaseSystemPrompt).Prompt
-		}
-	} else if req.System != "" {
-		// Backward compat: only honored when no agent is selected; the
-		// frontend never sends `system` alongside an agent (see PLAN_AGENTES.md §5).
-		systemPrompt = req.System
+	if ag != nil {
+		systemPrompt = ag.SystemPrompt
 	} else {
 		systemPrompt = s.Store.GetEffectiveBasePrompt(s.Cfg.BaseSystemPrompt).Prompt
 	}
 	// Agent bundle: bound skills (instructions preloaded) and knowledge files
 	// are appended right after the agent's own prompt; unresolvable names are
 	// skipped.
+	var agentKnowledge []knowledgeFile
 	if ag != nil {
 		systemPrompt += renderSkillSections(s.resolveAgentSkills(ag.Skills), skillHeaderBound)
-		systemPrompt += s.agentKnowledgeSection(ag, userID)
+		agentKnowledge = s.loadAgentKnowledge(ag.Knowledge, userID)
+		systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
 	}
+	// Durable user memory rides along in every chat of this user.
+	systemPrompt += s.Store.UserMemoryPromptSection(userID)
 	// Client-pinned skills: user-requested preloads for this run only.
 	if len(req.PinnedSkills) > 0 {
 		systemPrompt += renderSkillSections(s.resolveAgentSkills(req.PinnedSkills), skillHeaderPinned)
 	}
+	fetchActive := webSearchActive || (ag != nil && slices.Contains(ag.Tools, store.AgentToolFetchURL))
 	if webSearchActive {
 		systemPrompt += s.buildSearchSystemPrompt()
+	} else if fetchActive {
+		systemPrompt += s.buildFetchSystemPrompt()
 	}
 
 	// Conversation summary memory: remind the model of the older part of the
@@ -883,7 +905,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		skills = nil
 	}
 	if len(skills) > 0 {
-		systemPrompt += buildSkillsPrompt(skills)
+		systemPrompt += s.buildSkillsPromptWithResources(skills)
+	}
+
+	// Delegation: list the agents this run may delegate subtasks to.
+	delegateActive := ag != nil && agentToolAllowed(store.AgentToolDelegate, ag.Tools)
+	if delegateActive {
+		systemPrompt += s.buildDelegationPrompt(userID)
 	}
 
 	// Inject the dynamic user context (preferred name, current datetime,
@@ -915,32 +943,46 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// The run's parameters: the tool set and dispatcher are finalized inside
 	// startChatRun, where the activeStream exists (citations, artifacts and
 	// the approval hook broadcast through it).
+	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), true)
+	extraUsage := &ai.Usage{}
 	params := chatRunParams{
 		chatID:        chatID,
 		userID:        userID,
 		model:         resolvedModel,
 		messages:      req.Messages,
 		fullMessages:  fullMessages,
-		contextBudget: contextBudgetFor(req.Model),
+		contextBudget: contextBudgetFor(effectiveModelID),
 		systemPrompt:  systemPrompt,
 		tools: chatToolSet(chatToolOptions{
 			webSearchActive: webSearchActive,
+			fetchURL:        fetchActive,
+			delegate:        delegateActive,
+			searchKnowledge: knowledgeOverflowsPrompt(agentKnowledge),
+			remember:        true,
 			project:         project != nil,
 			loadSkill:       len(skills) > 0,
 			agentTools:      agentTools,
+			mcpDefs:         mcpDefs,
 		}),
+		knowledgeFiles:     agentKnowledge,
 		projectExec:        projectExec,
 		webSearchActive:    webSearchActive,
 		braveAPIKey:        braveAPIKey,
 		provider:           provider,
-		providerID:         providerIDForModel(req.Model),
+		providerID:         providerIDForModel(effectiveModelID),
 		userMessageID:      userMessageID,
 		assistantMessageID: assistantMessageID,
 		titleChat:          chat,
 		language:           req.Language,
+		mcpRefs:            mcpRefs,
+		extraUsage:         extraUsage,
 		approvalHook: func(active *activeStream) ai.ToolApprovalFunc {
 			return s.toolApprovalHook(chatID, active)
 		},
+	}
+	if ag != nil {
+		params.temperature = ag.Temperature
+		params.maxSteps = ag.MaxSteps
 	}
 
 	// Register the stream so clients that navigate away or reload can

@@ -27,6 +27,17 @@ const (
 	SkillsCollection                = "skills"
 	AutomationsCollection           = "automations"
 	AutomationRunsCollection        = "automation_runs"
+	UsageDailyCollection            = "usage_daily"
+	McpServersCollection            = "mcp_servers"
+	SkillFilesCollection            = "skill_files"
+	UserMemoriesCollection          = "user_memories"
+	AgentTasksCollection            = "agent_tasks"
+)
+
+// Chat kinds: "" (plain quick chat), agent home thread, or a task thread.
+const (
+	ChatKindHome = "agent_home"
+	ChatKindTask = "task"
 )
 
 // User roles
@@ -76,8 +87,12 @@ type ChatRecord struct {
 	LastUsage      json.RawMessage `json:"lastUsage,omitempty"`
 	Summary        string          `json:"summary,omitempty"`
 	SummaryThrough string          `json:"summaryThrough,omitempty"`
-	CreatedAt      string          `json:"createdAt,omitempty"`
-	UpdatedAt      string          `json:"updatedAt,omitempty"`
+	// Kind is "" for quick chats, ChatKindHome for an agent's main thread,
+	// or ChatKindTask for a durable task's own conversation.
+	Kind      string `json:"kind,omitempty"`
+	TaskID    string `json:"taskId,omitempty"`
+	CreatedAt string `json:"createdAt,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 type ChatIndexEntry struct {
@@ -85,6 +100,9 @@ type ChatIndexEntry struct {
 	Title      string `json:"title"`
 	Visibility string `json:"visibility"`
 	CreatedAt  string `json:"createdAt"`
+	AgentID    string `json:"agentId,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	TaskID     string `json:"taskId,omitempty"`
 }
 
 type FavoriteMessageEntry struct {

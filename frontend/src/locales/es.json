@@ -44,7 +44,10 @@
     "rename": "Renombrar",
     "delete": "Eliminar",
     "projects": "Proyectos",
-    "actions": "Acciones"
+    "actions": "Acciones",
+    "skillsPlugins": "Skills y plugins",
+    "myAgents": "Mis agentes",
+    "activity": "Actividad"
   },
   "settings": {
     "title": "Configuración",
@@ -122,7 +125,14 @@
       "passwordChanged": "Contraseña actualizada correctamente"
     },
     "fontLabel": "Fuente",
-    "fontSizeLabel": "Tamaño de fuente"
+    "fontSizeLabel": "Tamaño de fuente",
+    "memories": {
+      "title": "Memorias",
+      "hint": "Datos que tus agentes guardaron sobre ti entre chats. Se incluyen en los chats nuevos; borra los que ya no quieras conservar.",
+      "empty": "Todavía no hay memorias. Pide al asistente que recuerde algo.",
+      "delete": "Borrar memoria",
+      "deleteFailed": "No se pudo borrar la memoria"
+    }
   },
   "favorites": {
     "title": "Favoritos",
@@ -156,7 +166,9 @@
       "label": "Herramientas",
       "webSearch": "Búsqueda web",
       "updateArtifact": "Actualizar artefactos",
-      "hint": "Déjalo vacío para mantener los valores por defecto del agente. Si eliges alguna, el agente se restringe solo a esas."
+      "hint": "Déjalo vacío para mantener los valores por defecto del agente. Si eliges alguna, el agente se restringe solo a esas.",
+      "fetchUrl": "Leer URLs",
+      "delegate": "Delegar a agentes"
     },
     "skillsSection": {
       "label": "Skills",
@@ -174,6 +186,59 @@
       "uploading": "Subiendo...",
       "uploadFailed": "No se pudieron subir los archivos",
       "deleteFailed": "No se pudo eliminar el archivo"
+    },
+    "generation": {
+      "label": "Generación",
+      "model": "Modelo",
+      "modelDefault": "Preset del chat",
+      "temperature": "Temperatura",
+      "temperaturePlaceholder": "Del proveedor",
+      "maxSteps": "Pasos máx. de herramientas",
+      "maxStepsPlaceholder": "Por defecto",
+      "hint": "Modelo, temperatura y límite de pasos fijados para las ejecuciones de este agente. Déjalo vacío para usar los ajustes del chat."
+    },
+    "tasks": {
+      "title": "Tareas",
+      "description": "Trabajo largo en su propia conversación, separado de los chats rápidos.",
+      "openConversation": "Conversación del agente",
+      "homeFailed": "No se pudo abrir la conversación del agente",
+      "newPrompt": "Nueva tarea",
+      "newPromptPlaceholder": "Describe el trabajo a ejecutar de principio a fin (sigue en segundo plano)...",
+      "project": "Proyecto",
+      "noProject": "Sin proyecto",
+      "allowWrite": "Escribir sin preguntar",
+      "launch": "Lanzar tarea",
+      "createFailed": "No se pudo lanzar la tarea",
+      "cancelFailed": "No se pudo detener la tarea",
+      "retryFailed": "No se pudo reintentar la tarea",
+      "stop": "Detener tarea",
+      "retry": "Reintentar tarea",
+      "openChat": "Abrir chat",
+      "empty": "Todavía no hay tareas. Lanza una arriba.",
+      "statusQueued": "En cola",
+      "statusRunning": "Ejecutando",
+      "statusSucceeded": "Terminada",
+      "statusFailed": "Fallida",
+      "statusCancelled": "Detenida",
+      "statusInterrupted": "Interrumpida"
+    },
+    "runningBadge": "{count} en curso",
+    "panel": {
+      "conversations": "Conversaciones",
+      "mainThread": "Conversación principal",
+      "otherThreads": "Otras conversaciones",
+      "newConversation": "Nueva conversación",
+      "editAgent": "Editar agente",
+      "openPanel": "Abrir panel del agente",
+      "close": "Cerrar panel",
+      "noOtherThreads": "Todavía no hay otras conversaciones."
+    },
+    "identity": {
+      "name": "Nombre",
+      "namePlaceholder": "Ponle un nombre a tu agente",
+      "description": "Descripción",
+      "descriptionPlaceholder": "¿Qué hace este agente?",
+      "icon": "Icono"
     }
   },
   "chat": {
@@ -550,6 +615,25 @@
     },
     "behavior": {
       "title": "Comportamiento"
+    },
+    "mcp": {
+      "title": "Servidores MCP",
+      "description": "Servidores de herramientas externos (Model Context Protocol, HTTP con streaming). Sus herramientas aparecen en todos los chats; las destructivas piden aprobación. Las cabeceras se guardan cifradas.",
+      "name": "Nombre",
+      "url": "URL",
+      "headers": "Cabeceras (JSON)",
+      "headersPlaceholder": "{\"Authorization\": \"Bearer ...\"}",
+      "headersInvalid": "Las cabeceras deben ser un objeto JSON de textos",
+      "enabled": "Activo",
+      "add": "Añadir servidor",
+      "addSuccess": "Servidor MCP añadido",
+      "addFailed": "No se pudo añadir el servidor MCP",
+      "deleteFailed": "No se pudo borrar el servidor MCP",
+      "updateFailed": "No se pudo actualizar el servidor MCP",
+      "test": "Probar",
+      "testFailed": "Conexión fallida",
+      "toolsFound": "Herramientas",
+      "empty": "Todavía no hay servidores MCP."
     }
   },
   "auth": {
@@ -686,7 +770,10 @@
     "loadFailed": "No se pudieron cargar las automatizaciones",
     "createFailed": "No se pudo crear la automatización",
     "updateFailed": "No se pudo actualizar la automatización",
-    "deleteFailed": "No se pudo eliminar la automatización"
+    "deleteFailed": "No se pudo eliminar la automatización",
+    "outputSchema": "Esquema JSON de salida (opcional)",
+    "outputSchemaPlaceholder": "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"]}",
+    "outputSchemaHint": "Si lo defines, la ejecución debe responder con JSON que cumpla este esquema (se valida al terminar)."
   },
   "markdown": {
     "copy": "Copiar código",
@@ -732,5 +819,46 @@
       "forgot": "Lo olvidé",
       "progress": "Paso {step} de {steps}"
     }
+  },
+  "capabilities": {
+    "title": "Skills y plugins",
+    "subtitle": "Conocimiento reutilizable (skills) y servidores de herramientas conectados (plugins) que tus agentes pueden usar.",
+    "tabSkills": "Skills",
+    "tabPlugins": "Plugins",
+    "searchPlaceholder": "Buscar skills…",
+    "stats": "{total} skills · {enabled} activas",
+    "userHint": "Fija una skill en el composer del chat para cargar sus instrucciones en el siguiente mensaje.",
+    "noDescription": "Sin descripción",
+    "noResults": "Ningún skill coincide.",
+    "enabled": "Activa",
+    "name": "Nombre",
+    "description": "Descripción",
+    "instructions": "Instrucciones",
+    "createButton": "Crear skill",
+    "createSuccess": "Skill creada",
+    "createFailed": "No se pudo crear la skill",
+    "updateFailed": "No se pudo actualizar la skill",
+    "deleteFailed": "No se pudo borrar la skill",
+    "deleteTitle": "Borrar skill",
+    "deleteDescription": "¿Borrar {name}? Los agentes que la usen dejarán de cargarla.",
+    "importTitle": "Importar SKILL.md",
+    "importPaste": "Importar pegado",
+    "importUrl": "Importar desde URL",
+    "importUrlLabel": "URL del SKILL.md",
+    "importSuccess": "Skill importada",
+    "importFailed": "La importación falló",
+    "noInstructions": "Las instrucciones solo se muestran a administradores aquí; fija la skill en un chat para usarla.",
+    "toolsLabel": "Herramientas declaradas",
+    "filesTitle": "Ficheros incluidos",
+    "noFiles": "Todavía no hay ficheros incluidos.",
+    "filePath": "Ruta del fichero",
+    "filePathPlaceholder": "templates/email.md",
+    "fileContentPlaceholder": "Contenido del fichero…",
+    "addFile": "Añadir fichero",
+    "fileFailed": "No se pudo guardar el fichero",
+    "pluginsEmpty": "Todavía no hay plugins conectados.",
+    "pluginsEmptyHint": "Los plugins son servidores de herramientas MCP configurados por un admin (Admin → Conexiones). Sus herramientas aparecen aquí y en los chats.",
+    "pluginTools": "{count} herramientas",
+    "destructiveBadge": "pide permiso"
   }
 }

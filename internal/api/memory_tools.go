@@ -1,0 +1,116 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"keryx-server/internal/ai"
+	"keryx-server/internal/store"
+)
+
+// remember / recall_memory tools: the model manages durable user memory
+// during a chat. remember requires approval in interactive runs (it is in
+// toolsRequiringApproval); recall is a read.
+
+const rememberToolInputSchema = `{
+  "type": "object",
+  "properties": {
+    "content": {
+      "type": "string",
+      "description": "One durable fact or preference to remember about the user (not transient chat details)"
+    }
+  },
+  "required": ["content"]
+}`
+
+const recallMemoryToolInputSchema = `{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "Search terms for memories about a topic"
+    }
+  },
+  "required": ["query"]
+}`
+
+func buildRememberToolDefinition() ai.ToolDefinition {
+	return ai.ToolDefinition{
+		Name:        "remember",
+		Description: "Save one durable fact or preference about the user so future chats can use it (e.g. name, language preference, ongoing projects, tooling). The user approves each save. Do not store secrets, passwords, or one-off chat details.",
+		InputSchema: rememberToolInputSchema,
+	}
+}
+
+func buildRecallMemoryToolDefinition() ai.ToolDefinition {
+	return ai.ToolDefinition{
+		Name:        "recall_memory",
+		Description: "Recall durable memories about the user matching a query. The most relevant memories are already listed in the User memory prompt section; use this only to search beyond that excerpt.",
+		InputSchema: recallMemoryToolInputSchema,
+	}
+}
+
+func (s *Server) execRememberTool(p *chatRunParams, input json.RawMessage) (string, error) {
+	var params struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(input, &params); err != nil {
+		return "", fmt.Errorf("invalid remember params: %w", err)
+	}
+	params.Content = strings.TrimSpace(params.Content)
+	if params.Content == "" {
+		return "remember: content is required", nil
+	}
+	mem, err := s.Store.AddUserMemory(p.userID, params.Content, p.chatID)
+	if err != nil {
+		return fmt.Sprintf("remember failed: %v", err), nil
+	}
+	return fmt.Sprintf("Remembered (id %s): %s", mem.ID, mem.Content), nil
+}
+
+func (s *Server) execRecallMemoryTool(p *chatRunParams, input json.RawMessage) (string, error) {
+	var params struct {
+		Query string `json:"query"`
+	}
+	if err := json.Unmarshal(input, &params); err != nil {
+		return "", fmt.Errorf("invalid recall_memory params: %w", err)
+	}
+	hits, err := s.Store.SearchUserMemories(p.userID, params.Query)
+	if err != nil {
+		return fmt.Sprintf("recall_memory failed: %v", err), nil
+	}
+	if len(hits) == 0 {
+		return "No memories match that query.", nil
+	}
+	var b strings.Builder
+	for _, m := range hits {
+		fmt.Fprintf(&b, "- (id %s) %s\n", m.ID, m.Content)
+	}
+	return strings.TrimSpace(b.String()), nil
+}
+
+// ---- User-facing memory management (/api/memories) ----
+
+func (s *Server) handleListMemories(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	memories, err := s.Store.ListUserMemories(userID)
+	if err != nil {
+		internalError(w, r, "Failed to list memories", err)
+		return
+	}
+	if memories == nil {
+		memories = []store.UserMemory{}
+	}
+	jsonResponse(w, memories, http.StatusOK)
+}
+
+func (s *Server) handleDeleteMemory(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	if err := s.Store.DeleteUserMemory(r.PathValue("id"), userID); err != nil {
+		errorResponse(w, "Memory not found", http.StatusNotFound)
+		return
+	}
+	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
+}

@@ -2,12 +2,14 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	einoopenai "github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/components/model"
+	einojsonschema "github.com/eino-contrib/jsonschema"
 )
 
 // OpenAIProvider implements Provider for OpenAI-compatible APIs (OpenAI,
@@ -122,6 +124,10 @@ func (p *OpenAIProvider) requestOptions(req ChatRequest) ([]model.Option, error)
 		opts = append(opts, model.WithMaxTokens(req.MaxTokens))
 	}
 
+	if req.Temperature != nil {
+		opts = append(opts, model.WithTemperature(float32(*req.Temperature)))
+	}
+
 	if headers := p.headers(); len(headers) > 0 {
 		opts = append(opts, einoopenai.WithExtraHeader(headers))
 	}
@@ -164,11 +170,26 @@ func (p *OpenAIProvider) chatModel(ctx context.Context, req ChatRequest) (model.
 	if p == nil || p.APIKey == "" {
 		return nil, nil, fmt.Errorf("openai-compatible provider not configured: missing API key")
 	}
-	cm, err := einoopenai.NewChatModel(ctx, &einoopenai.ChatModelConfig{
+	cfg := &einoopenai.ChatModelConfig{
 		APIKey:  p.APIKey,
 		BaseURL: p.BaseURL,
 		Model:   p.requestModel(req),
-	})
+	}
+	if strings.TrimSpace(req.ResponseSchema) != "" {
+		var js einojsonschema.Schema
+		if err := json.Unmarshal([]byte(req.ResponseSchema), &js); err != nil {
+			return nil, nil, fmt.Errorf("invalid response schema: %w", err)
+		}
+		cfg.ResponseFormat = &einoopenai.ChatCompletionResponseFormat{
+			Type: einoopenai.ChatCompletionResponseFormatTypeJSONSchema,
+			JSONSchema: &einoopenai.ChatCompletionResponseFormatJSONSchema{
+				Name:       "keryx_output",
+				JSONSchema: &js,
+				Strict:     false,
+			},
+		}
+	}
+	cm, err := einoopenai.NewChatModel(ctx, cfg)
 	if err != nil {
 		return nil, nil, err
 	}

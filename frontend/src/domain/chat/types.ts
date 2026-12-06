@@ -27,6 +27,8 @@ export interface ChatRecord {
   projectId?: string | null;
   lastUsage?: LanguageModelUsage;
   branches?: Record<string, ChatBranchState>;
+  kind?: string;
+  taskId?: string;
 }
 
 export interface ChatIndexEntry {
@@ -34,6 +36,9 @@ export interface ChatIndexEntry {
   title: string | null;
   visibility: "public" | "private";
   createdAt: string;
+  agentId?: string;
+  kind?: string;
+  taskId?: string;
 }
 
 /** Read-only view of a shared chat, served to unauthenticated visitors. */

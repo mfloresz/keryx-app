@@ -75,6 +75,9 @@ var knownProviders = []ProviderInfo{
 			{ID: "chutes/mistral-nemo-instruct-2407-TEE", UpstreamID: "unsloth/Mistral-Nemo-Instruct-2407-TEE", Provider: "chutes", DisplayName: "Mistral Nemo", SupportsImages: false, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
 			{ID: "chutes/Qwen/Qwen3.6-27B-TEE", UpstreamID: "Qwen/Qwen3.6-27B-TEE", Provider: "chutes", DisplayName: "Qwen 3.6 27B TEE", SupportsImages: true, SupportsSearch: true, MaxContext: 0, MaxOutput: 0},
 			{ID: "chutes/OpenUncensored/Inkling-2-Mini-Uncensored-TEE", UpstreamID: "OpenUncensored/Inkling-2-Mini-Uncensored-TEE", Provider: "chutes", DisplayName: "Inkling 2 Mini Uncensored TEE", SupportsImages: true, SupportsSearch: true, MaxContext: 256000, MaxOutput: 0},
+			{ID: "chutes/thinkingmachines/Inkling-2-Mini-TEE", UpstreamID: "thinkingmachines/Inkling-2-Mini-TEE", Provider: "chutes", DisplayName: "Inkling 2 Mini TEE", SupportsImages: true, SupportsSearch: true, MaxContext: 256000, MaxOutput: 0},
+			{ID: "chutes/Qwen/Qwen4-35B-A3B-TEE", UpstreamID: "Qwen/Qwen4-35B-A3B-TEE", Provider: "chutes", DisplayName: "Qwen 4 35B A3B TEE", SupportsImages: true, SupportsSearch: true, MaxContext: 512000, MaxOutput: 0},
+			{ID: "chutes/google/gemma-4-26B-A4B-it-TEE", UpstreamID: "google/gemma-4-26B-A4B-it-TEE", Provider: "chutes", DisplayName: "Google Gemma 4 26B A4B IT TEE", SupportsImages: true, SupportsSearch: true, MaxContext: 256000, MaxOutput: 0},
 		},
 	},
 	{

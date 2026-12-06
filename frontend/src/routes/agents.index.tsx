@@ -16,6 +16,7 @@ import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { useI18n } from "#/i18n";
 import { useAuth } from "#/stores/auth";
 import { useAgentsStore, type Agent } from "#/stores/agents";
+import { listAllTasks, openAgentHomeChat } from "#/services/tasks";
 
 export const Route = createFileRoute("/agents/")({
   component: AgentsPage,
@@ -32,6 +33,9 @@ function AgentsPage() {
   const [preview, setPreview] = React.useState<Agent | null>(null);
   const [agentToDelete, setAgentToDelete] = React.useState<Agent | null>(null);
   const [isDeleting, setIsDeleting] = React.useState(false);
+  const [runningByAgent, setRunningByAgent] = React.useState<
+    Map<string, number>
+  >(new Map());
 
   function canManage(agent: Agent): boolean {
     if (agent.source === "user_custom") return true;
@@ -52,6 +56,28 @@ function AgentsPage() {
   React.useEffect(() => {
     void fetchAgents();
   }, [fetchAgents]);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const tasks = await listAllTasks();
+        if (cancelled) return;
+        const counts = new Map<string, number>();
+        for (const task of tasks) {
+          if (task.status === "running" || task.status === "queued") {
+            counts.set(task.agentId, (counts.get(task.agentId) ?? 0) + 1);
+          }
+        }
+        setRunningByAgent(counts);
+      } catch {
+        // Badges are decorative; ignore failures.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const displayed =
     tab === "mine" ? mine : tab === "shared" ? shared : all;
@@ -147,6 +173,7 @@ function AgentsPage() {
                   agent={agent}
                   onSelect={setPreview}
                   onDelete={canManage(agent) ? setAgentToDelete : undefined}
+                  runningTasks={runningByAgent.get(agent.id) ?? 0}
                 />
               ))}
             </div>
@@ -170,6 +197,43 @@ function AgentsPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setPreview(null)}>
               {t("app.cancel")}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!preview) return;
+                const agentId = preview.id;
+                setPreview(null);
+                void (async () => {
+                  try {
+                    const { chatId } = await openAgentHomeChat(agentId);
+                    void navigate({
+                      to: "/chat/$id",
+                      params: { id: chatId },
+                    });
+                  } catch {
+                    void navigate({
+                      to: "/agents/$id",
+                      params: { id: agentId },
+                    });
+                  }
+                })();
+              }}
+            >
+              {t("agents.tasks.openConversation")}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (!preview) return;
+                setPreview(null);
+                void navigate({
+                  to: "/agents/$id",
+                  params: { id: preview.id },
+                });
+              }}
+            >
+              {t("agents.tasks.title")}
             </Button>
             <Button
               onClick={() => {

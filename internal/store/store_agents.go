@@ -29,10 +29,17 @@ type Agent struct {
 	Icon           string      `json:"icon,omitempty"`
 	SystemPrompt   string      `json:"systemPrompt"`
 	Source         AgentSource `json:"source"`
-	Tools          []string    `json:"tools,omitempty"`     // subset of {"web_search","update_artifact"}
+	Tools          []string    `json:"tools,omitempty"`     // subset of {"web_search","fetch_url","update_artifact","delegate"}
 	Skills         []string    `json:"skills,omitempty"`    // skill names whose instructions are preloaded
 	Knowledge      []string    `json:"knowledge,omitempty"` // attachment ids (owner-scoped)
 	StarterPrompts []string    `json:"starterPrompts,omitempty"`
+	// ModelID pins a model preset id or full public model ID ("provider/model")
+	// for runs of this agent; empty = use the chat's preset/model.
+	ModelID string `json:"modelId,omitempty"`
+	// Temperature is the sampling temperature (nil = provider default).
+	Temperature *float64 `json:"temperature,omitempty"`
+	// MaxSteps caps the model→tool loop iterations (0 = server default).
+	MaxSteps int `json:"maxSteps,omitempty"`
 	CreatedAt      string      `json:"createdAt,omitempty"`
 	UpdatedAt      string      `json:"updatedAt,omitempty"`
 }
@@ -42,12 +49,14 @@ const maxAgentsPerUser = 50
 // Agent tool names allowed in Agent.Tools.
 const (
 	AgentToolWebSearch      = "web_search"
+	AgentToolFetchURL       = "fetch_url"
 	AgentToolUpdateArtifact = "update_artifact"
+	AgentToolDelegate       = "delegate"
 )
 
 // Bundle limits enforced on every agent create/update.
 const (
-	maxAgentTools      = 2
+	maxAgentTools      = 4
 	maxAgentSkills     = 10
 	maxAgentSkillLen   = 100
 	maxAgentKnowledge  = 20
@@ -57,7 +66,9 @@ const (
 
 var agentAllowedTools = map[string]bool{
 	AgentToolWebSearch:      true,
+	AgentToolFetchURL:       true,
 	AgentToolUpdateArtifact: true,
+	AgentToolDelegate:       true,
 }
 
 // validateAgentBundles validates the JSON bundle fields in place (dedup, trim
@@ -99,6 +110,21 @@ func validateAgentBundles(ag *Agent) error {
 		return ErrInvalid
 	}
 	ag.StarterPrompts = starters
+	return nil
+}
+
+// validateAgentGeneration checks the generation knobs: temperature within
+// the usual sampling range, steps within a sane cap, model id length.
+func validateAgentGeneration(ag *Agent) error {
+	if len(ag.ModelID) > 160 {
+		return ErrInvalid
+	}
+	if ag.Temperature != nil && (*ag.Temperature < 0 || *ag.Temperature > 2) {
+		return ErrInvalid
+	}
+	if ag.MaxSteps < 0 || ag.MaxSteps > 32 {
+		return ErrInvalid
+	}
 	return nil
 }
 
@@ -147,7 +173,7 @@ func jsonFieldString(v []string) string {
 }
 
 func agentFromRecord(r *core.Record) *Agent {
-	return &Agent{
+	ag := &Agent{
 		ID:             r.Id,
 		BuiltinID:      r.GetString("builtin_id"),
 		OwnerID:        r.GetString("owner"),
@@ -159,9 +185,29 @@ func agentFromRecord(r *core.Record) *Agent {
 		Skills:         recordStringSlice(r, "skills"),
 		Knowledge:      recordStringSlice(r, "knowledge"),
 		StarterPrompts: recordStringSlice(r, "starter_prompts"),
+		ModelID:        r.GetString("model_id"),
+		MaxSteps:       int(r.GetFloat("max_steps")),
 		CreatedAt:      r.GetString("created"),
 		UpdatedAt:      r.GetString("updated"),
 	}
+	// Temperature 0 is a valid explicit value, so distinguish "unset"
+	// (null column) from a stored 0 via the raw record value.
+	if v := r.Get("temperature"); v != nil {
+		t := r.GetFloat("temperature")
+		ag.Temperature = &t
+	}
+	return ag
+}
+
+// setGenerationFields writes model_id/temperature/max_steps onto a record.
+func setGenerationFields(record *core.Record, ag *Agent) {
+	record.Set("model_id", ag.ModelID)
+	if ag.Temperature != nil {
+		record.Set("temperature", *ag.Temperature)
+	} else {
+		record.Set("temperature", nil)
+	}
+	record.Set("max_steps", ag.MaxSteps)
 }
 
 func (s *Store) findAgentRecord(filter string, params dbx.Params) (*core.Record, error) {
@@ -274,10 +320,18 @@ func (s *Store) GetAgentForStream(agentID, userID string) (*Agent, error) {
 			"builtin_id = {:bid} && (owner = null || owner = '')",
 			dbx.Params{"bid": agentID},
 		); ovErr == nil {
-			ag.Name = ov.GetString("name")
-			ag.Description = ov.GetString("description")
-			ag.Icon = ov.GetString("icon")
-			ag.SystemPrompt = ov.GetString("system_prompt")
+			ovAg := agentFromRecord(ov)
+			ag.Name = ovAg.Name
+			ag.Description = ovAg.Description
+			ag.Icon = ovAg.Icon
+			ag.SystemPrompt = ovAg.SystemPrompt
+			ag.Tools = ovAg.Tools
+			ag.Skills = ovAg.Skills
+			ag.Knowledge = ovAg.Knowledge
+			ag.StarterPrompts = ovAg.StarterPrompts
+			ag.ModelID = ovAg.ModelID
+			ag.Temperature = ovAg.Temperature
+			ag.MaxSteps = ovAg.MaxSteps
 			ag.Source = AgentSourceOverride
 		}
 		return ag, nil
@@ -298,6 +352,9 @@ func (s *Store) CreateAgent(ag *Agent, ownerID, builtinID string) (*Agent, error
 		return nil, ErrInvalid
 	}
 	if err := validateAgentBundles(ag); err != nil {
+		return nil, err
+	}
+	if err := validateAgentGeneration(ag); err != nil {
 		return nil, err
 	}
 
@@ -328,6 +385,7 @@ func (s *Store) CreateAgent(ag *Agent, ownerID, builtinID string) (*Agent, error
 	record.Set("skills", jsonFieldString(ag.Skills))
 	record.Set("knowledge", jsonFieldString(ag.Knowledge))
 	record.Set("starter_prompts", jsonFieldString(ag.StarterPrompts))
+	setGenerationFields(record, ag)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}
@@ -355,6 +413,9 @@ func (s *Store) UpdateAgent(id string, mutate func(*Agent) (*Agent, error)) (*Ag
 	if err := validateAgentBundles(next); err != nil {
 		return nil, err
 	}
+	if err := validateAgentGeneration(next); err != nil {
+		return nil, err
+	}
 	record.Set("name", next.Name)
 	record.Set("description", next.Description)
 	record.Set("icon", next.Icon)
@@ -363,6 +424,7 @@ func (s *Store) UpdateAgent(id string, mutate func(*Agent) (*Agent, error)) (*Ag
 	record.Set("skills", jsonFieldString(next.Skills))
 	record.Set("knowledge", jsonFieldString(next.Knowledge))
 	record.Set("starter_prompts", jsonFieldString(next.StarterPrompts))
+	setGenerationFields(record, next)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}
@@ -385,16 +447,29 @@ func (s *Store) GetAgentRecord(id string) (*core.Record, error) {
 }
 
 // DuplicateAgent copies a global agent (or catalog builtin) into a private
-// copy owned by userID.
+// copy owned by userID. The bundle (tools/skills/starters) and generation
+// knobs travel with the copy; knowledge files do not, because they are
+// owner-scoped to whoever uploaded them.
 func (s *Store) DuplicateAgent(fromID, userID string) (*Agent, error) {
 	src, err := s.GetAgentForStream(fromID, userID)
 	if err != nil {
 		return nil, err
 	}
+	var temp *float64
+	if src.Temperature != nil {
+		v := *src.Temperature
+		temp = &v
+	}
 	return s.CreateAgent(&Agent{
-		Name:         src.Name + " (copia)",
-		Description:  src.Description,
-		Icon:         src.Icon,
-		SystemPrompt: src.SystemPrompt,
+		Name:           src.Name + " (copia)",
+		Description:    src.Description,
+		Icon:           src.Icon,
+		SystemPrompt:   src.SystemPrompt,
+		Tools:          src.Tools,
+		Skills:         src.Skills,
+		StarterPrompts: src.StarterPrompts,
+		ModelID:        src.ModelID,
+		Temperature:    temp,
+		MaxSteps:       src.MaxSteps,
 	}, userID, "")
 }

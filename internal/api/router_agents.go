@@ -74,6 +74,9 @@ type agentBundleFields struct {
 	Skills         []string `json:"skills"`
 	Knowledge      []string `json:"knowledge"`
 	StarterPrompts []string `json:"starterPrompts"`
+	ModelID        string   `json:"modelId"`
+	Temperature    *float64 `json:"temperature"`
+	MaxSteps       int      `json:"maxSteps"`
 }
 
 func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +101,9 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		Skills:         req.Skills,
 		Knowledge:      req.Knowledge,
 		StarterPrompts: req.StarterPrompts,
+		ModelID:        req.ModelID,
+		Temperature:    req.Temperature,
+		MaxSteps:       req.MaxSteps,
 	}, userID, "")
 	if err != nil {
 		agentErrorResponse(w, err, "Failed to create agent")
@@ -138,6 +144,10 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		Skills         *[]string `json:"skills"`
 		Knowledge      *[]string `json:"knowledge"`
 		StarterPrompts *[]string `json:"starterPrompts"`
+		ModelID        *string   `json:"modelId"`
+		MaxSteps       *int      `json:"maxSteps"`
+		// Temperature is a double pointer so an explicit null clears it.
+		Temperature **float64 `json:"temperature"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -169,6 +179,20 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.StarterPrompts != nil {
 			next.StarterPrompts = *req.StarterPrompts
+		}
+		if req.ModelID != nil {
+			next.ModelID = *req.ModelID
+		}
+		if req.MaxSteps != nil {
+			next.MaxSteps = *req.MaxSteps
+		}
+		if req.Temperature != nil {
+			if *req.Temperature == nil {
+				next.Temperature = nil
+			} else {
+				v := **req.Temperature
+				next.Temperature = &v
+			}
 		}
 		return &next, nil
 	})
@@ -255,6 +279,9 @@ func (s *Server) handleAdminCreateAgent(w http.ResponseWriter, r *http.Request) 
 		Skills:         req.Skills,
 		Knowledge:      req.Knowledge,
 		StarterPrompts: req.StarterPrompts,
+		ModelID:        req.ModelID,
+		Temperature:    req.Temperature,
+		MaxSteps:       req.MaxSteps,
 	}, "", req.BuiltinID)
 	if err != nil {
 		agentErrorResponse(w, err, "Failed to create agent")

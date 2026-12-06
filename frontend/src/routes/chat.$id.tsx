@@ -9,9 +9,11 @@ import {
 } from "@tanstack/react-router";
 import type { FileUIPart, UIMessage } from "ai";
 import * as React from "react";
+import { PanelRightIcon } from "lucide-react";
 import { toast } from "sonner";
 
 import { ArtifactPanel } from "#/components/artifacts/artifact-panel";
+import { AgentPanelBody } from "#/components/agents/agent-panel";
 import { ChatMessageItem } from "#/components/chat/chat-message-item";
 import { ChatPromptInput } from "#/components/chat/chat-prompt-input";
 import { ThinkingIndicator } from "#/components/chat/thinking-indicator";
@@ -42,6 +44,7 @@ import {
   MessageScrollerViewport,
 } from "#/components/ui/message-scroller";
 import { Spinner } from "#/components/ui/spinner";
+import { Sheet, SheetContent, SheetTitle } from "#/components/ui/sheet";
 import { useI18n } from "#/i18n";
 import { chatSearchSchema } from "#/routes/-search";
 import {
@@ -109,6 +112,8 @@ interface LoadedChat {
   branches: Record<string, unknown> | undefined;
   /** True when the server has not generated a title yet. */
   titleIsEmpty: boolean;
+  /** "" for quick chats, "agent_home" for a bot's main thread, "task" for a task thread. */
+  kind: string;
 }
 
 /**
@@ -170,6 +175,7 @@ function ChatPage() {
               | Record<string, unknown>
               | undefined,
             titleIsEmpty: !chat.title,
+            kind: chat.kind ?? "",
           });
         }
       } catch (err) {
@@ -251,6 +257,26 @@ function ChatConversation({
   const [votes, setVotes] = React.useState<Record<string, boolean | null>>(
     loaded.votes,
   );
+  // Rakazo-style agent panel: open by default on wide screens for bot
+  // threads (home/task chats), toggled by the floating bot pill.
+  const [agentPanelOpen, setAgentPanelOpen] = React.useState(
+    () =>
+      loaded.kind !== "" &&
+      typeof window !== "undefined" &&
+      window.matchMedia("(min-width: 1024px)").matches,
+  );
+  const [isWide, setIsWide] = React.useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(min-width: 1024px)").matches,
+  );
+  React.useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const onChange = (event: MediaQueryListEvent) => setIsWide(event.matches);
+    setIsWide(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const [editMessage, setEditMessage] = React.useState<UIMessage | null>(null);
   const [editText, setEditText] = React.useState("");
@@ -890,7 +916,19 @@ function ChatConversation({
     <AssistantRuntimeProvider runtime={runtime}>
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Thread and composer */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+          {selectedAgent ? (
+            <button
+              type="button"
+              aria-expanded={agentPanelOpen}
+              aria-label={t("agents.panel.openPanel")}
+              title={t("agents.panel.openPanel")}
+              onClick={() => setAgentPanelOpen((current) => !current)}
+              className="absolute top-14 right-3 z-20 flex size-9 items-center justify-center rounded-full border bg-background/85 shadow-sm backdrop-blur transition-colors hover:bg-accent lg:top-3"
+            >
+              <PanelRightIcon className="size-4" />
+            </button>
+          ) : null}
           <MessageScrollerProvider>
             <MessageScroller className="min-h-0 flex-1">
               <MessageScrollerViewport>
@@ -972,6 +1010,7 @@ function ChatConversation({
             webSearchGloballyEnabled={webSearchGloballyEnabled}
             agents={agents}
             agentId={selectedAgentId}
+            agentLocked={loaded.kind !== ""}
             projects={projectsStore.projects as unknown as ChatProject[]}
             projectId={selectedProjectId}
             prefill={prefill}
@@ -990,8 +1029,42 @@ function ChatConversation({
           />
         </div>
 
+        {/* Agent panel (bot conversations): right sidebar on wide screens. */}
+        {selectedAgentId && agentPanelOpen && isWide ? (
+          <aside className="flex min-h-0 w-[380px] shrink-0 flex-col border-l bg-background">
+            <AgentPanelBody
+              agentId={selectedAgentId}
+              currentChatId={chatId}
+              onClose={() => setAgentPanelOpen(false)}
+            />
+          </aside>
+        ) : null}
+
         {/* The artifact panel sits beside the thread on wide screens. */}
         <ArtifactPanel chatId={chatId} />
+
+        {/* Agent panel as an overlay on narrow screens. */}
+        {selectedAgentId && agentPanelOpen && !isWide ? (
+          <Sheet
+            open
+            onOpenChange={(open) => !open && setAgentPanelOpen(false)}
+          >
+            <SheetContent
+              side="right"
+              showCloseButton={false}
+              className="flex flex-col p-0 sm:max-w-md"
+            >
+              <SheetTitle className="sr-only">
+                {selectedAgent?.name ?? ""}
+              </SheetTitle>
+              <AgentPanelBody
+                agentId={selectedAgentId}
+                currentChatId={chatId}
+                onClose={() => setAgentPanelOpen(false)}
+              />
+            </SheetContent>
+          </Sheet>
+        ) : null}
 
         {/* Edit message */}
         <Dialog

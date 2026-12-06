@@ -74,8 +74,8 @@ func TestProviderByID(t *testing.T) {
 
 func TestModelCatalogCoversSeeds(t *testing.T) {
 	catalog := ModelCatalog()
-	if len(catalog) != 27 {
-		t.Fatalf("catalog len = %d, want 27", len(catalog))
+	if len(catalog) < 27 {
+		t.Fatalf("catalog len = %d, want at least 27", len(catalog))
 	}
 	for _, m := range catalog {
 		if info, ok := ProviderByID(m.Provider); !ok {

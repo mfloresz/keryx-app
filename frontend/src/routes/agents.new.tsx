@@ -3,12 +3,14 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import {
+  AgentIdentityFields,
+  GenerationSection,
+  PromptTagsRow,
   SkillsSection,
   StarterPromptsSection,
   ToolsSection,
 } from "#/components/agents/agent-form-sections";
 import { Button } from "#/components/ui/button";
-import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
 import { useI18n } from "#/i18n";
 import { useAgentsStore } from "#/stores/agents";
@@ -29,6 +31,9 @@ function NewAgentPage() {
   const [tools, setTools] = React.useState<string[]>([]);
   const [skills, setSkills] = React.useState<string[]>([]);
   const [starterPrompts, setStarterPrompts] = React.useState<string[]>([]);
+  const [modelId, setModelId] = React.useState("");
+  const [temperature, setTemperature] = React.useState("");
+  const [maxSteps, setMaxSteps] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
 
   async function handleSubmit(event: React.FormEvent) {
@@ -48,6 +53,10 @@ function NewAgentPage() {
         starterPrompts: starterPrompts
           .map((prompt) => prompt.trim())
           .filter(Boolean),
+        modelId: modelId.trim() || undefined,
+        temperature:
+          temperature.trim() === "" ? undefined : Number(temperature),
+        maxSteps: maxSteps.trim() === "" ? undefined : Number(maxSteps),
       });
       void navigate({ to: "/agents/$id", params: { id: created.id } });
     } catch (err) {
@@ -77,34 +86,15 @@ function NewAgentPage() {
           </p>
         </div>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-name">Name</Label>
-          <Input
-            id="agent-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            required
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-description">Description</Label>
-          <Input
-            id="agent-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-icon">Icon</Label>
-          <Input
-            id="agent-icon"
-            value={icon}
-            onChange={(event) => setIcon(event.target.value)}
-            placeholder="sparkles"
-          />
-        </div>
+        <AgentIdentityFields
+          name={name}
+          onName={setName}
+          description={description}
+          onDescription={setDescription}
+          icon={icon}
+          onIcon={setIcon}
+          agentKey={name.trim() || "new-agent"}
+        />
 
         <div className="space-y-1.5">
           <Label htmlFor="agent-prompt">System prompt</Label>
@@ -116,9 +106,19 @@ function NewAgentPage() {
             required
             className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
+          <PromptTagsRow targetId="agent-prompt" onChange={setSystemPrompt} />
         </div>
 
         <ToolsSection selected={tools} onChange={setTools} />
+
+        <GenerationSection
+          modelId={modelId}
+          onModelIdChange={setModelId}
+          temperature={temperature}
+          onTemperatureChange={setTemperature}
+          maxSteps={maxSteps}
+          onMaxStepsChange={setMaxSteps}
+        />
 
         <SkillsSection selected={skills} onChange={setSkills} />
 

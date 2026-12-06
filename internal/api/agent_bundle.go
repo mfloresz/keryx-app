@@ -36,12 +36,29 @@ func agentToolAllowed(tool string, agentTools []string) bool {
 	return slices.Contains(agentTools, tool)
 }
 
+// skillInstructionsBudgetChars caps preloaded skill instructions per run
+// (an eighth of the default context budget): bound/pinned skills are
+// injected verbatim, so without a cap a few long skills could crowd out
+// the conversation itself.
+const skillInstructionsBudgetChars = ai.DefaultContextBudgetChars / 8
+
 // renderSkillSections renders preloaded skill instructions as prompt
 // sections, one per skill: "\n\n### <header>: <name>\n<instructions>".
+// The last skill that crosses the budget is truncated with a marker and
+// the remaining ones are dropped.
 func renderSkillSections(skills []store.Skill, header string) string {
 	var b strings.Builder
+	remaining := skillInstructionsBudgetChars
 	for _, sk := range skills {
-		fmt.Fprintf(&b, "\n\n### %s: %s\n%s", header, sk.Name, sk.Instructions)
+		if remaining <= 0 {
+			break
+		}
+		section := fmt.Sprintf("\n\n### %s: %s\n%s", header, sk.Name, sk.Instructions)
+		if len(section) > remaining {
+			section = ai.TruncateText(section, remaining)
+		}
+		b.WriteString(section)
+		remaining -= len(section)
 	}
 	return b.String()
 }
@@ -108,7 +125,8 @@ func buildKnowledgeSection(files []knowledgeFile) string {
 // builtin catalog agents have none and global customs' files resolve only for
 // their uploading owner. Markdown conversions (ai.MarkdownAttachmentBudget
 // chars) are preferred; text media types fall back to raw bytes; binaries are
-// skipped. The section is capped at knowledgeBudgetChars.
+// skipped. Callers cap the injected section at knowledgeBudgetChars and
+// expose the overflow through search_knowledge.
 func (s *Server) loadAgentKnowledge(ids []string, ownerID string) []knowledgeFile {
 	var files []knowledgeFile
 	for _, id := range ids {
@@ -127,7 +145,17 @@ func (s *Server) loadAgentKnowledge(ids []string, ownerID string) []knowledgeFil
 		}
 		files = append(files, knowledgeFile{Filename: info.Filename, MediaType: media, Text: text})
 	}
-	return capKnowledgeFiles(files, knowledgeBudgetChars)
+	return files
+}
+
+// knowledgeOverflowsPrompt reports whether the corpus exceeds what the
+// prompt section injects, i.e. whether search_knowledge is worth offering.
+func knowledgeOverflowsPrompt(files []knowledgeFile) bool {
+	total := 0
+	for _, f := range files {
+		total += len(f.Text)
+	}
+	return total > knowledgeBudgetChars
 }
 
 // agentKnowledgeSection builds the "### Knowledge" prompt section for an
@@ -136,7 +164,7 @@ func (s *Server) agentKnowledgeSection(ag *store.Agent, ownerID string) string {
 	if len(ag.Knowledge) == 0 {
 		return ""
 	}
-	return buildKnowledgeSection(s.loadAgentKnowledge(ag.Knowledge, ownerID))
+	return buildKnowledgeSection(capKnowledgeFiles(s.loadAgentKnowledge(ag.Knowledge, ownerID), knowledgeBudgetChars))
 }
 
 // isTextMedia reports whether a media type carries human-readable text.

@@ -250,3 +250,43 @@ export const deleteAdminAgent = (id: string) =>
   adminFetch(`/api/admin/agents/${id}`, { method: "DELETE" }).then((r) =>
     readJson<Record<string, unknown>>(r),
   );
+
+export interface McpServerInfo {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  headerNames?: string[];
+}
+
+export interface McpServerPayload {
+  name: string;
+  url: string;
+  enabled: boolean;
+  headers?: Record<string, string>;
+}
+
+export const listMcpServers = () =>
+  adminFetch("/api/admin/mcp-servers").then((r) => readJson<McpServerInfo[]>(r));
+
+export const createMcpServer = (payload: McpServerPayload) =>
+  adminFetch("/api/admin/mcp-servers", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  }).then((r) => readJson<McpServerInfo>(r));
+
+export const updateMcpServer = (id: string, payload: McpServerPayload) =>
+  adminFetch(`/api/admin/mcp-servers/${id}`, {
+    method: "PUT",
+    body: JSON.stringify(payload),
+  }).then((r) => readJson<McpServerInfo>(r));
+
+export const deleteMcpServer = (id: string) =>
+  adminFetch(`/api/admin/mcp-servers/${id}`, { method: "DELETE" }).then((r) =>
+    readJson<Record<string, unknown>>(r),
+  );
+
+export const testMcpServer = (id: string) =>
+  adminFetch(`/api/admin/mcp-servers/${id}/test`, { method: "POST" }).then(
+    (r) => readJson<{ tools: { name: string; description: string }[] }>(r),
+  );

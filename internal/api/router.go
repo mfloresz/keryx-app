@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"keryx-server/internal/ai"
 	"keryx-server/internal/config"
+	"keryx-server/internal/mcp"
 	"keryx-server/internal/store"
 )
 
@@ -57,6 +59,19 @@ type Server struct {
 	// artifacts holds published HTML preview documents (short-lived,
 	// capability-URL addressed; see artifacts.go).
 	artifacts *artifactStore
+
+	// MCP discovery cache: clients per server id plus the last discovered
+	// tool definitions/refs with an expiry (see mcp_tools.go).
+	// Durable task runner state: cancel registry + execution semaphore.
+	taskMu      sync.Mutex
+	taskCancels map[string]context.CancelFunc
+	taskSem     chan struct{}
+
+	mcpMu      sync.Mutex
+	mcpClients map[string]*mcp.Client
+	mcpDefs    []ai.ToolDefinition
+	mcpRefs    map[string]mcpToolRef
+	mcpExpiry  time.Time
 }
 
 func New(st *store.Store, cfg *config.Config) *Server {
@@ -121,6 +136,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/agents/{id}", s.withAuth(s.handleUpdateAgent))
 	mux.HandleFunc("DELETE /api/agents/{id}", s.withAuth(s.handleDeleteAgent))
 	mux.HandleFunc("POST /api/agents/{id}/duplicate", s.withAuth(s.handleDuplicateAgent))
+	// Agent tasks (durable work units) + agent home thread
+	mux.HandleFunc("POST /api/agents/{id}/tasks", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateTask)))
+	mux.HandleFunc("GET /api/agents/{id}/tasks", s.withAuth(s.handleListAgentTasks))
+	mux.HandleFunc("POST /api/agents/{id}/home-chat", s.withAuth(s.handleAgentHomeChat))
+	mux.HandleFunc("GET /api/tasks", s.withAuth(s.handleListAllTasks))
+	mux.HandleFunc("GET /api/plugins", s.withAuth(s.handleListPlugins))
+	mux.HandleFunc("GET /api/tasks/{id}", s.withAuth(s.handleGetTask))
+	mux.HandleFunc("POST /api/tasks/{id}/cancel", s.withAuth(s.handleCancelTask))
+	mux.HandleFunc("POST /api/tasks/{id}/retry", s.withAuth(s.handleRetryTask))
 	mux.HandleFunc("POST /api/agents/{id}/knowledge", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUploadAgentKnowledge)))
 	mux.HandleFunc("GET /api/agents/{id}/knowledge", s.withAuth(s.handleListAgentKnowledge))
 	mux.HandleFunc("DELETE /api/agents/{id}/knowledge/{attachmentId}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteAgentKnowledge)))
@@ -214,9 +238,30 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/admin/agents/{id}", s.adminRoute(s.handleAdminUpdateAgent))
 	mux.HandleFunc("DELETE /api/admin/agents/{id}", s.adminRoute(s.handleAdminDeleteAgent))
 
+	// MCP servers (admin): external tool servers discovered per run
+	mux.HandleFunc("GET /api/admin/mcp-servers", s.adminRoute(s.handleAdminListMcpServers))
+	mux.HandleFunc("POST /api/admin/mcp-servers", s.adminRoute(s.handleAdminCreateMcpServer))
+	mux.HandleFunc("PUT /api/admin/mcp-servers/{id}", s.adminRoute(s.handleAdminUpdateMcpServer))
+	mux.HandleFunc("DELETE /api/admin/mcp-servers/{id}", s.adminRoute(s.handleAdminDeleteMcpServer))
+	mux.HandleFunc("POST /api/admin/mcp-servers/{id}/test", s.adminRoute(s.handleAdminTestMcpServer))
+
+	// User memories (owner-scoped management UI)
+	mux.HandleFunc("GET /api/memories", s.withAuth(s.handleListMemories))
+	mux.HandleFunc("DELETE /api/memories/{id}", s.withAuth(s.handleDeleteMemory))
+
+	// Usage (user): today's token usage vs quota
+	mux.HandleFunc("GET /api/usage/today", s.withAuth(s.handleGetUsageToday))
+
+	// Skill files (admin): bundled resources of a skill
+	mux.HandleFunc("GET /api/admin/skills/{id}/files", s.adminRoute(s.handleAdminListSkillFiles))
+	mux.HandleFunc("PUT /api/admin/skills/{id}/files", s.adminRoute(s.handleAdminUpsertSkillFile))
+	mux.HandleFunc("DELETE /api/admin/skills/{id}/files/{fileId}", s.adminRoute(s.handleAdminDeleteSkillFile))
+
 	// Admin skill routes (instruction packs injected into chat streams)
 	mux.HandleFunc("GET /api/admin/skills", s.adminRoute(s.handleAdminListSkills))
 	mux.HandleFunc("POST /api/admin/skills", s.adminRoute(s.handleAdminCreateSkill))
+	mux.HandleFunc("POST /api/admin/skills/import", s.adminRoute(s.handleAdminImportSkill))
+	mux.HandleFunc("POST /api/admin/skills/import-url", s.adminRoute(s.handleAdminImportSkillURL))
 	mux.HandleFunc("PUT /api/admin/skills/{id}", s.adminRoute(s.handleAdminUpdateSkill))
 	mux.HandleFunc("DELETE /api/admin/skills/{id}", s.adminRoute(s.handleAdminDeleteSkill))
 

@@ -70,6 +70,16 @@ type Usage struct {
 	CacheWriteTokens int
 }
 
+// Add accumulates another run's usage (e.g. a delegated sub-agent run)
+// into u so callers can account the total cost of a generation.
+func (u *Usage) Add(other Usage) {
+	u.InputTokens += other.InputTokens
+	u.OutputTokens += other.OutputTokens
+	u.ReasoningTokens += other.ReasoningTokens
+	u.CacheReadTokens += other.CacheReadTokens
+	u.CacheWriteTokens += other.CacheWriteTokens
+}
+
 // add accumulates the token usage reported in a response meta (one step of
 // the model→tool loop).
 func (u *Usage) add(meta *schema.ResponseMeta) {
@@ -212,6 +222,14 @@ type ChatRequest struct {
 	System    string        `json:"system,omitempty"`
 	MaxTokens int           `json:"maxTokens,omitempty"`
 	Timeout   time.Duration `json:"timeout,omitempty"`
+	// Temperature is the sampling temperature; nil = provider default.
+	Temperature *float64 `json:"temperature,omitempty"`
+	// MaxToolSteps caps the model→tool loop iterations for this request
+	// (<=0 = default maxToolSteps). Set per agent.
+	MaxToolSteps int `json:"maxToolSteps,omitempty"`
+	// ResponseSchema is a JSON Schema the answer must match, sent as
+	// response_format json_schema when set. Empty = free-form text.
+	ResponseSchema string `json:"responseSchema,omitempty"`
 	// CacheKey is a stable per-chat ID for prompt-cache grouping. The
 	// OpenAI-compatible provider sends it as the standard prompt_cache_key
 	// and, for OpenRouter, as its native session_id. Empty disables it.
@@ -264,7 +282,68 @@ const totalLoopBudget = 10 * time.Minute
 // maxToolSteps bounds the model→tool→model loop within a single request.
 // The previous engine capped it at 5; 8 leaves room for deeper research
 // flows (search → read → refine → search …) without enabling runaway loops.
+// A request may override it (per-agent setting) up to a hard ceiling.
 const maxToolSteps = 8
+
+const maxToolStepsCeiling = 32
+
+// stepsFor resolves the effective loop cap for a request.
+func stepsFor(req ChatRequest) int {
+	if req.MaxToolSteps > 0 {
+		if req.MaxToolSteps > maxToolStepsCeiling {
+			return maxToolStepsCeiling
+		}
+		return req.MaxToolSteps
+	}
+	return maxToolSteps
+}
+
+// isTransientProviderError reports whether err looks like a temporary
+// provider failure (rate limit, unavailable, gateway, network) worth a
+// retry. Auth and validation errors never match.
+func isTransientProviderError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	for _, marker := range []string{
+		"status code: 429", "status code: 502", "status code: 503", "status code: 504",
+		"rate limit", "Rate limit", "Service Unavailable", "No instances available",
+		"connection reset", "connection refused", "i/o timeout", "deadline exceeded",
+		"TLS handshake timeout", "server closed idle connection",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// retryBackoff returns the pause before retry attempt n (0-based).
+func retryBackoff(attempt int) time.Duration {
+	switch attempt {
+	case 0:
+		return 600 * time.Millisecond
+	case 1:
+		return 1800 * time.Millisecond
+	default:
+		return 4 * time.Second
+	}
+}
+
+// sleepCtx sleeps d or until ctx is done.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+const maxTransientRetries = 2
 
 // toToolInfos converts tool definitions to eino tool infos.
 func toToolInfos(defs []ToolDefinition) ([]*schema.ToolInfo, error) {
@@ -304,12 +383,22 @@ func runToolLoopGenerate(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 	var result ChatStreamResult
 	opts = bindTools(tools, opts)
 	for step := 0; ; step++ {
-		msg, err := cm.Generate(ctx, msgs, opts...)
+		var msg *schema.Message
+		var err error
+		for attempt := 0; ; attempt++ {
+			msg, err = cm.Generate(ctx, msgs, opts...)
+			if err == nil || attempt >= maxTransientRetries || !isTransientProviderError(err) {
+				break
+			}
+			if serr := sleepCtx(ctx, retryBackoff(attempt)); serr != nil {
+				return result, serr
+			}
+		}
 		if err != nil {
 			return result, err
 		}
 		result.Usage.add(msg.ResponseMeta)
-		if len(msg.ToolCalls) == 0 || req.ToolExec == nil || step+1 >= maxToolSteps {
+		if len(msg.ToolCalls) == 0 || req.ToolExec == nil || step+1 >= stepsFor(req) {
 			result.Text = strings.TrimSpace(msg.Content)
 			result.Reasoning = strings.TrimSpace(msg.ReasoningContent)
 			finishReason := ""
@@ -373,14 +462,24 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 	}
 
 	retriedThinkingStep := false
+	streamRetries := 0
 	for step := 0; ; step++ {
 		sr, err := cm.Stream(streamCtx, msgs, opts...)
 		if err != nil {
+			if streamRetries < maxTransientRetries && result.Text == "" && !idleFired() && isTransientProviderError(err) {
+				streamRetries++
+				if serr := sleepCtx(ctx, retryBackoff(streamRetries-1)); serr != nil {
+					return result, serr
+				}
+				step--
+				continue
+			}
 			return result, fmt.Errorf("chat stream: %w", err)
 		}
 		resetIdle()
 		var chunks []*schema.Message
 		var sawText bool
+		retryStep := false
 		for {
 			m, recvErr := sr.Recv()
 			resetIdle()
@@ -391,6 +490,14 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 				sr.Close()
 				if idleFired() {
 					return result, fmt.Errorf("%w", ErrIdleTimeout)
+				}
+				if len(chunks) == 0 && !sawText && result.Text == "" && streamRetries < maxTransientRetries && isTransientProviderError(recvErr) {
+					streamRetries++
+					if serr := sleepCtx(ctx, retryBackoff(streamRetries-1)); serr != nil {
+						return result, serr
+					}
+					retryStep = true
+					break
 				}
 				if result.Text != "" {
 					// Partial text and then the connection died: surface the
@@ -420,12 +527,17 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 			return result, fmt.Errorf("%w", ErrIdleTimeout)
 		}
 
+		if retryStep {
+			step--
+			continue
+		}
+
 		final, err := schema.ConcatMessages(chunks)
 		if err != nil {
 			return result, fmt.Errorf("concat stream chunks: %w", err)
 		}
 		result.Usage.add(final.ResponseMeta)
-		if len(final.ToolCalls) > 0 && req.ToolExec != nil && step+1 < maxToolSteps {
+		if len(final.ToolCalls) > 0 && req.ToolExec != nil && step+1 < stepsFor(req) {
 			msgs = append(msgs, final)
 			for _, tc := range final.ToolCalls {
 				emit(StreamChunk{Kind: StreamChunkToolCall, ToolCallID: tc.ID, ToolName: tc.Function.Name, Input: tc.Function.Arguments})

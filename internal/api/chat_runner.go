@@ -48,13 +48,37 @@ type chatRunParams struct {
 	// registered activeStream (HTTP path: write tools wait for the user).
 	// Nil for unattended runs, which execute every allowed tool.
 	approvalHook func(*activeStream) ai.ToolApprovalFunc
+	// Generation knobs from the agent bundle (nil/zero = provider defaults).
+	temperature    *float64
+	maxSteps       int
+	responseSchema string
+	// mcpRefs dispatches exposed MCP tool names to their servers.
+	mcpRefs map[string]mcpToolRef
+	// delegateDepth is the delegation nesting level of this run (0 = direct
+	// user/automation run); execDelegateTool refuses beyond the cap.
+	delegateDepth int
+	// extraUsage accumulates sub-agent (delegate) token usage so the run's
+	// total can be accounted against the user quota.
+	extraUsage *ai.Usage
+	// knowledgeFiles is the agent's full knowledge corpus for
+	// search_knowledge (the prompt section only carries the capped part).
+	knowledgeFiles []knowledgeFile
+	// active is the run's stream registry entry (set by streamChatRun);
+	// delegated runs broadcast sources/artifacts through the parent's.
+	active *activeStream
 }
 
 // chatToolOptions are the inputs of chatToolSet.
 type chatToolOptions struct {
 	webSearchActive bool
+	fetchURL        bool
+	delegate        bool
+	searchKnowledge bool
+	remember        bool
 	project         bool
 	loadSkill       bool
+	// mcpDefs are the discovered MCP tool definitions for this run.
+	mcpDefs []ai.ToolDefinition
 	// agentTools is the agent bundle's Tools whitelist (empty = defaults).
 	agentTools []string
 }
@@ -77,6 +101,19 @@ func chatToolSet(o chatToolOptions) []ai.ToolDefinition {
 	if o.loadSkill {
 		tools = append(tools, buildLoadSkillToolDefinition())
 	}
+	if o.fetchURL && agentToolAllowed(store.AgentToolFetchURL, o.agentTools) {
+		tools = append(tools, buildFetchURLToolDefinition())
+	}
+	if o.delegate && agentToolAllowed(store.AgentToolDelegate, o.agentTools) {
+		tools = append(tools, buildDelegateToolDefinition())
+	}
+	if o.searchKnowledge {
+		tools = append(tools, buildSearchKnowledgeToolDefinition())
+	}
+	if o.remember {
+		tools = append(tools, buildRememberToolDefinition(), buildRecallMemoryToolDefinition())
+	}
+	tools = append(tools, o.mcpDefs...)
 	return tools
 }
 
@@ -130,6 +167,30 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream, sourcePart
 			})
 		case "load_skill":
 			return s.execLoadSkillTool(input)
+		case "fetch_url":
+			return execFetchURLTool(input, func(title, rawURL string) {
+				active.broadcast("source", map[string]string{
+					"title": title,
+					"url":   rawURL,
+				})
+				*sourceParts = append(*sourceParts, map[string]any{
+					"type":     "source-url",
+					"sourceId": fmt.Sprintf("src_%d", len(*sourceParts)+1),
+					"url":      rawURL,
+					"title":    title,
+				})
+			})
+		case "delegate":
+			return s.execDelegateTool(ctx, p, input)
+		case "search_knowledge":
+			return execSearchKnowledgeTool(p.knowledgeFiles, input)
+		case "remember":
+			return s.execRememberTool(p, input)
+		case "recall_memory":
+			return s.execRecallMemoryTool(p, input)
+		}
+		if _, isMcp := p.mcpRefs[toolName]; isMcp {
+			return s.execMcpTool(ctx, p.mcpRefs, toolName, input)
 		}
 		if p.projectExec != nil {
 			return p.projectExec(ctx, toolName, input)
@@ -179,6 +240,7 @@ func (s *Server) executeChatRun(ctx context.Context, p chatRunParams) (ai.ChatSt
 // assistant message on every exit path, then run the async title/summary
 // hooks. Returns the accumulated result and the generation error, if any.
 func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *activeStream) (ai.ChatStreamResult, error) {
+	p.active = active
 	// Accumulate partial output locally so an error or cancel can still
 	// persist whatever was generated so far.
 	var (
@@ -228,9 +290,12 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	}
 
 	streamResult, err := p.provider.ChatStream(ctx, ai.ChatRequest{
-		Model:    p.model,
-		Messages: p.messages,
-		System:   p.systemPrompt,
+		Model:          p.model,
+		Messages:       p.messages,
+		System:         p.systemPrompt,
+		Temperature:    p.temperature,
+		MaxToolSteps:   p.maxSteps,
+		ResponseSchema: p.responseSchema,
 		// Stable per-chat grouping key for prompt-cache affinity
 		// (prompt_cache_key on OpenAI-compat, session_id on OpenRouter).
 		CacheKey: ai.SessionForChat(p.chatID),
@@ -290,6 +355,14 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		persistPartial()
 	})
 
+	totalUsage := func() ai.Usage {
+		u := streamResult.Usage
+		if p.extraUsage != nil {
+			u.Add(*p.extraUsage)
+		}
+		return u
+	}
+
 	fullText := streamResult.Text
 	fullReasoning := streamResult.Reasoning
 	if fullText == "" {
@@ -313,6 +386,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 				s.restorePreviousBranchAfterEmptyRegeneration(p.chatID, p.userID)
 			}
 			active.broadcastFinish("finish", nil)
+			s.recordRunUsage(p.userID, totalUsage())
 			return streamResult, err
 		}
 
@@ -340,6 +414,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			"code":               code,
 			"assistantMessageId": p.assistantMessageID,
 		})
+		s.recordRunUsage(p.userID, totalUsage())
 		return streamResult, err
 	}
 
@@ -362,6 +437,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			"code":               code,
 			"assistantMessageId": p.assistantMessageID,
 		})
+		s.recordRunUsage(p.userID, totalUsage())
 		return streamResult, nil
 	}
 
@@ -382,5 +458,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	// Background memory: fold older history into the chat's summary once
 	// the conversation grows past half the default context budget.
 	s.maybeSummarizeAsync(p.chatID, p.userID, p.provider, p.fullMessages, p.contextBudget)
+	streamResult.Usage = totalUsage()
+	s.recordRunUsage(p.userID, streamResult.Usage)
 	return streamResult, nil
 }

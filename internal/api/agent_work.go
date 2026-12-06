@@ -1,0 +1,218 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"keryx-server/internal/ai"
+	"keryx-server/internal/store"
+)
+
+// executeWorkRun is the shared execution core for durable agent work:
+// scheduled automation runs and manual agent tasks both land here. It
+// resolves model/provider, builds the agent system prompt (bundle, skills,
+// knowledge, memory, workspace, delegation, output schema), assembles the
+// tool set under the run's write policy, and drives the shared chat runner
+// synchronously. Bookkeeping (task status, automation run records,
+// webhooks) is the caller's job.
+
+// workRun carries one durable execution.
+type workRun struct {
+	ownerID      string
+	ag           *store.Agent
+	chat         *store.ChatRecord
+	messages     []ai.ChatMessage
+	userMessageID string
+	allowWrite   bool
+	outputSchema string
+	// interactive runs (manual tasks) get the approval hook for writes and
+	// destructive MCP tools; unattended runs (scheduled) deny writes
+	// unless allowWrite and never include destructive MCP tools.
+	interactive bool
+}
+
+func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamResult, string, error) {
+	chat := w.chat
+	ag := w.ag
+	chatID := chat.ID
+
+	modelID, ok := s.automationModelID(chat)
+	if !ok {
+		return ai.ChatStreamResult{}, "", fmt.Errorf("no model preset configured")
+	}
+	if ag.ModelID != "" {
+		if pub, rok := s.resolveAgentPublicModelID(ag.ModelID); rok {
+			modelID = pub
+		}
+	}
+	provider, resolvedModel, err := s.getProviderForModel(modelID, ai.SessionForChat(chatID))
+	if err != nil {
+		return ai.ChatStreamResult{}, "", fmt.Errorf("provider unavailable: %w", err)
+	}
+
+	systemPrompt := ag.SystemPrompt
+	systemPrompt += renderSkillSections(s.resolveAgentSkills(ag.Skills), skillHeaderBound)
+	agentKnowledge := s.loadAgentKnowledge(ag.Knowledge, w.ownerID)
+	systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
+	systemPrompt += s.Store.UserMemoryPromptSection(w.ownerID)
+	webSearchActive, braveAPIKey := s.webSearchAvailabilityFor(ag.Tools)
+	fetchActive := webSearchActive || slices.Contains(ag.Tools, store.AgentToolFetchURL)
+	if webSearchActive {
+		systemPrompt += s.buildSearchSystemPrompt()
+	} else if fetchActive {
+		systemPrompt += s.buildFetchSystemPrompt()
+	}
+	if chat.Summary != "" {
+		systemPrompt += "\n\n---\n\n### Conversation Summary (earlier messages)\n" + chat.Summary
+	}
+	var project *store.Project
+	if chat.ProjectID != "" {
+		if p, pErr := s.Store.GetProjectForOwner(chat.ProjectID, w.ownerID); pErr == nil {
+			project = p
+		}
+	}
+	skills, serr := s.Store.ListEnabledSkills()
+	if serr != nil {
+		skills = nil
+	}
+	if len(skills) > 0 {
+		systemPrompt += s.buildSkillsPromptWithResources(skills)
+	}
+	delegateActive := agentToolAllowed(store.AgentToolDelegate, ag.Tools)
+	if delegateActive {
+		systemPrompt += s.buildDelegationPrompt(w.ownerID)
+	}
+	if strings.TrimSpace(w.outputSchema) != "" {
+		systemPrompt += "\n\n### Output format\nReply with ONLY a JSON value matching this JSON Schema, no prose before or after:\n" + w.outputSchema
+	}
+	if project != nil {
+		files, fErr := s.Store.ListProjectFiles(project.ID, w.ownerID)
+		if fErr != nil {
+			files = nil
+		}
+		systemPrompt += buildProjectWorkspacePrompt(project, files)
+	}
+	systemPrompt = s.applyUserContext(systemPrompt, "", "", "", "", w.ownerID)
+
+	var projectExec ai.ToolExecFunc
+	if project != nil {
+		projectExec = projectToolExec(s, project.ID, w.ownerID)
+		if !w.interactive && !w.allowWrite {
+			projectExec = guardWriteTools(projectExec, false)
+		}
+	}
+	assistantMessageID := generateID()
+	mcpDefs, mcpRefs := s.mcpToolSet(ctx, w.interactive)
+	budget := contextBudgetFor(modelID)
+	params := chatRunParams{
+		chatID:        chatID,
+		userID:        w.ownerID,
+		model:         resolvedModel,
+		messages:      ai.FitMessagesToBudget(w.messages, budget),
+		fullMessages:  w.messages,
+		contextBudget: budget,
+		systemPrompt:  systemPrompt,
+		tools: chatToolSet(chatToolOptions{
+			webSearchActive: webSearchActive,
+			fetchURL:        fetchActive,
+			delegate:        delegateActive,
+			searchKnowledge: knowledgeOverflowsPrompt(agentKnowledge),
+			remember:        true,
+			project:         project != nil,
+			loadSkill:       len(skills) > 0,
+			agentTools:      ag.Tools,
+			mcpDefs:         mcpDefs,
+		}),
+		temperature:        ag.Temperature,
+		maxSteps:           ag.MaxSteps,
+		responseSchema:     w.outputSchema,
+		mcpRefs:            mcpRefs,
+		extraUsage:         &ai.Usage{},
+		knowledgeFiles:     agentKnowledge,
+		projectExec:        projectExec,
+		webSearchActive:    webSearchActive,
+		braveAPIKey:        braveAPIKey,
+		provider:           provider,
+		providerID:         providerIDForModel(modelID),
+		userMessageID:      w.userMessageID,
+		assistantMessageID: assistantMessageID,
+		titleChat:          nil,
+	}
+	if w.interactive && !w.allowWrite {
+		params.approvalHook = func(active *activeStream) ai.ToolApprovalFunc {
+			return s.toolApprovalHook(chatID, active)
+		}
+	}
+	// Usage is recorded by streamChatRun (it owns the totals).
+	result, runErr := s.executeChatRun(ctx, params)
+	if runErr == nil && strings.TrimSpace(w.outputSchema) != "" && !isValidJSONOutput(result.Text) {
+		runErr = fmt.Errorf("output is not valid JSON matching the configured schema")
+	}
+	return result, assistantMessageID, runErr
+}
+
+// chatHistoryMessages converts a chat's stored UI messages into provider
+// messages (text parts only), returning the last user message id for the
+// run's start event. Tool-call parts are not reconstructed in v1 — the
+// summary plus message texts carry the continuity.
+func (s *Server) chatHistoryMessages(chatID string) ([]ai.ChatMessage, string) {
+	stored, err := s.Store.ChatMessages(chatID)
+	if err != nil {
+		return nil, ""
+	}
+	var out []ai.ChatMessage
+	lastUserID := ""
+	for _, m := range stored {
+		role, _ := m["role"].(string)
+		if role != "user" && role != "assistant" {
+			continue
+		}
+		text := strings.TrimSpace(uiMessageText(m))
+		if text == "" {
+			continue
+		}
+		out = append(out, ai.ChatMessage{Role: role, Content: text})
+		if role == "user" {
+			if id, _ := m["id"].(string); id != "" {
+				lastUserID = id
+			}
+		}
+	}
+	return out, lastUserID
+}
+
+// persistTaskUserMessage appends a user text message to a chat and returns
+// its id (the same UI-message shape automations persist).
+func (s *Server) persistTaskUserMessage(chatID, text string) (string, error) {
+	id := generateID()
+	msg := map[string]any{
+		"id":        id,
+		"role":      "user",
+		"createdAt": time.Now().UTC().Format(time.RFC3339),
+		"parts":     []any{map[string]any{"type": "text", "text": text}},
+	}
+	if err := s.Store.UpsertChatMessage(chatID, msg); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// linkChatTask stamps the task id onto its chat (chat.task_id).
+func (s *Server) linkChatTask(chatID, ownerID, taskID string) {
+	chat, err := s.Store.GetChat(chatID, ownerID)
+	if err != nil {
+		return
+	}
+	chat.TaskID = taskID
+	_, _ = s.Store.SaveChat(chat, ownerID)
+}
+
+// firstLineOf collapses text to a single line capped at max runes.
+func firstLineOf(text string, maxRunes int) string {
+	line := strings.TrimSpace(strings.SplitN(text, "\n", 2)[0])
+	line = strings.Join(strings.Fields(line), " ")
+	return truncateRunes(line, maxRunes)
+}

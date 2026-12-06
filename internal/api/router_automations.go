@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"keryx-server/internal/ai"
@@ -106,6 +107,7 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		TaskPrompt      string `json:"taskPrompt"`
 		Schedule        string `json:"schedule"`
 		WebhookOutURL   string `json:"webhookOutUrl"`
+		OutputSchema    string `json:"outputSchema"`
 		AllowWriteTools bool   `json:"allowWriteTools"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
@@ -123,6 +125,7 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 		TaskPrompt:      req.TaskPrompt,
 		Schedule:        req.Schedule,
 		WebhookOutURL:   req.WebhookOutURL,
+		OutputSchema:    req.OutputSchema,
 		AllowWriteTools: req.AllowWriteTools,
 	}, userID)
 	if err != nil {
@@ -158,6 +161,7 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		TaskPrompt      *string `json:"taskPrompt"`
 		Schedule        *string `json:"schedule"`
 		WebhookOutURL   *string `json:"webhookOutUrl"`
+		OutputSchema    *string `json:"outputSchema"`
 		AllowWriteTools *bool   `json:"allowWriteTools"`
 		Enabled         *bool   `json:"enabled"`
 	}
@@ -182,6 +186,9 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 	}
 	if req.WebhookOutURL != nil {
 		next.WebhookOutURL = *req.WebhookOutURL
+	}
+	if req.OutputSchema != nil {
+		next.OutputSchema = *req.OutputSchema
 	}
 	if req.AllowWriteTools != nil {
 		next.AllowWriteTools = *req.AllowWriteTools
@@ -326,160 +333,74 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max])
 }
 
-// runAutomationOnce executes one automation run end to end: resolve the
-// agent, ensure the automation's chat, render and persist the task prompt,
-// stream the response synchronously via executeChatRun, then record the run,
-// update the schedule bookkeeping and fire the outbound webhook.
+// runAutomationOnce executes one scheduled/manual automation run as a
+// durable task: each run gets a fresh chat (its isolated execution
+// thread) and a task row, then runs synchronously through the shared
+// task runner so the serial scheduler keeps its deterministic behavior.
 func (s *Server) runAutomationOnce(auto store.Automation, trigger string) {
 	started := time.Now()
 	next := nextRunAfter(auto.Schedule, started)
 
-	// 1. Resolve the agent for the automation's owner.
 	ag, err := s.Store.GetAgentForStream(auto.AgentID, auto.OwnerID)
 	if err != nil {
 		s.recordAutomationOutcome(auto, false, "agent unavailable", "", 0, next)
 		return
 	}
-
-	// 2. Ensure the automation's chat exists.
-	chatID := auto.ChatID
-	if chatID == "" {
-		saved, cErr := s.Store.SaveChat(&store.ChatRecord{
-			Title:   ag.Name + " ⚡",
-			AgentID: auto.AgentID,
-		}, auto.OwnerID)
-		if cErr != nil {
-			slog.Error("automation: failed to create chat", "automation", auto.ID, "error", cErr)
-			s.recordAutomationOutcome(auto, false, "failed to create chat", "", 0, next)
-			return
-		}
-		chatID = saved.ID
-		if sErr := s.Store.SetAutomationChat(auto.ID, chatID); sErr != nil {
-			slog.Warn("automation: failed to link chat", "automation", auto.ID, "error", sErr)
-		}
-	}
-	chat, err := s.Store.GetChat(chatID, auto.OwnerID)
-	if err != nil {
-		s.recordAutomationOutcome(auto, false, "automation chat unavailable", "", 0, next)
+	if s.dailyQuotaExceeded(auto.OwnerID) {
+		s.recordAutomationOutcome(auto, false, "daily token quota exceeded", "", 0, next)
 		return
 	}
 
-	// 3. Render the task prompt ({date}/{time} against server-local now) and
-	// persist it as the run's user message.
-	now := time.Now()
-	rendered := renderTaskPrompt(auto.TaskPrompt, now)
-	userMessageID := generateID()
-	userMsg := map[string]any{
-		"id":        userMessageID,
-		"role":      "user",
-		"createdAt": now.UTC().Format(time.RFC3339),
-		"parts":     []any{map[string]any{"type": "text", "text": rendered}},
+	// The project of the previous run's chat carries over to the fresh one.
+	prevProjectID := ""
+	if auto.ChatID != "" {
+		if prev, pErr := s.Store.GetChat(auto.ChatID, auto.OwnerID); pErr == nil {
+			prevProjectID = prev.ProjectID
+		}
 	}
-	if err := s.Store.UpsertChatMessage(chatID, userMsg); err != nil {
-		slog.Error("automation: failed to persist task prompt", "automation", auto.ID, "error", err)
+	rendered := renderTaskPrompt(auto.TaskPrompt, started)
+	title := ag.Name + " \u26a1 " + firstLineOf(rendered, 60)
+	saved, cErr := s.Store.SaveChat(&store.ChatRecord{
+		Title:     title,
+		AgentID:   auto.AgentID,
+		ProjectID: prevProjectID,
+		Kind:      store.ChatKindTask,
+	}, auto.OwnerID)
+	if cErr != nil {
+		slog.Error("automation: failed to create chat", "automation", auto.ID, "error", cErr)
+		s.recordAutomationOutcome(auto, false, "failed to create chat", "", 0, next)
+		return
+	}
+	chatID := saved.ID
+	if sErr := s.Store.SetAutomationChat(auto.ID, chatID); sErr != nil {
+		slog.Warn("automation: failed to link chat", "automation", auto.ID, "error", sErr)
+	}
+	if _, pErr := s.persistTaskUserMessage(chatID, rendered); pErr != nil {
+		slog.Error("automation: failed to persist task prompt", "automation", auto.ID, "error", pErr)
 		s.recordAutomationOutcome(auto, false, "failed to persist task prompt", "", 0, next)
 		return
 	}
-
-	// 4. Resolve the model through the chat's preset (or the instance
-	// default) exactly like the HTTP path.
-	modelID, ok := s.automationModelID(chat)
-	if !ok {
-		s.recordAutomationOutcome(auto, false, "no model preset configured", "", 0, next)
+	task, tErr := s.Store.CreateTask(&store.AgentTask{
+		AgentID:         auto.AgentID,
+		ChatID:          chatID,
+		AutomationID:    auto.ID,
+		Kind:            store.TaskKindScheduled,
+		Title:           title,
+		TaskPrompt:      auto.TaskPrompt,
+		AllowWriteTools: auto.AllowWriteTools,
+		OutputSchema:    auto.OutputSchema,
+		WebhookOutURL:   auto.WebhookOutURL,
+		ProjectID:       prevProjectID,
+	}, auto.OwnerID)
+	if tErr != nil {
+		slog.Error("automation: failed to create task", "automation", auto.ID, "error", tErr)
+		s.recordAutomationOutcome(auto, false, "failed to create task", "", 0, next)
 		return
 	}
-	provider, resolvedModel, err := s.getProviderForModel(modelID, ai.SessionForChat(chatID))
-	if err != nil {
-		slog.Error("automation: provider unavailable", "automation", auto.ID, "model", modelID, "error", err)
-		s.recordAutomationOutcome(auto, false, "provider unavailable", "", 0, next)
-		return
-	}
-
-	// 5. System prompt: agent prompt + bundle (skills, knowledge), web search
-	// section, summary memory, workspace section, skills disclosure and user
-	// context — the same shape as the HTTP stream path.
-	systemPrompt := ag.SystemPrompt
-	systemPrompt += renderSkillSections(s.resolveAgentSkills(ag.Skills), skillHeaderBound)
-	systemPrompt += s.agentKnowledgeSection(ag, auto.OwnerID)
-	webSearchActive, braveAPIKey := s.webSearchAvailabilityFor(ag.Tools)
-	if webSearchActive {
-		systemPrompt += s.buildSearchSystemPrompt()
-	}
-	if chat.Summary != "" {
-		systemPrompt += "\n\n---\n\n### Conversation Summary (earlier messages)\n" + chat.Summary
-	}
-	var project *store.Project
-	if chat.ProjectID != "" {
-		if p, pErr := s.Store.GetProjectForOwner(chat.ProjectID, auto.OwnerID); pErr == nil {
-			project = p
-		}
-	}
-	skills, err := s.Store.ListEnabledSkills()
-	if err != nil {
-		skills = nil
-	}
-	if len(skills) > 0 {
-		systemPrompt += buildSkillsPrompt(skills)
-	}
-	if project != nil {
-		files, fErr := s.Store.ListProjectFiles(project.ID, auto.OwnerID)
-		if fErr != nil {
-			files = nil
-		}
-		systemPrompt += buildProjectWorkspacePrompt(project, files)
-	}
-	systemPrompt = s.applyUserContext(systemPrompt, "", "", "", "", auto.OwnerID)
-
-	// 6. Run synchronously on the shared runner. Write policy: workspace
-	// writes are denied unless the automation allows them; no approval hook
-	// (unattended).
-	var projectExec ai.ToolExecFunc
-	if project != nil {
-		projectExec = guardWriteTools(projectToolExec(s, project.ID, auto.OwnerID), auto.AllowWriteTools)
-	}
-	assistantMessageID := generateID()
-	params := chatRunParams{
-		chatID:        chatID,
-		userID:        auto.OwnerID,
-		model:         resolvedModel,
-		messages:      []ai.ChatMessage{{Role: "user", Content: rendered}},
-		fullMessages:  []ai.ChatMessage{{Role: "user", Content: rendered}},
-		contextBudget: contextBudgetFor(modelID),
-		systemPrompt:  systemPrompt,
-		tools: chatToolSet(chatToolOptions{
-			webSearchActive: webSearchActive,
-			project:         project != nil,
-			loadSkill:       len(skills) > 0,
-			agentTools:      ag.Tools,
-		}),
-		projectExec:        projectExec,
-		webSearchActive:    webSearchActive,
-		braveAPIKey:        braveAPIKey,
-		provider:           provider,
-		providerID:         providerIDForModel(modelID),
-		userMessageID:      userMessageID,
-		assistantMessageID: assistantMessageID,
-		titleChat:          nil, // the automation chat already has a title
-		approvalHook:       nil, // unattended: no interactive approvals
-	}
-	result, runErr := s.executeChatRun(context.Background(), params)
-
-	// 7. Record the outcome, advance the schedule and fire the webhook.
-	summary := result.Text
-	if runErr != nil && summary == "" {
-		summary = runErr.Error()
-	}
-	summary = truncateRunes(summary, 500)
-	s.recordAutomationOutcome(auto, runErr == nil, summary, assistantMessageID, result.Usage.OutputTokens, next)
-	if auto.WebhookOutURL != "" {
-		status := store.AutomationRunStatusSuccess
-		if runErr != nil {
-			status = store.AutomationRunStatusError
-		}
-		s.postAutomationWebhook(auto, status, summary, chatID)
-	}
+	s.linkChatTask(chatID, auto.OwnerID, task.ID)
+	s.runTaskExecution(*task, &auto, next)
 	slog.Info("automation run finished", "automation", auto.ID, "trigger", trigger,
-		"success", runErr == nil, "chat", chatID, "elapsed", time.Since(started).Round(time.Millisecond))
+		"chat", chatID, "elapsed", time.Since(started).Round(time.Millisecond))
 }
 
 // recordAutomationOutcome persists the run record and advances the schedule.
@@ -499,9 +420,18 @@ func (s *Server) recordAutomationOutcome(auto store.Automation, success bool, su
 // postAutomationWebhook delivers the run outcome to the automation's outbound
 // webhook (10s timeout; failures are logged only).
 func (s *Server) postAutomationWebhook(auto store.Automation, status, summary, chatID string) {
+	s.postWebhookOut(auto.ID, auto.AgentID, auto.WebhookOutURL, status, summary, chatID)
+}
+
+// postWebhookOut is the shared outbound-webhook poster for automations and
+// manual tasks.
+func (s *Server) postWebhookOut(id, agentID, url, status, summary, chatID string) {
+	if url == "" {
+		return
+	}
 	payload, err := json.Marshal(map[string]string{
-		"automationId": auto.ID,
-		"agentId":      auto.AgentID,
+		"automationId": id,
+		"agentId":      agentID,
 		"status":       status,
 		"summary":      summary,
 		"chatId":       chatID,
@@ -511,16 +441,26 @@ func (s *Server) postAutomationWebhook(auto store.Automation, status, summary, c
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, auto.WebhookOutURL, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
-		slog.Warn("automation webhook: invalid URL", "automation", auto.ID, "error", err)
+		slog.Warn("webhook: invalid URL", "id", id, "error", err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		slog.Warn("automation webhook failed", "automation", auto.ID, "error", err)
+		slog.Warn("webhook failed", "id", id, "error", err)
 		return
 	}
 	resp.Body.Close()
+}
+
+// isValidJSONOutput reports whether text is a JSON value, tolerating a
+// markdown code fence around it.
+func isValidJSONOutput(text string) bool {
+	text = strings.TrimSpace(text)
+	text = strings.TrimPrefix(text, "```json")
+	text = strings.TrimPrefix(text, "```")
+	text = strings.TrimSuffix(strings.TrimSpace(text), "```")
+	return json.Valid([]byte(strings.TrimSpace(text)))
 }

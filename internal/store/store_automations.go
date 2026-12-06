@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/pocketbase/dbx"
@@ -25,6 +26,10 @@ type Automation struct {
 	TaskPrompt          string `json:"taskPrompt"`
 	Schedule            string `json:"schedule"`
 	WebhookOutURL       string `json:"webhookOutUrl,omitempty"`
+	// OutputSchema is an optional JSON Schema the run's answer must match
+	// (sent as response_format json_schema when the provider supports it,
+	// and validated server-side after the run).
+	OutputSchema        string `json:"outputSchema,omitempty"`
 	AllowWriteTools     bool   `json:"allowWriteTools"`
 	Enabled             bool   `json:"enabled"`
 	ChatID              string `json:"chatId,omitempty"`
@@ -65,6 +70,7 @@ func (s *Store) ensureAutomationsCollection(users *core.Collection) (*core.Colle
 	c.Fields.Add(&core.TextField{Name: "task_prompt", Required: true, Max: 8000})
 	c.Fields.Add(&core.TextField{Name: "schedule", Required: true, Max: 40})
 	c.Fields.Add(&core.TextField{Name: "webhook_out_url", Max: 1000})
+	c.Fields.Add(&core.TextField{Name: "output_schema", Max: maxLongTextChars})
 	c.Fields.Add(&core.BoolField{Name: "allow_write_tools"})
 	c.Fields.Add(&core.BoolField{Name: "enabled"})
 	c.Fields.Add(&core.TextField{Name: "chat_id", Max: 30})
@@ -77,6 +83,11 @@ func (s *Store) ensureAutomationsCollection(users *core.Collection) (*core.Colle
 		return nil, err
 	}
 	return c, nil
+}
+
+// migrateAutomationsCollection adds output_schema to an existing collection.
+func (s *Store) migrateAutomationsCollection(c *core.Collection) error {
+	return s.ensureField(c, &core.TextField{Name: "output_schema", Max: maxLongTextChars})
 }
 
 // ensureAutomationRunsCollection creates the automation_runs collection: one
@@ -114,6 +125,7 @@ func automationFromRecord(r *core.Record) *Automation {
 		TaskPrompt:          r.GetString("task_prompt"),
 		Schedule:            r.GetString("schedule"),
 		WebhookOutURL:       r.GetString("webhook_out_url"),
+		OutputSchema:        r.GetString("output_schema"),
 		AllowWriteTools:     r.GetBool("allow_write_tools"),
 		Enabled:             r.GetBool("enabled"),
 		ChatID:              r.GetString("chat_id"),
@@ -136,6 +148,15 @@ func validateAutomationInput(a *Automation) error {
 	}
 	if len(a.WebhookOutURL) > 1000 {
 		return ErrInvalid
+	}
+	if len(a.OutputSchema) > 20000 {
+		return ErrInvalid
+	}
+	if a.OutputSchema != "" {
+		var v any
+		if err := json.Unmarshal([]byte(a.OutputSchema), &v); err != nil {
+			return ErrInvalid
+		}
 	}
 	return nil
 }
@@ -201,6 +222,7 @@ func (s *Store) CreateAutomation(a *Automation, ownerID string) (*Automation, er
 	record.Set("task_prompt", a.TaskPrompt)
 	record.Set("schedule", a.Schedule)
 	record.Set("webhook_out_url", a.WebhookOutURL)
+	record.Set("output_schema", a.OutputSchema)
 	record.Set("allow_write_tools", a.AllowWriteTools)
 	record.Set("enabled", a.Enabled)
 	if err := s.App.Save(record); err != nil {
@@ -228,6 +250,7 @@ func (s *Store) UpdateAutomation(id, ownerID string, a *Automation) (*Automation
 	record.Set("task_prompt", a.TaskPrompt)
 	record.Set("schedule", a.Schedule)
 	record.Set("webhook_out_url", a.WebhookOutURL)
+	record.Set("output_schema", a.OutputSchema)
 	record.Set("allow_write_tools", a.AllowWriteTools)
 	record.Set("enabled", a.Enabled)
 	if err := s.App.Save(record); err != nil {

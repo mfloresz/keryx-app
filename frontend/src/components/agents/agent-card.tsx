@@ -24,7 +24,7 @@ import {
 import { useI18n } from "#/i18n";
 import type { Agent } from "#/stores/agents";
 
-const ICON_MAP: Record<string, typeof BotIcon> = {
+export const AGENT_ICON_MAP: Record<string, typeof BotIcon> = {
   code: CodeIcon,
   scale: ScaleIcon,
   "pen-line": PenLineIcon,
@@ -35,7 +35,7 @@ const ICON_MAP: Record<string, typeof BotIcon> = {
   brain: BrainIcon,
 };
 
-function getAgentHeaderColor(id: string, source: Agent["source"]): string {
+export function getAgentHeaderColor(id: string, source: Agent["source"]): string {
   // A stable hue per agent so the card header reads as a stable identity.
   let hash = 5381;
   for (let i = 0; i < id.length; i++) {
@@ -51,15 +51,17 @@ export function AgentCard({
   agent,
   onSelect,
   onDelete,
+  runningTasks = 0,
 }: {
   agent: Agent;
   onSelect: (agent: Agent) => void;
   onDelete?: (agent: Agent) => void;
+  runningTasks?: number;
 }) {
   const { t } = useI18n();
 
   const raw = (agent.icon || "").toLowerCase().trim();
-  const icon = ICON_MAP[raw] ?? BotIcon;
+  const icon = AGENT_ICON_MAP[raw] ?? BotIcon;
 
   const badgeLabel =
     agent.source === "user_custom"
@@ -87,6 +89,12 @@ export function AgentCard({
           {React.createElement(icon, {
             className: "h-12 w-12 text-background drop-shadow-sm",
           })}
+          {runningTasks > 0 ? (
+            <span className="absolute top-2 left-2 flex items-center gap-1.5 rounded-full bg-background/85 px-2 py-0.5 text-[11px] font-medium backdrop-blur">
+              <span className="size-1.5 animate-pulse rounded-full bg-amber-500" />
+              {t("agents.runningBadge", { count: runningTasks })}
+            </span>
+          ) : null}
         </div>
 
         <div className="flex flex-1 flex-col gap-1 p-4">

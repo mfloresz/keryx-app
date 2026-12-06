@@ -23,8 +23,15 @@ export interface ChatAgent {
   icon?: string;
   systemPrompt: string;
   source: "builtin" | "override" | "global_custom" | "user_custom";
-  /** Extra tools the agent may use, e.g. "web_search" | "update_artifact". */
+  /** Extra tools the agent may use: "web_search" | "fetch_url" |
+   * "update_artifact" | "delegate". */
   tools?: string[];
+  /** Pinned model preset id or full public model ID; empty = chat preset. */
+  modelId?: string;
+  /** Sampling temperature; absent = provider default. */
+  temperature?: number;
+  /** Cap on model-tool loop iterations; absent/0 = server default. */
+  maxSteps?: number;
   /** Skills the agent has access to (configured by the admin). */
   skills?: string[];
   /** Suggested first messages shown on an empty conversation. */

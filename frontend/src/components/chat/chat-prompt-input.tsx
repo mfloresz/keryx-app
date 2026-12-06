@@ -81,6 +81,8 @@ export interface ChatPromptInputProps {
   webSearchGloballyEnabled?: boolean;
   agents?: ChatAgent[];
   agentId?: string | null;
+  /** Bot chats (home/task threads) have a fixed agent: hide the selector. */
+  agentLocked?: boolean;
   projects?: ChatProject[];
   projectId?: string | null;
   /**
@@ -109,6 +111,7 @@ export function ChatPromptInput({
   webSearchGloballyEnabled,
   agents,
   agentId,
+  agentLocked,
   projects,
   projectId,
   prefill,
@@ -428,7 +431,7 @@ export function ChatPromptInput({
                   {t("chat.attachFiles")}
                 </DropdownMenuItem>
 
-                {selectableAgents.length > 0 ? (
+                {!agentLocked && selectableAgents.length > 0 ? (
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem onClick={() => onAgentChange(null)}>
@@ -547,7 +550,7 @@ export function ChatPromptInput({
 
             {/* Right-aligned controls */}
             <div className="ms-auto flex min-w-0 flex-wrap items-center gap-2">
-              {selectedAgent ? (
+              {selectedAgent && !agentLocked ? (
                 <span className="group flex max-w-full items-center gap-1.5 rounded-full border bg-muted px-3 py-1 text-xs">
                   <BotIcon className="size-3 shrink-0" />
                   <span className="max-w-30 truncate">

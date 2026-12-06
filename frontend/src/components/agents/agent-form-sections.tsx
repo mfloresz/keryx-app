@@ -1,8 +1,10 @@
 import * as React from "react";
 import {
+  BotIcon,
   CheckIcon,
   FileTextIcon,
   GlobeIcon,
+  Link2Icon,
   PaletteIcon,
   PaperclipIcon,
   PlusIcon,
@@ -22,6 +24,11 @@ import {
   uploadAgentKnowledge,
 } from "#/services/agent-knowledge";
 import { listSkills, type SkillInfo } from "#/services/skills";
+import { getAuthAdapter } from "#/services/runtime";
+import {
+  AGENT_ICON_MAP,
+  getAgentHeaderColor,
+} from "#/components/agents/agent-card";
 import { cn } from "cn";
 
 const MAX_STARTER_PROMPTS = 4;
@@ -33,9 +40,19 @@ const TOOLS = [
     labelKey: "agents.toolsSection.webSearch",
   },
   {
+    id: "fetch_url",
+    icon: Link2Icon,
+    labelKey: "agents.toolsSection.fetchUrl",
+  },
+  {
     id: "update_artifact",
     icon: PaletteIcon,
     labelKey: "agents.toolsSection.updateArtifact",
+  },
+  {
+    id: "delegate",
+    icon: BotIcon,
+    labelKey: "agents.toolsSection.delegate",
   },
 ] as const;
 
@@ -82,6 +99,117 @@ export function ToolsSection({
       </div>
       <p className="text-xs text-muted-foreground">
         {t("agents.toolsSection.hint")}
+      </p>
+    </div>
+  );
+}
+
+interface PresetOption {
+  preset: string;
+  label: string;
+}
+
+/**
+ * Generation knobs pinned by the agent: model preset, sampling
+ * temperature and the tool-loop step cap. Empty values keep the chat /
+ * provider defaults.
+ */
+export function GenerationSection({
+  modelId,
+  onModelIdChange,
+  temperature,
+  onTemperatureChange,
+  maxSteps,
+  onMaxStepsChange,
+}: {
+  modelId: string;
+  onModelIdChange: (value: string) => void;
+  temperature: string;
+  onTemperatureChange: (value: string) => void;
+  maxSteps: string;
+  onMaxStepsChange: (value: string) => void;
+}) {
+  const { t } = useI18n();
+  const [presets, setPresets] = React.useState<PresetOption[] | null>(null);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const auth = await getAuthAdapter();
+        const res = await fetch("/api/models/presets", {
+          headers: await auth.getAuthorizationHeaders(),
+        });
+        if (!res.ok) throw new Error("presets");
+        const list = (await res.json()) as PresetOption[];
+        if (!cancelled) setPresets(list);
+      } catch {
+        if (!cancelled) setPresets([]);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const knownPreset = presets?.some((p) => p.preset === modelId);
+
+  return (
+    <div className="space-y-3">
+      <Label>{t("agents.generation.label")}</Label>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="agent-model">{t("agents.generation.model")}</Label>
+          <select
+            id="agent-model"
+            value={modelId}
+            onChange={(event) => onModelIdChange(event.target.value)}
+            className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <option value="">{t("agents.generation.modelDefault")}</option>
+            {presets?.map((preset) => (
+              <option key={preset.preset} value={preset.preset}>
+                {preset.label}
+              </option>
+            ))}
+            {modelId && !knownPreset && presets !== null ? (
+              <option value={modelId}>{modelId}</option>
+            ) : null}
+          </select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="agent-temperature">
+            {t("agents.generation.temperature")}
+          </Label>
+          <Input
+            id="agent-temperature"
+            type="number"
+            min={0}
+            max={2}
+            step={0.1}
+            value={temperature}
+            onChange={(event) => onTemperatureChange(event.target.value)}
+            placeholder={t("agents.generation.temperaturePlaceholder")}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="agent-max-steps">
+            {t("agents.generation.maxSteps")}
+          </Label>
+          <Input
+            id="agent-max-steps"
+            type="number"
+            min={1}
+            max={32}
+            step={1}
+            value={maxSteps}
+            onChange={(event) => onMaxStepsChange(event.target.value)}
+            placeholder={t("agents.generation.maxStepsPlaceholder")}
+          />
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t("agents.generation.hint")}
       </p>
     </div>
   );
@@ -355,6 +483,147 @@ export function KnowledgeSection({
           event.target.value = "";
         }}
       />
+    </div>
+  );
+}
+
+const ICON_OPTIONS: Array<{ value: string; icon: typeof BotIcon }> = [
+  { value: "", icon: BotIcon },
+  ...Object.entries(AGENT_ICON_MAP).map(([value, icon]) => ({ value, icon })),
+];
+
+/**
+ * Identity block for the agent forms (rakazo create-bot style): a large
+ * live avatar preview, a centered name field, description, and a visual
+ * icon picker instead of a free-text icon name.
+ */
+export function AgentIdentityFields({
+  name,
+  onName,
+  description,
+  onDescription,
+  icon,
+  onIcon,
+  agentKey,
+}: {
+  name: string;
+  onName: (value: string) => void;
+  description: string;
+  onDescription: (value: string) => void;
+  icon: string;
+  onIcon: (value: string) => void;
+  agentKey: string;
+}) {
+  const { t } = useI18n();
+  const PreviewIcon = AGENT_ICON_MAP[icon.toLowerCase().trim()] ?? BotIcon;
+
+  return (
+    <div className="flex flex-col items-center gap-4 rounded-xl border bg-card p-5">
+      <span
+        className="flex size-24 items-center justify-center rounded-full shadow-sm"
+        style={{
+          backgroundColor: getAgentHeaderColor(
+            agentKey || "new-agent",
+            "user_custom",
+          ),
+        }}
+      >
+        <PreviewIcon className="size-12 text-background drop-shadow-sm" />
+      </span>
+      <div className="w-full max-w-sm space-y-1.5">
+        <Label htmlFor="agent-name" className="sr-only">
+          {t("agents.identity.name")}
+        </Label>
+        <Input
+          id="agent-name"
+          value={name}
+          onChange={(event) => onName(event.target.value)}
+          placeholder={t("agents.identity.namePlaceholder")}
+          required
+          maxLength={80}
+          className="text-center text-lg"
+        />
+      </div>
+      <Input
+        value={description}
+        onChange={(event) => onDescription(event.target.value)}
+        placeholder={t("agents.identity.descriptionPlaceholder")}
+        aria-label={t("agents.identity.description")}
+        maxLength={300}
+        className="max-w-md text-center"
+      />
+      <div className="space-y-1.5">
+        <Label className="block text-center">
+          {t("agents.identity.icon")}
+        </Label>
+        <div className="flex flex-wrap justify-center gap-1.5">
+          {ICON_OPTIONS.map((option) => {
+            const OptionIcon = option.icon;
+            const active = icon === option.value;
+            return (
+              <button
+                key={option.value || "default"}
+                type="button"
+                aria-pressed={active}
+                aria-label={option.value || t("agents.identity.icon")}
+                onClick={() => onIcon(option.value)}
+                className={cn(
+                  "flex size-10 items-center justify-center rounded-full border transition-colors hover:bg-accent",
+                  active && "bg-accent ring-2 ring-primary",
+                )}
+              >
+                <OptionIcon className="size-5" />
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const PROMPT_TAGS = ["{username}", "{date}", "{datetime}", "{language}"];
+
+/** Insertable prompt tags ({username}, {date}, …) for the system prompt. */
+export function PromptTagsRow({
+  targetId,
+  onChange,
+}: {
+  targetId: string;
+  onChange: (value: string) => void;
+}) {
+  const { t } = useI18n();
+
+  function insert(tag: string) {
+    const el = document.getElementById(
+      targetId,
+    ) as HTMLTextAreaElement | null;
+    if (!el) return;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    onChange(el.value.slice(0, start) + tag + el.value.slice(end));
+    requestAnimationFrame(() => {
+      el.focus();
+      const pos = start + tag.length;
+      el.setSelectionRange(pos, pos);
+    });
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="text-xs text-muted-foreground">
+        {t("admin.prompts.availableTags")}
+      </span>
+      {PROMPT_TAGS.map((tag) => (
+        <button
+          key={tag}
+          type="button"
+          onClick={() => insert(tag)}
+          className="rounded-md border bg-muted px-1.5 py-0.5 font-mono text-[11px] transition-colors hover:bg-accent"
+        >
+          {tag}
+        </button>
+      ))}
     </div>
   );
 }

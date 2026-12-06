@@ -269,6 +269,19 @@ func parseBraveResponse(body []byte) (*braveSearchResult, error) {
 	return &braveSearchResult{Results: sb.String(), Citations: citations}, nil
 }
 
+// buildFetchSystemPrompt returns the prompt section advertising fetch_url
+// when it is available without web_search (agent-enabled fetch only), so
+// the model knows it can open URLs the user provides.
+func (s *Server) buildFetchSystemPrompt() string {
+	return `
+
+---
+
+### Web page access
+
+You have access to the "fetch_url" tool, which opens a specific URL and returns its readable content as Markdown. When the user provides a URL (or a result needs reading in full), open it with fetch_url before answering about its contents — do not claim you cannot access links.`
+}
+
 // searchPrompt returns a system prompt section instructing the model
 // that web search via tool calling is available.
 func (s *Server) buildSearchSystemPrompt() string {
@@ -278,5 +291,5 @@ func (s *Server) buildSearchSystemPrompt() string {
 
 ### Web Research
 
-You have access to the "web_search" tool. Use it to search the web for current, up-to-date information whenever the user asks about recent events, real-time data, or any topic that may require recent knowledge. When you receive search results, synthesize them and cite sources by URL. Do not claim that you lack internet access or browsing capability — the tool is available for you to use.`
+You have access to the "web_search" tool. Use it to search the web for current, up-to-date information whenever the user asks about recent events, real-time data, or any topic that may require recent knowledge. When a result looks relevant, open it with the "fetch_url" tool to read the full page before answering from snippets alone. When you receive search results, synthesize them and cite sources by URL. Do not claim that you lack internet access or browsing capability — the tools are available for you to use.`
 }

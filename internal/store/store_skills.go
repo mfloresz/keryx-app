@@ -23,6 +23,7 @@ func (s *Store) ensureSkillsCollection() (*core.Collection, error) {
 	c.Fields.Add(&core.TextField{Name: "name", Required: true, Max: 120})
 	c.Fields.Add(&core.TextField{Name: "description", Max: 500})
 	c.Fields.Add(&core.TextField{Name: "instructions", Max: maxLongTextChars})
+	c.Fields.Add(&core.JSONField{Name: "allowed_tools"})
 	c.Fields.Add(&core.BoolField{Name: "enabled"})
 	addSystemDateFields(c)
 	c.AddIndex("idx_skills_name_unique", true, "name", "")
@@ -42,17 +43,23 @@ func (s *Store) migrateSkillsCollection(c *core.Collection) (*core.Collection, e
 	if err := s.ensureFieldMax(c, "instructions", maxLongTextChars); err != nil {
 		return nil, err
 	}
+	if err := s.ensureField(c, &core.JSONField{Name: "allowed_tools"}); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
 // Skill is a named instruction pack that can be injected into chat streams.
 type Skill struct {
-	ID           string
-	Name         string
-	Description  string
-	Instructions string
-	Enabled      bool
-	UpdatedAt    string
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Description  string `json:"description"`
+	Instructions string `json:"instructions"`
+	// AllowedTools (from SKILL.md frontmatter) lists tools the skill
+	// declares it needs; informational in v1 (advertised in the prompt).
+	AllowedTools []string `json:"allowedTools,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	UpdatedAt    string   `json:"updatedAt,omitempty"`
 }
 
 func skillFromRecord(r *core.Record) *Skill {
@@ -61,6 +68,7 @@ func skillFromRecord(r *core.Record) *Skill {
 		Name:         r.GetString("name"),
 		Description:  r.GetString("description"),
 		Instructions: r.GetString("instructions"),
+		AllowedTools: recordStringSlice(r, "allowed_tools"),
 		Enabled:      r.GetBool("enabled"),
 		UpdatedAt:    r.GetString("updated"),
 	}
@@ -106,6 +114,15 @@ func (s *Store) GetSkillByName(name string) (*Skill, error) {
 	return skillFromRecord(record), nil
 }
 
+// GetSkillByID resolves one skill by record ID.
+func (s *Store) GetSkillByID(id string) (*Skill, error) {
+	record, err := s.App.FindRecordById(SkillsCollection, id)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	return skillFromRecord(record), nil
+}
+
 // CreateSkill inserts a skill. Name is required (trimmed); duplicate names
 // are rejected.
 func (s *Store) CreateSkill(sk *Skill) (*Skill, error) {
@@ -125,6 +142,7 @@ func (s *Store) CreateSkill(sk *Skill) (*Skill, error) {
 	record.Set("name", sk.Name)
 	record.Set("description", sk.Description)
 	record.Set("instructions", sk.Instructions)
+	record.Set("allowed_tools", jsonFieldString(sk.AllowedTools))
 	record.Set("enabled", sk.Enabled)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
@@ -150,6 +168,7 @@ func (s *Store) UpdateSkill(id string, sk *Skill) (*Skill, error) {
 	record.Set("name", sk.Name)
 	record.Set("description", sk.Description)
 	record.Set("instructions", sk.Instructions)
+	record.Set("allowed_tools", jsonFieldString(sk.AllowedTools))
 	record.Set("enabled", sk.Enabled)
 	if err := s.App.Save(record); err != nil {
 		return nil, err

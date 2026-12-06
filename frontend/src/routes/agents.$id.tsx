@@ -3,8 +3,12 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { AgentAutomationsSection } from "#/components/agents/agent-automations";
+import { AgentTasksSection } from "#/components/agents/agent-tasks";
 import {
+  AgentIdentityFields,
+  GenerationSection,
   KnowledgeSection,
+  PromptTagsRow,
   SkillsSection,
   StarterPromptsSection,
   ToolsSection,
@@ -12,7 +16,6 @@ import {
 import type { AgentKnowledge } from "#/components/chat/types";
 import { Button } from "#/components/ui/button";
 import { ConfirmDialog } from "#/components/ui/confirm-dialog";
-import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
 import { useI18n } from "#/i18n";
 import { useAgentsStore, type Agent } from "#/stores/agents";
@@ -35,6 +38,9 @@ function AgentEditorPage() {
   const [skills, setSkills] = React.useState<string[]>([]);
   const [starterPrompts, setStarterPrompts] = React.useState<string[]>([]);
   const [knowledge, setKnowledge] = React.useState<AgentKnowledge[]>([]);
+  const [modelId, setModelId] = React.useState("");
+  const [temperature, setTemperature] = React.useState("");
+  const [maxSteps, setMaxSteps] = React.useState("");
   const [loadedAgent, setLoadedAgent] = React.useState<Agent | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
   const [isSaving, setIsSaving] = React.useState(false);
@@ -57,6 +63,11 @@ function AgentEditorPage() {
         setSkills(agent.skills ?? []);
         setStarterPrompts(agent.starterPrompts ?? []);
         setKnowledge(agent.knowledge ?? []);
+        setModelId(agent.modelId ?? "");
+        setTemperature(
+          agent.temperature != null ? String(agent.temperature) : "",
+        );
+        setMaxSteps(agent.maxSteps ? String(agent.maxSteps) : "");
       }
       setIsLoading(false);
     })();
@@ -82,6 +93,10 @@ function AgentEditorPage() {
         starterPrompts: starterPrompts
           .map((prompt) => prompt.trim())
           .filter(Boolean),
+        modelId: modelId.trim(),
+        temperature:
+          temperature.trim() === "" ? null : Number(temperature),
+        maxSteps: maxSteps.trim() === "" ? 0 : Number(maxSteps),
       });
       toast.success("Agent saved");
       void navigate({ to: "/agents" });
@@ -163,33 +178,17 @@ function AgentEditorPage() {
           </div>
         </div>
 
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-name">Name</Label>
-          <Input
-            id="agent-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            required
-          />
-        </div>
+        <AgentTasksSection agentId={id} />
 
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-description">Description</Label>
-          <Input
-            id="agent-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <Label htmlFor="agent-icon">Icon</Label>
-          <Input
-            id="agent-icon"
-            value={icon}
-            onChange={(event) => setIcon(event.target.value)}
-          />
-        </div>
+        <AgentIdentityFields
+          name={name}
+          onName={setName}
+          description={description}
+          onDescription={setDescription}
+          icon={icon}
+          onIcon={setIcon}
+          agentKey={loadedAgent?.id ?? id}
+        />
 
         <div className="space-y-1.5">
           <Label htmlFor="agent-prompt">System prompt</Label>
@@ -200,9 +199,19 @@ function AgentEditorPage() {
             rows={12}
             className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
+          <PromptTagsRow targetId="agent-prompt" onChange={setSystemPrompt} />
         </div>
 
         <ToolsSection selected={tools} onChange={setTools} />
+
+        <GenerationSection
+          modelId={modelId}
+          onModelIdChange={setModelId}
+          temperature={temperature}
+          onTemperatureChange={setTemperature}
+          maxSteps={maxSteps}
+          onMaxStepsChange={setMaxSteps}
+        />
 
         <SkillsSection selected={skills} onChange={setSkills} />
 

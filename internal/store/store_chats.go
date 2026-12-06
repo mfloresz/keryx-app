@@ -25,6 +25,9 @@ func (s *Store) ListChats(ownerID string) ([]ChatIndexEntry, error) {
 			Title:      r.GetString("title"),
 			Visibility: r.GetString("visibility"),
 			CreatedAt:  r.GetString("created"),
+			AgentID:    r.GetString("agent_id"),
+			Kind:       r.GetString("kind"),
+			TaskID:     r.GetString("task_id"),
 		})
 	}
 	return out, nil
@@ -124,6 +127,12 @@ func (s *Store) SaveChat(chat *ChatRecord, ownerID string) (*ChatRecord, error) 
 	}
 	if v := record.Collection().Fields.GetByName("summary_through"); v != nil {
 		record.Set("summary_through", chat.SummaryThrough)
+	}
+	if v := record.Collection().Fields.GetByName("kind"); v != nil {
+		record.Set("kind", chat.Kind)
+	}
+	if v := record.Collection().Fields.GetByName("task_id"); v != nil {
+		record.Set("task_id", chat.TaskID)
 	}
 
 	// Messages now live in the chat_messages collection — never persist the
@@ -291,6 +300,8 @@ func chatFromRecord(r *core.Record) *ChatRecord {
 		ProjectID:      r.GetString("project_id"),
 		Summary:        r.GetString("summary"),
 		SummaryThrough: r.GetString("summary_through"),
+		Kind:           r.GetString("kind"),
+		TaskID:         r.GetString("task_id"),
 		CreatedAt:      r.GetString("created"),
 		UpdatedAt:      r.GetString("updated"),
 	}

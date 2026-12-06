@@ -29,6 +29,9 @@ func (s *Store) ensureAgentsCollection(users *core.Collection) (*core.Collection
 	c.Fields.Add(&core.JSONField{Name: "skills"})
 	c.Fields.Add(&core.JSONField{Name: "knowledge"})
 	c.Fields.Add(&core.JSONField{Name: "starter_prompts"})
+	c.Fields.Add(&core.TextField{Name: "model_id", Max: 160})
+	c.Fields.Add(&core.NumberField{Name: "temperature"})
+	c.Fields.Add(&core.NumberField{Name: "max_steps", OnlyInt: true})
 	addSystemDateFields(c)
 
 	// One override per builtin per owner; unique name per owner. SQLite partial
@@ -50,11 +53,18 @@ func (s *Store) migrateChatsCollectionForAgents(c *core.Collection) error {
 	if err := s.ensureField(c, &core.TextField{Name: "agent_id", Max: 80}); err != nil {
 		return err
 	}
-	return s.ensureField(c, &core.TextField{Name: "preset", Max: 30})
+	if err := s.ensureField(c, &core.TextField{Name: "preset", Max: 30}); err != nil {
+		return err
+	}
+	if err := s.ensureField(c, &core.TextField{Name: "kind", Max: 20}); err != nil {
+		return err
+	}
+	return s.ensureField(c, &core.TextField{Name: "task_id", Max: 30})
 }
 
 // migrateAgentsCollectionForBundles adds the JSON bundle columns (tools,
-// skills, knowledge, starter_prompts) to an existing agents collection.
+// skills, knowledge, starter_prompts) and the generation columns (model_id,
+// temperature, max_steps) to an existing agents collection.
 // No-op when they already exist (fresh installs get them at creation).
 func (s *Store) migrateAgentsCollectionForBundles(c *core.Collection) error {
 	for _, f := range []core.Field{
@@ -62,6 +72,9 @@ func (s *Store) migrateAgentsCollectionForBundles(c *core.Collection) error {
 		&core.JSONField{Name: "skills"},
 		&core.JSONField{Name: "knowledge"},
 		&core.JSONField{Name: "starter_prompts"},
+		&core.TextField{Name: "model_id", Max: 160},
+		&core.NumberField{Name: "temperature"},
+		&core.NumberField{Name: "max_steps", OnlyInt: true},
 	} {
 		if err := s.ensureField(c, f); err != nil {
 			return err

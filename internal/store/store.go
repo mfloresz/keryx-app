@@ -90,6 +90,24 @@ func (s *Store) EnsureSchema() error {
 	if err != nil {
 		return fmt.Errorf("ensure automations: %w", err)
 	}
+	if err := s.migrateAutomationsCollection(automations); err != nil {
+		return fmt.Errorf("migrate automations: %w", err)
+	}
+	if _, err := s.ensureUsageDailyCollection(users); err != nil {
+		return fmt.Errorf("ensure usage daily: %w", err)
+	}
+	if _, err := s.ensureMcpServersCollection(); err != nil {
+		return fmt.Errorf("ensure mcp servers: %w", err)
+	}
+	if _, err := s.ensureSkillFilesCollection(); err != nil {
+		return fmt.Errorf("ensure skill files: %w", err)
+	}
+	if _, err := s.ensureAgentTasksCollection(users); err != nil {
+		return fmt.Errorf("ensure agent tasks: %w", err)
+	}
+	if _, err := s.ensureUserMemoriesCollection(users); err != nil {
+		return fmt.Errorf("ensure user memories: %w", err)
+	}
 	if _, err := s.ensureAutomationRunsCollection(automations); err != nil {
 		return fmt.Errorf("ensure automation runs: %w", err)
 	}

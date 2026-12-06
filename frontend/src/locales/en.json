@@ -44,7 +44,10 @@
     "rename": "Rename",
     "delete": "Delete",
     "projects": "Projects",
-    "actions": "Actions"
+    "actions": "Actions",
+    "skillsPlugins": "Skills & plugins",
+    "myAgents": "My agents",
+    "activity": "Activity"
   },
   "settings": {
     "title": "Settings",
@@ -122,7 +125,14 @@
       "passwordChanged": "Password changed successfully"
     },
     "fontLabel": "Font",
-    "fontSizeLabel": "Font size"
+    "fontSizeLabel": "Font size",
+    "memories": {
+      "title": "Memories",
+      "hint": "Facts your agents saved about you across chats. They are included in new chats; delete any you no longer want kept.",
+      "empty": "No memories yet. Ask the assistant to remember something.",
+      "delete": "Delete memory",
+      "deleteFailed": "Failed to delete memory"
+    }
   },
   "favorites": {
     "title": "Favorites",
@@ -156,7 +166,9 @@
       "label": "Tools",
       "webSearch": "Web search",
       "updateArtifact": "Update artifacts",
-      "hint": "Leave empty to keep the agent's defaults. Selecting any tool restricts the agent to just those."
+      "hint": "Leave empty to keep the agent's defaults. Selecting any tool restricts the agent to just those.",
+      "fetchUrl": "Fetch URLs",
+      "delegate": "Delegate to agents"
     },
     "skillsSection": {
       "label": "Skills",
@@ -174,6 +186,59 @@
       "uploading": "Uploading...",
       "uploadFailed": "Failed to upload the files",
       "deleteFailed": "Failed to delete the file"
+    },
+    "generation": {
+      "label": "Generation",
+      "model": "Model",
+      "modelDefault": "Chat preset",
+      "temperature": "Temperature",
+      "temperaturePlaceholder": "Provider default",
+      "maxSteps": "Max tool steps",
+      "maxStepsPlaceholder": "Default",
+      "hint": "Pinned model, temperature and loop cap for runs of this agent. Leave empty to use the chat's settings."
+    },
+    "tasks": {
+      "title": "Tasks",
+      "description": "Long-running work in its own conversation, separate from quick chats.",
+      "openConversation": "Agent conversation",
+      "homeFailed": "Failed to open the agent conversation",
+      "newPrompt": "New task",
+      "newPromptPlaceholder": "Describe the work to run end-to-end (it keeps working in the background)...",
+      "project": "Project",
+      "noProject": "No project",
+      "allowWrite": "Write without asking",
+      "launch": "Launch task",
+      "createFailed": "Failed to launch task",
+      "cancelFailed": "Failed to stop task",
+      "retryFailed": "Failed to retry task",
+      "stop": "Stop task",
+      "retry": "Retry task",
+      "openChat": "Open chat",
+      "empty": "No tasks yet. Launch one above.",
+      "statusQueued": "Queued",
+      "statusRunning": "Running",
+      "statusSucceeded": "Done",
+      "statusFailed": "Failed",
+      "statusCancelled": "Stopped",
+      "statusInterrupted": "Interrupted"
+    },
+    "runningBadge": "{count} running",
+    "panel": {
+      "conversations": "Conversations",
+      "mainThread": "Main conversation",
+      "otherThreads": "Other conversations",
+      "newConversation": "New conversation",
+      "editAgent": "Edit agent",
+      "openPanel": "Open agent panel",
+      "close": "Close panel",
+      "noOtherThreads": "No other conversations yet."
+    },
+    "identity": {
+      "name": "Name",
+      "namePlaceholder": "Name your agent",
+      "description": "Description",
+      "descriptionPlaceholder": "What does this agent do?",
+      "icon": "Icon"
     }
   },
   "chat": {
@@ -550,6 +615,25 @@
     },
     "behavior": {
       "title": "Behavior"
+    },
+    "mcp": {
+      "title": "MCP servers",
+      "description": "External tool servers (Model Context Protocol, streamable HTTP). Their tools appear in every chat; destructive tools ask for approval first. Headers are stored encrypted.",
+      "name": "Name",
+      "url": "URL",
+      "headers": "Headers (JSON)",
+      "headersPlaceholder": "{\"Authorization\": \"Bearer ...\"}",
+      "headersInvalid": "Headers must be a JSON object of strings",
+      "enabled": "Enabled",
+      "add": "Add server",
+      "addSuccess": "MCP server added",
+      "addFailed": "Failed to add MCP server",
+      "deleteFailed": "Failed to delete MCP server",
+      "updateFailed": "Failed to update MCP server",
+      "test": "Test",
+      "testFailed": "Connection failed",
+      "toolsFound": "Tools",
+      "empty": "No MCP servers yet."
     }
   },
   "auth": {
@@ -686,7 +770,10 @@
     "loadFailed": "Failed to load automations",
     "createFailed": "Failed to create the automation",
     "updateFailed": "Failed to update the automation",
-    "deleteFailed": "Failed to delete the automation"
+    "deleteFailed": "Failed to delete the automation",
+    "outputSchema": "Output JSON schema (optional)",
+    "outputSchemaPlaceholder": "{\"type\":\"object\",\"properties\":{\"summary\":{\"type\":\"string\"}},\"required\":[\"summary\"]}",
+    "outputSchemaHint": "When set, the run must reply with JSON matching this schema (validated after the run)."
   },
   "markdown": {
     "copy": "Copy code",
@@ -732,5 +819,46 @@
       "forgot": "I forgot",
       "progress": "Step {step} of {steps}"
     }
+  },
+  "capabilities": {
+    "title": "Skills & plugins",
+    "subtitle": "Reusable know-how (skills) and connected tool servers (plugins) your agents can use.",
+    "tabSkills": "Skills",
+    "tabPlugins": "Plugins",
+    "searchPlaceholder": "Search skills…",
+    "stats": "{total} skills · {enabled} enabled",
+    "userHint": "Pin a skill in the chat composer to load its instructions for the next message.",
+    "noDescription": "No description",
+    "noResults": "No skills match.",
+    "enabled": "Enabled",
+    "name": "Name",
+    "description": "Description",
+    "instructions": "Instructions",
+    "createButton": "Create skill",
+    "createSuccess": "Skill created",
+    "createFailed": "Failed to create skill",
+    "updateFailed": "Failed to update skill",
+    "deleteFailed": "Failed to delete skill",
+    "deleteTitle": "Delete skill",
+    "deleteDescription": "Delete {name}? Agents using it will simply stop loading it.",
+    "importTitle": "Import SKILL.md",
+    "importPaste": "Import pasted",
+    "importUrl": "Import from URL",
+    "importUrlLabel": "SKILL.md URL",
+    "importSuccess": "Skill imported",
+    "importFailed": "Import failed",
+    "noInstructions": "Instructions are only visible to admins here; pin the skill in a chat to use it.",
+    "toolsLabel": "Declared tools",
+    "filesTitle": "Bundled files",
+    "noFiles": "No bundled files yet.",
+    "filePath": "File path",
+    "filePathPlaceholder": "templates/email.md",
+    "fileContentPlaceholder": "File content…",
+    "addFile": "Add file",
+    "fileFailed": "Failed to save file",
+    "pluginsEmpty": "No plugins connected yet.",
+    "pluginsEmptyHint": "Plugins are MCP tool servers configured by an admin (Admin → Connections). Their tools show up here and in chats.",
+    "pluginTools": "{count} tools",
+    "destructiveBadge": "asks first"
   }
 }

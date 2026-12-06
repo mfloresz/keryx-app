@@ -18,6 +18,7 @@ export interface Automation {
   taskPrompt: string;
   schedule: ScheduleSpec;
   webhookOutUrl: string | null;
+  outputSchema?: string | null;
   allowWriteTools: boolean;
   enabled: boolean;
   /** Chat where automation runs land; null until the first run. */
@@ -69,6 +70,7 @@ export const createAutomation = (payload: {
   taskPrompt: string;
   schedule: ScheduleSpec;
   webhookOutUrl?: string;
+  outputSchema?: string;
   allowWriteTools: boolean;
 }) =>
   automationsFetch("/api/automations", {
@@ -82,6 +84,7 @@ export const updateAutomation = (
     taskPrompt: string;
     schedule: ScheduleSpec;
     webhookOutUrl: string | null;
+    outputSchema: string | null;
     allowWriteTools: boolean;
     enabled: boolean;
   }>,
