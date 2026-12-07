@@ -290,6 +290,11 @@
     "notFoundTitle": "Chat no encontrado",
     "startNewChat": "Iniciar nuevo chat",
     "messages": "mensajes",
+    "image": {
+      "download": "Descargar imagen",
+      "close": "Cerrar",
+      "preview": "Vista previa de imagen"
+    },
     "context": "Contexto",
     "contextUsed": "Contexto usado",
     "contextNoUsage": "Aún no hay datos de uso",
