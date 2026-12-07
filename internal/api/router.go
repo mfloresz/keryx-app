@@ -66,6 +66,9 @@ type Server struct {
 	taskMu      sync.Mutex
 	taskCancels map[string]context.CancelFunc
 	taskSem     chan struct{}
+	// wakeMu serializes delegated-settlement wake-ups: the steer-vs-follow-up
+	// decision and the follow-up coalescing check must be atomic per parent.
+	wakeMu sync.Mutex
 	// Steering queues: user messages injected mid-run, per chat.
 	steerMu     sync.Mutex
 	steerQueues map[string][]string

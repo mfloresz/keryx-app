@@ -149,8 +149,9 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		userMessageID: lastUserID,
 		allowWrite:    task.AllowWriteTools,
 		outputSchema:  task.OutputSchema,
-		interactive:   task.Kind == store.TaskKindManual || task.Kind == store.TaskKindDelegated,
-		depth:         task.Depth,
+		interactive: task.Kind == store.TaskKindManual || task.Kind == store.TaskKindDelegated ||
+			task.Kind == store.TaskKindFollowup,
+		depth: task.Depth,
 	})
 
 	summary := result.Text
@@ -176,16 +177,15 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		slog.Error("task: failed to persist final task status", "task", task.ID, "status", status, "error", err)
 	}
 
-	// Delegated results land back in the parent conversation.
+	// Delegated results land back in the parent conversation and wake the
+	// parent agent to integrate them (see wakeParentAfterDelegated).
+	parentWoken := false
 	if task.ParentChatID != "" {
 		body := truncateRunes(strings.TrimSpace(result.Text), 4000)
 		if body == "" && runErr != nil {
 			body = runErr.Error()
 		}
-		msg := "[Delegated task " + task.ID + " by " + ag.Name + " — " + status + "]\n" + body
-		if _, pErr := s.persistTaskUserMessage(task.ParentChatID, msg); pErr != nil {
-			slog.Warn("failed to post delegated result to parent chat", "task", task.ID, "error", pErr)
-		}
+		parentWoken = s.wakeParentAfterDelegated(task, ag.Name, status, body)
 	}
 
 	if auto != nil {
@@ -202,7 +202,12 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		}
 		s.postWebhookOut(task.ID, task.AgentID, task.WebhookOutURL, ws, truncateRunes(summary, 500), task.ChatID)
 	}
-	s.notifyTelegramTaskDone(&task, status, summary)
+	// When the parent was woken, its own final answer (steered live run) or
+	// the follow-up task's notification carries the integrated result; a
+	// separate raw "child done" ping would only duplicate it.
+	if !parentWoken {
+		s.notifyTelegramTaskDone(&task, status, summary)
+	}
 	slog.Info("task finished", "task", task.ID, "status", status, "chat", task.ChatID)
 }
 

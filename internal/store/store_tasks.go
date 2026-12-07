@@ -29,6 +29,10 @@ const (
 	TaskKindManual    = "manual"
 	TaskKindScheduled = "scheduled"
 	TaskKindDelegated = "delegated"
+	// TaskKindFollowup is a system-created integration run in a parent chat:
+	// enqueued when a delegated task settles while the parent is idle, so the
+	// parent agent wakes up and integrates the result on its own.
+	TaskKindFollowup = "followup"
 )
 
 type AgentTask struct {
@@ -182,6 +186,19 @@ func (s *Store) CreateTask(t *AgentTask, ownerID string) (*AgentTask, error) {
 		return nil, err
 	}
 	return taskFromRecord(record), nil
+}
+
+// HasPendingFollowupTask reports whether a follow-up integration run for the
+// chat is already queued or running, so concurrent delegated settlements can
+// coalesce into the same wake-up instead of spawning duplicate runs.
+func (s *Store) HasPendingFollowupTask(ownerID, chatID string) (bool, error) {
+	records, err := s.App.FindRecordsByFilter(AgentTasksCollection,
+		"owner = {:o} && chat_id = {:c} && kind = {:k} && (status = 'queued' || status = 'running')",
+		"created", 1, 0, dbx.Params{"o": ownerID, "c": chatID, "k": TaskKindFollowup})
+	if err != nil {
+		return false, err
+	}
+	return len(records) > 0, nil
 }
 
 // GetTaskByIDOnly loads a task without owner scoping (internal runner use).

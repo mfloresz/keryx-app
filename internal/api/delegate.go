@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"keryx-server/internal/ai"
@@ -142,5 +143,83 @@ func (s *Server) execDelegateTool(ctx context.Context, p *chatRunParams, input j
 	}
 	s.linkChatTask(saved.ID, p.userID, task.ID)
 	s.enqueueTask(task.ID)
-	return fmt.Sprintf("Delegated to %q as background task %s (chat %s). It is running now; its result will be posted in this chat when it finishes. Continue working on other parts meanwhile.", child.Name, task.ID, saved.ID), nil
+	return fmt.Sprintf("Delegated to %q as background task %s (chat %s). It is running now; when it finishes its result will be posted in this chat and you will be woken up to integrate it. Continue working on other parts meanwhile.", child.Name, task.ID, saved.ID), nil
+}
+
+// wakeParentAfterDelegated delivers a finished delegated task's result to its
+// parent chat and wakes the parent agent (settlement pattern):
+//
+//   - parent run active: the result is queued as steering and drained between
+//     steps of the live run;
+//   - parent idle: a durable follow-up task is enqueued in the parent chat so
+//     the parent agent integrates the result in a new turn. The follow-up is
+//     a normal task row (queued recovery on restart applies); concurrent
+//     settlements coalesce into an already pending follow-up, whose history
+//     snapshot includes every settlement posted before it starts.
+//
+// The settlement message is always persisted first, so even when no wake-up
+// is possible (no parent agent bound to the chat, quota exhausted) the result
+// is part of the conversation and the next user turn sees it. Returns true
+// when the parent was woken (steered or follow-up pending) — the caller then
+// suppresses its own "task done" notification, since the parent's final
+// answer (or the follow-up's notification) carries the result.
+func (s *Server) wakeParentAfterDelegated(task store.AgentTask, childName, status, body string) bool {
+	parentChatID := task.ParentChatID
+	msg := "[Delegated task " + task.ID + " by " + childName + " — " + status + "]\n" + body
+
+	// Serialize the steer-vs-follow-up decision with follow-up creation so
+	// two settlements finishing together cannot both spawn a follow-up, and
+	// a settlement cannot slip between the active-stream check and enqueue.
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+
+	if _, pErr := s.persistTaskUserMessage(parentChatID, msg); pErr != nil {
+		slog.Warn("failed to post delegated result to parent chat", "task", task.ID, "error", pErr)
+		return false
+	}
+
+	if active := s.activeStreams.get(parentChatID); active != nil && !active.isDone() {
+		s.queueSteer(parentChatID, msg)
+		slog.Info("delegated result steered into active parent run", "task", task.ID, "parentChat", parentChatID)
+		return true
+	}
+
+	parentChat, err := s.Store.GetChat(parentChatID, task.OwnerID)
+	if err != nil || parentChat.AgentID == "" {
+		return false
+	}
+	parentAg, err := s.Store.GetAgentForStream(parentChat.AgentID, task.OwnerID)
+	if err != nil {
+		slog.Warn("delegated settlement: parent agent unavailable, no wake-up", "task", task.ID, "error", err)
+		return false
+	}
+	if s.dailyQuotaExceeded(task.OwnerID) {
+		return false
+	}
+	if pending, pErr := s.Store.HasPendingFollowupTask(task.OwnerID, parentChatID); pErr == nil && pending {
+		slog.Info("delegated result coalesced into pending follow-up", "task", task.ID, "parentChat", parentChatID)
+		return true
+	}
+
+	follow, tErr := s.Store.CreateTask(&store.AgentTask{
+		AgentID:    parentAg.ID,
+		ChatID:     parentChatID,
+		Kind:       store.TaskKindFollowup,
+		Title:      truncateRunes(parentAg.Name+" ↩ "+task.Title, 480),
+		TaskPrompt: msg,
+		ProjectID:  parentChat.ProjectID,
+		// Ratchet: the follow-up inherits the child's depth, so repeated
+		// delegate → settle → integrate cycles climb to maxDelegateDepth
+		// and stop instead of ping-ponging forever.
+		Depth: task.Depth,
+	}, task.OwnerID)
+	if tErr != nil {
+		slog.Warn("delegated settlement: failed to create follow-up task", "task", task.ID, "error", tErr)
+		return false
+	}
+	// Deliberately no linkChatTask: the follow-up lives in the parent chat,
+	// whose task_id (if any) belongs to the parent's own task.
+	s.enqueueTask(follow.ID)
+	slog.Info("delegated result follow-up enqueued", "task", task.ID, "followup", follow.ID, "parentChat", parentChatID)
+	return true
 }
