@@ -223,10 +223,7 @@ export function AgentPanelBody({
                         params: { id: chatId },
                       });
                     } catch {
-                      void navigate({
-                        to: "/",
-                        search: { agentId: agent.id },
-                      });
+                      toast.error(t("agents.tasks.homeFailed"));
                     }
                   })()
                 }

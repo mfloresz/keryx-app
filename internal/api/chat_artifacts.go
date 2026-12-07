@@ -18,6 +18,10 @@ import (
 const artifactToolInputSchema = `{
   "type": "object",
   "properties": {
+    "label": {
+      "type": "string",
+      "description": "Emit this FIRST, before the content: a short user-visible summary of what you are creating and why, in the user's language, present tense, under 80 characters (e.g. 'Creando una presentación sobre la revolución mexicana'). Shown in the activity timeline while the document is still being generated; omit it only if unsure."
+    },
     "title": {
       "type": "string",
       "description": "Short human-readable title of the artifact"
@@ -30,10 +34,6 @@ const artifactToolInputSchema = `{
     "content": {
       "type": "string",
       "description": "The complete artifact content (the full HTML page or Markdown document)"
-    },
-    "label": {
-      "type": "string",
-      "description": "Optional short user-visible summary of what you are doing and why, in the user's language, present tense, under 80 characters (e.g. 'Editando el documento del resumen'). Shown in the activity timeline; omit it if unsure."
     }
   },
   "required": ["title", "artifactType", "content"]

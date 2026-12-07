@@ -184,6 +184,103 @@ describe("KeryxChatTransport", () => {
     fetchSpy.mockRestore();
   });
 
+  it("maps tool_call_start/tool_call_delta to streaming input chunks", async () => {
+    const { transport, fetchSpy } = transportFor(
+      sseResponse([
+        JSON.stringify({
+          type: "tool_call_start",
+          name: "update_artifact",
+          toolCallId: "call_1",
+        }),
+        JSON.stringify({
+          type: "tool_call_delta",
+          toolCallId: "call_1",
+          delta: '{"title":"Revolución',
+        }),
+        JSON.stringify({
+          type: "tool_call_delta",
+          toolCallId: "call_1",
+          delta: ' Mexicana"}',
+        }),
+        JSON.stringify({
+          type: "tool_call",
+          name: "update_artifact",
+          toolCallId: "call_1",
+          input: '{"title":"Revolución Mexicana"}',
+        }),
+        JSON.stringify({
+          type: "tool_result",
+          name: "update_artifact",
+          toolCallId: "call_1",
+          output: "saved",
+        }),
+        JSON.stringify({ type: "finish" }),
+      ]),
+    );
+
+    const stream = await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [],
+      abortSignal: undefined,
+      body: { preset: "fast" },
+    });
+
+    const chunks = await collect(stream as never);
+    const types = chunks.map((c) => c.type);
+    const startIdx = types.indexOf("tool-input-start");
+    const deltaIdxs = types
+      .map((t, i) => (t === "tool-input-delta" ? i : -1))
+      .filter((i) => i >= 0);
+    const availableIdx = types.indexOf("tool-input-available");
+
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(deltaIdxs).toHaveLength(2);
+    expect(deltaIdxs.every((i) => i > startIdx && i < availableIdx)).toBe(true);
+    expect(chunks[startIdx]?.toolName).toBe("update_artifact");
+    expect(deltaIdxs.map((i) => chunks[i]?.inputTextDelta).join("")).toBe(
+      '{"title":"Revolución Mexicana"}',
+    );
+    expect(chunks[availableIdx]?.input).toEqual({
+      title: "Revolución Mexicana",
+    });
+
+    fetchSpy.mockRestore();
+  });
+
+  it("synthesizes tool-input-start when a delta arrives without one", async () => {
+    const { transport, fetchSpy } = transportFor(
+      sseResponse([
+        JSON.stringify({
+          type: "tool_call_delta",
+          name: "update_artifact",
+          toolCallId: "call_9",
+          delta: '{"title":"Demo"}',
+        }),
+        JSON.stringify({ type: "finish" }),
+      ]),
+    );
+
+    const stream = await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [],
+      abortSignal: undefined,
+      body: { preset: "fast" },
+    });
+
+    const chunks = await collect(stream as never);
+    const types = chunks.map((c) => c.type);
+    expect(types.indexOf("tool-input-start")).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf("tool-input-start")).toBeLessThan(
+      types.indexOf("tool-input-delta"),
+    );
+
+    fetchSpy.mockRestore();
+  });
+
   it("emits a visible data-error part and an error chunk, adopting the server id", async () => {
     const { transport, fetchSpy } = transportFor(
       sseResponse([
@@ -248,6 +345,7 @@ describe("KeryxChatTransport", () => {
         username: "Test",
         agentId: "agent-1",
         projectId: "proj-1",
+        pinnedSkills: ["feynman"],
       },
     });
 
@@ -261,8 +359,39 @@ describe("KeryxChatTransport", () => {
     expect(body.username).toBe("Test");
     expect(body.agentId).toBe("agent-1");
     expect(body.projectId).toBe("proj-1");
+    // Regression: pinned skills selected on the new-chat screen (or in the
+    // composer) must reach the backend so their instructions are preloaded.
+    expect(body.pinnedSkills).toEqual(["feynman"]);
     expect(body.messages).toHaveLength(1);
     expect(body.messages[0]).toMatchObject({ role: "user", content: "Hi" });
+
+    fetchSpy.mockRestore();
+  });
+
+  it("omits pinnedSkills from the request body when none are pinned", async () => {
+    const { transport, fetchSpy } = transportFor(
+      sseResponse([JSON.stringify({ type: "finish" })]),
+    );
+
+    await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          parts: [{ type: "text", text: "Hi" }],
+        } as never,
+      ],
+      abortSignal: undefined,
+      body: { preset: "fast", pinnedSkills: [] },
+    });
+
+    const body = JSON.parse(
+      (fetchSpy.mock.calls[0][1] as RequestInit).body as string,
+    );
+    expect("pinnedSkills" in body).toBe(false);
 
     fetchSpy.mockRestore();
   });

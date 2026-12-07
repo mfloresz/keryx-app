@@ -340,23 +340,35 @@ func TestChatStreamToolLoopExecutesAndEmitsEvents(t *testing.T) {
 		t.Errorf("unexpected tool message: %v", toolMsg)
 	}
 
-	// Event sequence: tool call, tool result, then streamed text.
+	// Event sequence: the tool call is announced early (start, then
+	// argument deltas) while its input streams, completed at execution,
+	// then the result, then the streamed text of the next step.
 	var kinds []StreamChunkKind
-	for _, c := range chunks {
+	byKind := map[StreamChunkKind]StreamChunk{}
+	indexOf := map[StreamChunkKind]int{}
+	for i, c := range chunks {
 		kinds = append(kinds, c.Kind)
+		if _, seen := byKind[c.Kind]; !seen {
+			byKind[c.Kind] = c
+			indexOf[c.Kind] = i
+		}
 	}
-	if len(kinds) < 3 || kinds[0] != StreamChunkToolCall || kinds[1] != StreamChunkToolResult || kinds[2] != StreamChunkText {
+	if !(indexOf[StreamChunkToolCallStart] < indexOf[StreamChunkToolCallDelta] &&
+		indexOf[StreamChunkToolCallDelta] < indexOf[StreamChunkToolCall] &&
+		indexOf[StreamChunkToolCall] < indexOf[StreamChunkToolResult] &&
+		indexOf[StreamChunkToolResult] < indexOf[StreamChunkText]) {
 		t.Errorf("unexpected chunk sequence: %v", kinds)
 	}
-	if chunks[0].ToolName != "web_search" || chunks[0].ToolCallID != "call_1" {
-		t.Errorf("unexpected tool call chunk: %+v", chunks[0])
+	call := byKind[StreamChunkToolCall]
+	if call.ToolName != "web_search" || call.ToolCallID != "call_1" {
+		t.Errorf("unexpected tool call chunk: %+v", call)
 	}
 	var input map[string]string
-	if err := json.Unmarshal([]byte(chunks[0].Input), &input); err != nil || input["query"] != "keryx" {
-		t.Errorf("unexpected tool input: %v", chunks[0].Input)
+	if err := json.Unmarshal([]byte(call.Input), &input); err != nil || input["query"] != "keryx" {
+		t.Errorf("unexpected tool input: %v", call.Input)
 	}
-	if chunks[1].Output != "search results" {
-		t.Errorf("unexpected tool output: %q", chunks[1].Output)
+	if got := byKind[StreamChunkToolResult].Output; got != "search results" {
+		t.Errorf("unexpected tool output: %q", got)
 	}
 }
 

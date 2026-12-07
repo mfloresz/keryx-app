@@ -61,7 +61,37 @@ describe("describeToolCall", () => {
         phase: "running",
         t,
       }),
-    ).toContain("Editando el documento «Resumen»");
+    ).toContain("Creando el documento «Resumen»");
+    expect(
+      describeToolCall({
+        toolName: "update_artifact",
+        input: { title: "Resumen" },
+        phase: "done",
+        t,
+      }),
+    ).toContain("Editó el documento «Resumen»");
+    // Before the title fragment lands (arguments still streaming) the
+    // running label falls back to the generic creating wording.
+    expect(
+      describeToolCall({
+        toolName: "update_artifact",
+        input: {},
+        phase: "running",
+        t,
+      }),
+    ).toBe("Creando un documento…");
+    // The model's own motive wins as soon as its label fragment lands.
+    expect(
+      describeToolCall({
+        toolName: "update_artifact",
+        input: {
+          label: "Creando una presentación sobre la revolución mexicana",
+          title: "Revolución Mexicana",
+        },
+        phase: "running",
+        t,
+      }),
+    ).toBe("Creando una presentación sobre la revolución mexicana");
     expect(
       describeToolCall({
         toolName: "edit_file",

@@ -214,6 +214,18 @@ function AgentsPage() {
               variant="outline"
               onClick={() => {
                 if (!preview) return;
+                setPreview(null);
+                void navigate({
+                  to: "/agents/$id",
+                  params: { id: preview.id },
+                });
+              }}
+            >
+              {t("agents.tasks.title")}
+            </Button>
+            <Button
+              onClick={() => {
+                if (!preview) return;
                 const agentId = preview.id;
                 setPreview(null);
                 void (async () => {
@@ -230,31 +242,6 @@ function AgentsPage() {
                     });
                   }
                 })();
-              }}
-            >
-              {t("agents.tasks.openConversation")}
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => {
-                if (!preview) return;
-                setPreview(null);
-                void navigate({
-                  to: "/agents/$id",
-                  params: { id: preview.id },
-                });
-              }}
-            >
-              {t("agents.tasks.title")}
-            </Button>
-            <Button
-              onClick={() => {
-                if (!preview) return;
-                setPreview(null);
-                void navigate({
-                  to: "/",
-                  search: { agentId: preview.id },
-                });
               }}
             >
               {t("agents.preview")}

@@ -1,6 +1,6 @@
 import {
-  BotIcon,
   CheckIcon,
+  FlaskConicalIcon,
   FolderIcon,
   GlobeIcon,
   PaperclipIcon,
@@ -12,8 +12,13 @@ import {
 import * as React from "react";
 import { toast } from "sonner";
 
+import {
+  filterSkills,
+  parseSkillTrigger,
+  removeSkillTrigger,
+} from "#/components/chat/skill-slash-mention";
+import { SkillSlashPicker } from "#/components/chat/skill-slash-picker";
 import type {
-  ChatAgent,
   ChatProject,
   PendingAttachment,
   PublicModelPreset,
@@ -61,6 +66,10 @@ const DOCUMENT_ACCEPT =
 
 const MAX_FILES = 3;
 
+/** Mirrors the backend limit on pinned skills per message (maxPinnedSkills
+ * in internal/api/router_chats.go); the API rejects more than this. */
+const MAX_PINNED_SKILLS = 5;
+
 const PRESET_DESCRIPTION_KEYS: Record<
   string,
   { title: string; subtitle: string }
@@ -79,10 +88,6 @@ export interface ChatPromptInputProps {
   presets: PublicModelPreset[];
   webSearch?: boolean;
   webSearchGloballyEnabled?: boolean;
-  agents?: ChatAgent[];
-  agentId?: string | null;
-  /** Bot chats (home/task threads) have a fixed agent: hide the selector. */
-  agentLocked?: boolean;
   projects?: ChatProject[];
   projectId?: string | null;
   /**
@@ -100,7 +105,6 @@ export interface ChatPromptInputProps {
   }) => void;
   onStop: () => void;
   onPresetChange: (preset: string) => void;
-  onAgentChange: (agentId: string | null) => void;
   onProjectChange: (projectId: string | null) => void;
   onCreateProject: () => void;
 }
@@ -111,9 +115,6 @@ export function ChatPromptInput({
   presets,
   webSearch,
   webSearchGloballyEnabled,
-  agents,
-  agentId,
-  agentLocked,
   projects,
   projectId,
   prefill,
@@ -121,7 +122,6 @@ export function ChatPromptInput({
   onSteer,
   onStop,
   onPresetChange,
-  onAgentChange,
   onProjectChange,
   onCreateProject,
 }: ChatPromptInputProps) {
@@ -133,6 +133,16 @@ export function ChatPromptInput({
   // message only and are cleared after each send.
   const [skills, setSkills] = React.useState<SkillInfo[]>([]);
   const [pinnedSkills, setPinnedSkills] = React.useState<string[]>([]);
+  // Slash skill picker: the caret position drives the `/query` trigger
+  // parse; Escape/blur dismiss it for the current trigger signature.
+  const [caret, setCaret] = React.useState(0);
+  const [activeSkillIndex, setActiveSkillIndex] = React.useState(0);
+  const [dismissedTrigger, setDismissedTrigger] = React.useState<string | null>(
+    null,
+  );
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const pendingCaretRef = React.useRef<number | null>(null);
+  const skillPickerId = React.useId();
   const [isDragging, setIsDragging] = React.useState(false);
   const [unsupportedImageOpen, setUnsupportedImageOpen] = React.useState(false);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
@@ -166,14 +176,7 @@ export function ChatPromptInput({
     [presets],
   );
   const modelSupportsImages = selectedPreset?.supportsImages ?? true;
-  const selectedAgent = agents?.find((a) => a.id === agentId) ?? null;
   const selectedProject = projects?.find((p) => p.id === projectId) ?? null;
-
-  // The base prompt is the default when nothing is selected, so the catalog
-  // never lists a "general" agent; filter it defensively.
-  const selectableAgents = (agents ?? []).filter(
-    (a) => a.id !== "general" && a.builtinId !== "general",
-  );
 
   const activePresetTitle = selectedPreset
     ? PRESET_DESCRIPTION_KEYS[preset]?.title
@@ -183,6 +186,45 @@ export function ChatPromptInput({
 
   const isBusy = status === "streaming" || status === "submitted";
   const isConverting = files.some((file) => file.converting);
+
+  // `/` trigger at the caret and the skills it matches. The picker hides
+  // while busy (like the Skills button) and after Escape/blur until the
+  // typed trigger changes.
+  const skillTrigger = skills.length ? parseSkillTrigger(text, caret) : null;
+  const skillMatches = skillTrigger
+    ? filterSkills(skills, skillTrigger.query)
+    : [];
+  const triggerSignature = skillTrigger
+    ? `${skillTrigger.start}:${skillTrigger.query}`
+    : null;
+  const isSkillPickerOpen =
+    skillTrigger !== null && !isBusy && dismissedTrigger !== triggerSignature;
+  const safeActiveSkillIndex =
+    skillMatches.length === 0
+      ? 0
+      : Math.min(activeSkillIndex, skillMatches.length - 1);
+
+  // Highlight the first match whenever the query changes (state adjusted
+  // during render, per the React docs pattern for derived state resets).
+  const [prevTriggerSignature, setPrevTriggerSignature] =
+    React.useState(triggerSignature);
+  if (triggerSignature !== prevTriggerSignature) {
+    setPrevTriggerSignature(triggerSignature);
+    setActiveSkillIndex(0);
+  }
+
+  // After a pick removes the `/query` token, restore the caret where the
+  // token started once React has applied the new text.
+  React.useEffect(() => {
+    if (pendingCaretRef.current === null) return;
+    const position = pendingCaretRef.current;
+    pendingCaretRef.current = null;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.focus();
+    textarea.setSelectionRange(position, position);
+    setCaret(position);
+  }, [text]);
 
   /**
    * Starts the client-side document conversion. The attachment stays
@@ -264,6 +306,26 @@ export function ChatPromptInput({
     setFiles((current) => current.filter((f) => f.id !== id));
   }
 
+  /** Pins a skill for the next message, enforcing the backend limit. */
+  function addPinnedSkill(name: string): boolean {
+    if (pinnedSkills.includes(name)) return true;
+    if (pinnedSkills.length >= MAX_PINNED_SKILLS) {
+      toast.error(t("chat.skills.maxReached", { max: MAX_PINNED_SKILLS }));
+      return false;
+    }
+    setPinnedSkills((current) =>
+      current.includes(name) ? current : [...current, name],
+    );
+    return true;
+  }
+
+  /** Pins the picked skill and removes the `/query` token from the text. */
+  function selectSkill(skill: SkillInfo) {
+    if (!skillTrigger || !addPinnedSkill(skill.name)) return;
+    pendingCaretRef.current = skillTrigger.start;
+    setText(removeSkillTrigger(text, skillTrigger));
+  }
+
   function handleSubmit() {
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return;
@@ -330,35 +392,6 @@ export function ChatPromptInput({
         }`}
       >
         <InputGroup className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm focus-within:border-primary/30 focus-within:shadow-md focus-within:ring-2 focus-within:ring-primary/10">
-          {/* Pinned skills row (apply to the next message only) */}
-          {pinnedSkills.length > 0 ? (
-            <InputGroupAddon
-              align="block-start"
-              className="flex-wrap px-3 pt-3"
-            >
-              {pinnedSkills.map((name) => (
-                <span
-                  key={name}
-                  className="group flex max-w-full items-center gap-1.5 rounded-full border bg-muted px-3 py-1 text-xs"
-                >
-                  <SparklesIcon className="size-3 shrink-0" />
-                  <span className="max-w-30 truncate">{name}</span>
-                  <button
-                    type="button"
-                    aria-label={t("chat.skills.remove")}
-                    onClick={() =>
-                      setPinnedSkills((current) =>
-                        current.filter((skill) => skill !== name),
-                      )
-                    }
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                </span>
-              ))}
-            </InputGroupAddon>
-          ) : null}
-
           {/* Attachments row */}
           {files.length > 0 ? (
             <InputGroupAddon
@@ -388,9 +421,68 @@ export function ChatPromptInput({
           ) : null}
 
           <InputGroupTextarea
+            ref={(el) => {
+              textareaRef.current = el;
+            }}
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value);
+              setCaret(
+                event.target.selectionStart ?? event.target.value.length,
+              );
+            }}
+            onSelect={(event) =>
+              setCaret(event.currentTarget.selectionStart ?? 0)
+            }
+            onBlur={() => {
+              if (triggerSignature) setDismissedTrigger(triggerSignature);
+            }}
+            aria-expanded={isSkillPickerOpen}
+            aria-controls={isSkillPickerOpen ? skillPickerId : undefined}
+            aria-activedescendant={
+              isSkillPickerOpen && skillMatches[safeActiveSkillIndex]
+                ? `${skillPickerId}-option-${safeActiveSkillIndex}`
+                : undefined
+            }
             onKeyDown={(event) => {
+              // While the skill picker is open, it owns the navigation
+              // keys: arrows move, Enter/Tab pick, Escape dismisses.
+              if (isSkillPickerOpen && !event.nativeEvent.isComposing) {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  if (skillMatches.length > 0) {
+                    setActiveSkillIndex(
+                      (safeActiveSkillIndex + 1) % skillMatches.length,
+                    );
+                  }
+                  return;
+                }
+                if (event.key === "ArrowUp") {
+                  event.preventDefault();
+                  if (skillMatches.length > 0) {
+                    setActiveSkillIndex(
+                      (safeActiveSkillIndex - 1 + skillMatches.length) %
+                        skillMatches.length,
+                    );
+                  }
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setDismissedTrigger(triggerSignature);
+                  return;
+                }
+                const picked =
+                  (event.key === "Enter" && !event.shiftKey) ||
+                  event.key === "Tab"
+                    ? skillMatches[safeActiveSkillIndex]
+                    : undefined;
+                if (picked) {
+                  event.preventDefault();
+                  selectSkill(picked);
+                  return;
+                }
+              }
               if (
                 event.key === "Enter" &&
                 !event.shiftKey &&
@@ -438,33 +530,6 @@ export function ChatPromptInput({
                   <PaperclipIcon className="mr-2 size-4" />
                   {t("chat.attachFiles")}
                 </DropdownMenuItem>
-
-                {!agentLocked && selectableAgents.length > 0 ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={() => onAgentChange(null)}>
-                      <BotIcon className="mr-2 size-4 text-muted-foreground" />
-                      <span className="truncate">
-                        {t("chat.agent.menuLabel")}
-                      </span>
-                      {agentId === null ? (
-                        <CheckIcon className="ms-auto size-4" />
-                      ) : null}
-                    </DropdownMenuItem>
-                    {selectableAgents.map((agent) => (
-                      <DropdownMenuItem
-                        key={agent.id + ":" + agent.source}
-                        onClick={() => onAgentChange(agent.id)}
-                      >
-                        <BotIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{agent.name}</span>
-                        {agentId === agent.id ? (
-                          <CheckIcon className="ms-auto size-4 shrink-0" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    ))}
-                  </>
-                ) : null}
 
                 {projects && projects.length > 0 ? (
                   <>
@@ -516,13 +581,15 @@ export function ChatPromptInput({
                     return (
                       <DropdownMenuItem
                         key={skill.name}
-                        onClick={() =>
-                          setPinnedSkills((current) =>
-                            pinned
-                              ? current.filter((s) => s !== skill.name)
-                              : [...current, skill.name],
-                          )
-                        }
+                        onClick={() => {
+                          if (pinned) {
+                            setPinnedSkills((current) =>
+                              current.filter((s) => s !== skill.name),
+                            );
+                          } else {
+                            addPinnedSkill(skill.name);
+                          }
+                        }}
                       >
                         <SparklesIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
                         <span className="min-w-0">
@@ -556,25 +623,47 @@ export function ChatPromptInput({
               </Button>
             ) : null}
 
+            {/* Pinned skills (apply to the next message only) ride in this
+                existing toolbar line — shaded mention tokens with a flask
+                icon and bold name — so selecting skills never stretches
+                the composer taller or distorts the writing area. */}
+            {pinnedSkills.length > 0 ? (
+              <div
+                data-slot="pinned-skill-badges"
+                className="flex min-w-0 flex-wrap items-center gap-1.5"
+              >
+                {pinnedSkills.map((name) => (
+                  <span
+                    key={name}
+                    title={name}
+                    className="inline-flex max-w-full items-center gap-1 rounded-md bg-primary/10 py-0.5 pr-1.5 pl-2"
+                  >
+                    <FlaskConicalIcon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-primary"
+                    />
+                    <span className="max-w-24 truncate text-xs leading-4 font-semibold text-foreground sm:max-w-32">
+                      {name}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t("chat.skills.remove")}
+                      className="-mr-0.5 flex shrink-0 items-center justify-center rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-foreground"
+                      onClick={() =>
+                        setPinnedSkills((current) =>
+                          current.filter((skill) => skill !== name),
+                        )
+                      }
+                    >
+                      <XIcon className="size-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
             {/* Right-aligned controls */}
             <div className="ms-auto flex min-w-0 flex-wrap items-center gap-2">
-              {selectedAgent && !agentLocked ? (
-                <span className="group flex max-w-full items-center gap-1.5 rounded-full border bg-muted px-3 py-1 text-xs">
-                  <BotIcon className="size-3 shrink-0" />
-                  <span className="max-w-30 truncate">
-                    {selectedAgent.name}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={t("chat.agent.clear")}
-                    className="opacity-0 transition-opacity group-hover:opacity-100"
-                    onClick={() => onAgentChange(null)}
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                </span>
-              ) : null}
-
               {selectedProject ? (
                 <span className="group flex max-w-full items-center gap-1.5 rounded-full border bg-muted px-3 py-1 text-xs">
                   <FolderIcon className="size-3 shrink-0" />
@@ -647,6 +736,21 @@ export function ChatPromptInput({
           <p className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm font-medium text-primary">
             {t("chat.dropFiles")}
           </p>
+        ) : null}
+
+        {/* Slash skill picker, floating above the composer. */}
+        {isSkillPickerOpen && skillTrigger ? (
+          <div className="absolute inset-x-0 bottom-full z-20 pb-2">
+            <SkillSlashPicker
+              id={skillPickerId}
+              skills={skillMatches}
+              query={skillTrigger.query}
+              activeIndex={safeActiveSkillIndex}
+              pinnedSkills={pinnedSkills}
+              onSelect={selectSkill}
+              onActiveChange={setActiveSkillIndex}
+            />
+          </div>
         ) : null}
       </div>
 

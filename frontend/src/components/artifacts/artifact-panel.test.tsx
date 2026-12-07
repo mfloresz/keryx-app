@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ArtifactPanel } from "#/components/artifacts/artifact-panel";
 import { I18nProvider } from "#/i18n";
@@ -56,8 +56,18 @@ function Seed() {
 }
 
 describe("ArtifactPanel", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("shows one selector per axis and no duplicated header buttons", async () => {
     const user = userEvent.setup();
+    // The panel verifies the published preview URL answers before
+    // mounting the iframe.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 200 })),
+    );
     const { container } = render(
       <I18nProvider>
         <ArtifactProvider>
@@ -95,5 +105,32 @@ describe("ArtifactPanel", () => {
       screen.getByRole("button", { name: "Download HTML" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
+  it("shows the publish error with retry when the preview URL never answers", async () => {
+    const user = userEvent.setup();
+    // Verification GET fails (404): the token died server-side (restart /
+    // TTL), so the panel must surface the retryable error instead of
+    // mounting a dead iframe.
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <I18nProvider>
+        <ArtifactProvider>
+          <Seed />
+          <ArtifactPanel chatId="chat_1" />
+        </ArtifactProvider>
+      </I18nProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "seed artifacts" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("Could not publish the preview."),
+      ).toBeInTheDocument(),
+    );
+    // One initial publish + one republish, each verified once.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

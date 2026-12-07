@@ -206,6 +206,57 @@ func TestPinnedSkillsMaxFive(t *testing.T) {
 	}
 }
 
+// TestPersistUserMessageStampsPinnedSkills: the skills pinned for a turn
+// are stamped onto the persisted user message as a data-skill part (so the
+// transcript shows them), deduped and without duplicating on re-persist.
+func TestPersistUserMessageStampsPinnedSkills(t *testing.T) {
+	env := newAPITestEnv(t)
+	u := testUser(t, env, "stamp-skills@example.com")
+
+	rec := doJSONRequest(t, env.handler, "POST", "/api/chats", u.Token, map[string]any{"title": "Stamp"})
+	assertStatus(t, rec, http.StatusOK)
+	var saved store.ChatRecord
+	if err := json.Unmarshal(rec.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode created chat: %v", err)
+	}
+
+	raw := json.RawMessage(`{"id":"msg_stamp","role":"user","parts":[{"type":"text","text":"Explica Juan 3:16"}]}`)
+	id := env.server.persistUserMessage(saved.ID, u.User.ID, raw, false, "", "", "", []string{"estudio-biblia", "estudio-biblia", "feynman"})
+	if id != "msg_stamp" {
+		t.Fatalf("persisted message id = %q, want msg_stamp", id)
+	}
+
+	assertStamped := func(step string) {
+		t.Helper()
+		msgs, err := env.store.ChatMessages(saved.ID)
+		if err != nil || len(msgs) != 1 {
+			t.Fatalf("%s: messages = %v, %v; want 1", step, msgs, err)
+		}
+		parts, _ := msgs[0]["parts"].([]any)
+		if len(parts) != 2 {
+			t.Fatalf("%s: parts = %v; want [data-skill text]", step, parts)
+		}
+		first, _ := parts[0].(map[string]any)
+		if first["type"] != "data-skill" {
+			t.Fatalf("%s: first part = %v; want data-skill", step, first)
+		}
+		dataJSON, _ := json.Marshal(first["data"])
+		if string(dataJSON) != `{"skills":["estudio-biblia","feynman"]}` {
+			t.Fatalf("%s: data-skill payload = %s", step, dataJSON)
+		}
+	}
+
+	assertStamped("first persist")
+
+	// Re-persisting the same message (retry/edit upsert) with the part
+	// already sent by the client must not duplicate it.
+	raw2 := json.RawMessage(`{"id":"msg_stamp","role":"user","parts":[{"type":"data-skill","data":{"skills":["estudio-biblia","feynman"]}},{"type":"text","text":"Explica Juan 3:16"}]}`)
+	if id := env.server.persistUserMessage(saved.ID, u.User.ID, raw2, false, "", "", "", []string{"estudio-biblia", "feynman"}); id != "msg_stamp" {
+		t.Fatalf("re-persisted message id = %q, want msg_stamp", id)
+	}
+	assertStamped("re-persist")
+}
+
 // TestListSkillsEndpoint: GET /api/skills exposes enabled skills only.
 func TestListSkillsEndpoint(t *testing.T) {
 	env := newAPITestEnv(t)

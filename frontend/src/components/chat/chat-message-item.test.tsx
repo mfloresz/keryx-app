@@ -14,16 +14,22 @@ import { ArtifactProvider, useArtifactStore } from "#/stores/artifact";
 
 function renderMessage(
   parts: unknown[],
-  options: { isStreaming?: boolean } = {},
+  options: { isStreaming?: boolean; role?: string } = {},
 ) {
   return render(
     <I18nProvider>
       <ChatMessageItem
-        message={{ id: "m1", role: "assistant", parts } as never}
+        message={
+          { id: "m1", role: options.role ?? "assistant", parts } as never
+        }
         isStreaming={options.isStreaming ?? false}
       />
     </I18nProvider>,
   );
+}
+
+function numberedLines(count: number): string {
+  return Array.from({ length: count }, (_, i) => `Line ${i + 1}`).join("\n");
 }
 
 describe("ChatMessageItem", () => {
@@ -58,6 +64,30 @@ describe("ChatMessageItem", () => {
     ]);
 
     expect(container.textContent).toContain("Read a.md");
+  });
+
+  it("shows the pinned skill badges on the user bubble", () => {
+    const { container } = renderMessage(
+      [
+        {
+          type: "data-skill",
+          data: { skills: ["estudio-biblia", "feynman"] },
+        },
+        // Bare-array payload and duplicates are tolerated and deduped.
+        { type: "data-skill", data: ["feynman", "socratic"] },
+        { type: "text", text: "Explica sobre Juan 3:16" },
+      ],
+      { role: "user" },
+    );
+
+    const badges = container.querySelector("[data-slot=user-message-skills]");
+    expect(badges).not.toBeNull();
+    expect(badges?.textContent).toContain("estudio-biblia");
+    expect(badges?.textContent).toContain("feynman");
+    expect(badges?.textContent).toContain("socratic");
+    // The duplicate feynman mention does not render a second badge.
+    expect(badges?.querySelectorAll("span>span")).toHaveLength(3);
+    expect(container.textContent).toContain("Explica sobre Juan 3:16");
   });
 
   it("keeps the reasoning collapsed once the model stops thinking", async () => {
@@ -192,6 +222,40 @@ describe("ChatMessageItem", () => {
     );
     expect(trigger?.textContent).toContain("natalicio de Benito Juárez");
     expect(trigger?.textContent).toContain("Searching");
+  });
+
+  it("names the artifact being created while its arguments stream", () => {
+    // input-streaming: the model is still generating the document, so the
+    // collapsed summary already names it from the partial title — and the
+    // partial content is never dumped raw into the step.
+    const { container } = renderMessage(
+      [
+        { type: "text", text: "Voy a construirla.", state: "done" },
+        {
+          type: "tool-update_artifact",
+          toolCallId: "c1",
+          state: "input-streaming",
+          input: {
+            title: "Revolución Mexicana",
+            content: "<html>partial content</html>",
+          },
+        },
+      ],
+      { isStreaming: true },
+    );
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    const trigger = chain?.querySelector(
+      "[data-slot=trace-collapsible-trigger]",
+    ) as HTMLButtonElement;
+    expect(trigger.textContent).toContain("Creating the document");
+    expect(trigger.textContent).toContain("Revolución Mexicana");
+    // Still collapsed by default: expanding is the user's call.
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(trigger);
+    expect(chain?.textContent).toContain("Creating the document");
+    expect(chain?.textContent).not.toContain("partial content");
   });
 
   it("stays in the working state during pauses between steps", () => {
@@ -523,5 +587,50 @@ describe("ChatMessageItem", () => {
 
     expect(container.textContent).toContain("Partial answer");
     expect(container.textContent).toContain("ended unexpectedly");
+  });
+
+  it("collapses a user message over 20 lines behind a show-more toggle", () => {
+    const { container, getByRole } = renderMessage(
+      [{ type: "text", text: numberedLines(25) }],
+      { role: "user" },
+    );
+
+    const bubbleText = container.querySelector("[data-slot=user-message-text]");
+    expect(bubbleText?.textContent).toContain("Line 20");
+    expect(bubbleText?.textContent).not.toContain("Line 21");
+
+    const toggle = getByRole("button", { name: /show more/i });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(toggle);
+    expect(bubbleText?.textContent).toContain("Line 25");
+    const collapseToggle = getByRole("button", { name: /show less/i });
+    expect(collapseToggle.getAttribute("aria-expanded")).toBe("true");
+
+    fireEvent.click(collapseToggle);
+    expect(bubbleText?.textContent).not.toContain("Line 21");
+    expect(
+      getByRole("button", { name: /show more/i }).getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+
+  it("shows a user message of exactly 20 lines in full, with no toggle", () => {
+    const text = numberedLines(20);
+    const { container, queryByRole } = renderMessage([{ type: "text", text }], {
+      role: "user",
+    });
+
+    const bubbleText = container.querySelector("[data-slot=user-message-text]");
+    expect(bubbleText?.textContent).toBe(text);
+    expect(queryByRole("button", { name: /show more/i })).toBeNull();
+  });
+
+  it("does not truncate a long assistant message", () => {
+    const { container, queryByRole } = renderMessage([
+      { type: "text", text: numberedLines(25) },
+    ]);
+
+    expect(container.textContent).toContain("Line 25");
+    expect(queryByRole("button", { name: /show more/i })).toBeNull();
   });
 });

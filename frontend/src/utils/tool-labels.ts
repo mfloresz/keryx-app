@@ -149,13 +149,20 @@ export function describeToolCall({
         : generic();
     }
     case "update_artifact": {
+      // While streaming, the input is partial: the title (and the model's
+      // label, when it arrives) may already be there — name the document
+      // being created instead of the raw tool name. Before the title
+      // lands, fall back to the generic creating wording.
       const title = stringField(record, "title");
       return title
         ? pick(
-            t("chat.tools.editingArtifact", { title }),
+            t("chat.tools.creatingArtifact", { title }),
             t("chat.tools.editedArtifact", { title }),
           )
-        : generic();
+        : pick(
+            t("chat.tools.creatingArtifactGeneric"),
+            t("chat.tools.editedArtifactGeneric"),
+          );
     }
     case "read_file": {
       const path = stringField(record, "path");

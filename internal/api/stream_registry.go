@@ -79,7 +79,7 @@ type activeStream struct {
 // the event's position in the stream's event log; 0 marks prologue events
 // written by the reconnect handler itself (never replayed, no id line).
 type streamEvent struct {
-	event string // "start" | "text" | "reasoning" | "tool_call" | "tool_result" | "tool_approval" | "source" | "artifact" | "finish" | "error"
+	event string // "start" | "text" | "reasoning" | "tool_call_start" | "tool_call_delta" | "tool_call" | "tool_result" | "tool_approval" | "source" | "artifact" | "finish" | "error"
 	extra map[string]string
 	seq   int64
 }

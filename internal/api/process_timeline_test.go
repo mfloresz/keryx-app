@@ -49,6 +49,59 @@ func TestProcessTimelineKeepsInterleaving(t *testing.T) {
 	}
 }
 
+// TestStartToolUpgradesInPlace: the early placeholder opened by startTool
+// (arguments still streaming) is upgraded by openTool with the completed
+// input and finished by completeTool — one part, in place, never a
+// duplicate step.
+func TestStartToolUpgradesInPlace(t *testing.T) {
+	tl := &processTimeline{}
+	tl.startTool("c1", "update_artifact")
+	tl.startTool("c1", "update_artifact") // duplicate announcement is a no-op
+
+	parts := tl.partsSnapshot()
+	if len(parts) != 1 || parts[0]["state"] != "input-streaming" || parts[0]["input"] != "" {
+		t.Fatalf("streaming placeholder = %v", parts)
+	}
+
+	tl.openTool("c1", "update_artifact", `{"title":"Revolución Mexicana","content":"<p>hola</p>"}`)
+	parts = tl.partsSnapshot()
+	if len(parts) != 1 || parts[0]["state"] != "input-available" {
+		t.Fatalf("after openTool = %v, want one input-available part", parts)
+	}
+	rawInput, _ := parts[0]["input"].(json.RawMessage)
+	if !strings.Contains(string(rawInput), "Revolución Mexicana") {
+		t.Errorf("input after openTool = %v, want the completed arguments", parts[0]["input"])
+	}
+
+	tl.completeTool("c1", "update_artifact", `{"title":"Revolución Mexicana","content":"<p>hola</p>"}`, "saved")
+	parts = tl.partsSnapshot()
+	if len(parts) != 1 || parts[0]["state"] != "output-available" || parts[0]["output"] != "saved" {
+		t.Fatalf("after completeTool = %v", parts)
+	}
+}
+
+// TestTimelinePrologueStreamingTool: a tool whose arguments are still
+// streaming rebuilds as tool_call_start (plus the persisted input
+// fragment, if any) so live deltas have a partial call to append to;
+// completed tools keep the tool_call shape.
+func TestTimelinePrologueStreamingTool(t *testing.T) {
+	tl := &processTimeline{}
+	tl.startTool("c1", "update_artifact")
+	tl.openTool("c2", "web_search", `{"query":"clima"}`)
+
+	events := timelinePrologueEvents(tl.partsSnapshot())
+	got := make([]string, len(events))
+	for i, ev := range events {
+		got[i] = ev.event
+	}
+	if strings.Join(got, ",") != "tool_call_start,tool_call" {
+		t.Fatalf("prologue events = %v, want tool_call_start,tool_call", got)
+	}
+	if events[0].extra["name"] != "update_artifact" || events[0].extra["toolCallId"] != "c1" {
+		t.Errorf("tool_call_start event = %v", events[0].extra)
+	}
+}
+
 // TestAssistantMessageOrderedPersistsPartOrder verifies the persisted
 // message keeps the timeline order with the final text part last, so a
 // reopened chat shows thinking and tools interleaved as they happened.

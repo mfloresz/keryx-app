@@ -43,11 +43,8 @@ function NewChat() {
   const chatStore = useChatStore();
   const projectsStore = useProjectsStore();
 
-  const { presets, agents, webSearchGloballyEnabled } = useChatBootstrap(t);
+  const { presets, webSearchGloballyEnabled } = useChatBootstrap(t);
   const [selectedPreset, setSelectedPreset] = React.useState("fast");
-  const [selectedAgentId, setSelectedAgentId] = React.useState<string | null>(
-    search.agentId ?? null,
-  );
   const [selectedProjectId, setSelectedProjectId] = React.useState<string | null>(
     search.projectId ?? null,
   );
@@ -96,7 +93,6 @@ function NewChat() {
         votes: [],
         webSearch: Boolean(webSearch),
         preset: selectedPreset,
-        agentId: selectedAgentId,
         projectId: selectedProjectId ?? undefined,
         spaceId: getActiveSpaceId() || undefined,
       };
@@ -136,7 +132,6 @@ function NewChat() {
         params: { id: chatId },
         search: {
           preset: selectedPreset,
-          ...(selectedAgentId ? { agentId: selectedAgentId } : {}),
           ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
         },
         state: {
@@ -200,14 +195,11 @@ function NewChat() {
             preset={selectedPreset}
             presets={presets}
             webSearchGloballyEnabled={webSearchGloballyEnabled}
-            agents={agents}
-            agentId={selectedAgentId}
             projects={projectsStore.projects}
             projectId={selectedProjectId}
             onSubmit={(payload) => void handleSubmit(payload)}
             onStop={() => {}}
             onPresetChange={setSelectedPreset}
-            onAgentChange={setSelectedAgentId}
             onProjectChange={setSelectedProjectId}
             onCreateProject={() => setCreateProjectOpen(true)}
           />

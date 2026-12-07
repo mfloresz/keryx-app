@@ -813,7 +813,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// disconnects mid-response. Upsert by message id keeps edit/regenerate
 	// flows from duplicating the message. Preset and agent selection travel
 	// with every stream so closing/reopening a chat restores them.
-	userMessageID := s.persistUserMessage(chatID, userID, req.UserMessage, req.WebSearch, req.Preset, req.AgentID, req.ProjectID)
+	userMessageID := s.persistUserMessage(chatID, userID, req.UserMessage, req.WebSearch, req.Preset, req.AgentID, req.ProjectID, req.PinnedSkills)
 	assistantMessageID := generateID()
 
 	// The OpenCode session groups a chat's requests for prompt-cache
@@ -1278,7 +1278,7 @@ func languageName(lang string) string {
 // and records the web-search flag, model preset, agent and project
 // selection. Returns the persisted message id (empty when nothing was
 // persisted). Serialized per chat via the chat lock.
-func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, webSearch bool, preset, agentID, projectID string) string {
+func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, webSearch bool, preset, agentID, projectID string, pinnedSkills []string) string {
 	unlock := s.lockChat(chatID)
 	defer unlock()
 
@@ -1320,6 +1320,38 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 			if parts, ok := um["parts"]; ok && parts != nil {
 				if _, isArray := parts.([]any); !isArray {
 					return ""
+				}
+			}
+			// Stamp the skills pinned for this turn as a data-skill part so
+			// the transcript can show which skills the message used. The
+			// client normally sends the same part (so it renders live);
+			// replacing any existing one keeps the persisted copy in sync
+			// with pinnedSkills without duplicating it on retries. The
+			// part carries no text/file content, so history conversion
+			// (text parts only) ignores it for the model.
+			if arr, ok := um["parts"].([]any); ok {
+				var skills []string
+				seen := map[string]bool{}
+				for _, name := range pinnedSkills {
+					name = strings.TrimSpace(name)
+					if name == "" || seen[name] {
+						continue
+					}
+					seen[name] = true
+					skills = append(skills, name)
+				}
+				if len(skills) > 0 {
+					filtered := make([]any, 0, len(arr))
+					for _, p := range arr {
+						if pm, isMap := p.(map[string]any); isMap && pm["type"] == "data-skill" {
+							continue
+						}
+						filtered = append(filtered, p)
+					}
+					um["parts"] = append([]any{map[string]any{
+						"type": "data-skill",
+						"data": map[string]any{"skills": skills},
+					}}, filtered...)
 				}
 			}
 			messageID, _ = um["id"].(string)
@@ -1607,8 +1639,10 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 // SSE events that rebuild it on a reconnecting client, in order: a
 // reasoning segment becomes one reasoning event (the transport closes it
 // at the next tool_call, preserving segmentation), a completed tool
-// becomes a tool_call/tool_result pair, a running one just the call, and
-// sources/artifacts become their announcement events. The events carry no
+// becomes a tool_call/tool_result pair, a running one just the call, a
+// still-streaming one a tool_call_start (plus its persisted input
+// fragment, if any), and sources/artifacts become their announcement
+// events. The events carry no
 // seq (written without an id line): the live follow that appends them
 // carries the real seqs the ring replay relies on.
 func timelinePrologueEvents(parts []map[string]any) []streamEvent {
@@ -1638,6 +1672,24 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 				"name":       prologueStringField(part, "toolName"),
 				"toolCallId": prologueStringField(part, "toolCallId"),
 				"input":      prologueValueString(part["input"]),
+			}
+			if part["state"] == "input-streaming" {
+				// Still generating arguments: rebuild the streaming
+				// placeholder (start, plus whatever input fragment was
+				// persisted) so the live deltas that follow have a
+				// partial call to append to.
+				events = append(events, streamEvent{event: "tool_call_start", extra: map[string]string{
+					"name":       extra["name"],
+					"toolCallId": extra["toolCallId"],
+				}})
+				if extra["input"] != "" {
+					events = append(events, streamEvent{event: "tool_call_delta", extra: map[string]string{
+						"name":       extra["name"],
+						"toolCallId": extra["toolCallId"],
+						"delta":      extra["input"],
+					}})
+				}
+				continue
 			}
 			events = append(events, streamEvent{event: "tool_call", extra: extra})
 			if output, ok := part["output"]; ok && output != nil {

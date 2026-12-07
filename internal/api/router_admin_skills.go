@@ -1,13 +1,17 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -373,19 +377,24 @@ func (s *Server) handleAdminImportSkill(w http.ResponseWriter, r *http.Request) 
 	s.createImportedSkill(w, r, fm, instructions)
 }
 
-// createImportedSkill persists a parsed SKILL.md document.
-func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm skillFrontmatter, instructions string) {
+// persistImportedSkill creates the skill record for a parsed SKILL.md.
+func (s *Server) persistImportedSkill(fm skillFrontmatter, instructions string) (*store.Skill, error) {
 	enabled := true
 	if fm.Enabled != nil {
 		enabled = *fm.Enabled
 	}
-	skill, err := s.Store.CreateSkill(&store.Skill{
+	return s.Store.CreateSkill(&store.Skill{
 		Name:         fm.Name,
 		Description:  fm.Description,
 		Instructions: instructions,
 		AllowedTools: []string(fm.AllowedTools),
 		Enabled:      enabled,
 	})
+}
+
+// createImportedSkill persists a parsed SKILL.md document.
+func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm skillFrontmatter, instructions string) {
+	skill, err := s.persistImportedSkill(fm, instructions)
 	if err != nil {
 		skillErrorResponse(w, r, err, "Failed to import skill")
 		return
@@ -442,4 +451,257 @@ func (s *Server) handleAdminImportSkillURL(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.createImportedSkill(w, r, fm, instructions)
+}
+
+// ---- Folder-shaped skill bundle import ----
+//
+// A bundle is a whole skill directory (e.g. feynman/ containing SKILL.md
+// plus references/, templates/, commands/, …). It arrives either as:
+//
+//   - a .zip archive (multipart field "bundle"; the skill folder may be at
+//     the zip root or inside a single top-level folder), or
+//   - JSON {"content": "<SKILL.md>", "files": [{"path", "content"}, …]}
+//     (what a browser directory picker or a script sends; paths may carry
+//     the top folder prefix, which is stripped).
+//
+// SKILL.md becomes the skill (frontmatter + instructions body); every other
+// text file becomes a bundled skill file loadable via load_skill's path.
+
+const (
+	skillBundleMaxBytes     = 10 << 20 // total uncompressed bundle size
+	skillBundleMaxFiles     = 100      // bundled resource files per skill
+	skillBundleMaxFileBytes = 1_000_000
+)
+
+// skillBundleFile is one text file of an imported bundle.
+type skillBundleFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+// normalizeSkillBundle resolves the SKILL.md inside a bundle, strips the
+// skill-root prefix from the remaining files, and validates the bundle.
+func normalizeSkillBundle(entries []skillBundleFile) (skillFrontmatter, string, []skillBundleFile, error) {
+	if len(entries) > skillBundleMaxFiles+1 {
+		return skillFrontmatter{}, "", nil, fmt.Errorf("bundle has too many files (max %d)", skillBundleMaxFiles+1)
+	}
+	type cleaned struct {
+		path    string
+		content string
+	}
+	seen := map[string]bool{}
+	list := make([]cleaned, 0, len(entries))
+	total := 0
+	for _, e := range entries {
+		if strings.HasSuffix(e.Path, "/") || strings.HasPrefix(e.Path, "__MACOSX/") {
+			continue
+		}
+		path, err := store.CleanSkillFilePath(e.Path)
+		if err != nil {
+			return skillFrontmatter{}, "", nil, fmt.Errorf("invalid file path %q", e.Path)
+		}
+		if path == ".DS_Store" || strings.HasSuffix(path, "/.DS_Store") {
+			continue
+		}
+		if seen[path] {
+			return skillFrontmatter{}, "", nil, fmt.Errorf("duplicate file %q", path)
+		}
+		seen[path] = true
+		if !utf8.ValidString(e.Content) {
+			return skillFrontmatter{}, "", nil, fmt.Errorf("file %q is not valid UTF-8 text", path)
+		}
+		total += len(e.Content)
+		if total > skillBundleMaxBytes {
+			return skillFrontmatter{}, "", nil, fmt.Errorf("bundle exceeds %d bytes uncompressed", skillBundleMaxBytes)
+		}
+		list = append(list, cleaned{path: path, content: e.Content})
+	}
+
+	// The skill root is the directory of the shallowest SKILL.md.
+	skillPath, root := "", ""
+	depth := -1
+	for _, e := range list {
+		if e.path != "SKILL.md" && !strings.HasSuffix(e.path, "/SKILL.md") {
+			continue
+		}
+		if d := strings.Count(e.path, "/"); depth < 0 || d < depth {
+			depth = d
+			skillPath = e.path
+			root = strings.TrimSuffix(e.path, "SKILL.md")
+		}
+	}
+	if skillPath == "" {
+		return skillFrontmatter{}, "", nil, fmt.Errorf("bundle must contain a SKILL.md file")
+	}
+
+	var skillContent string
+	files := make([]skillBundleFile, 0, len(list))
+	for _, e := range list {
+		if e.path == skillPath {
+			skillContent = e.content
+			continue
+		}
+		if root != "" && !strings.HasPrefix(e.path, root) {
+			return skillFrontmatter{}, "", nil, fmt.Errorf("file %q is outside the skill folder %q", e.path, strings.TrimSuffix(root, "/"))
+		}
+		rel := strings.TrimPrefix(e.path, root)
+		if len(e.content) > skillBundleMaxFileBytes {
+			return skillFrontmatter{}, "", nil, fmt.Errorf("file %q exceeds %d bytes", rel, skillBundleMaxFileBytes)
+		}
+		files = append(files, skillBundleFile{Path: rel, Content: e.content})
+	}
+	if len(files) > skillBundleMaxFiles {
+		return skillFrontmatter{}, "", nil, fmt.Errorf("bundle has too many files (max %d)", skillBundleMaxFiles)
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+
+	fm, instructions, err := parseSkillMarkdown(skillContent)
+	if err != nil {
+		return skillFrontmatter{}, "", nil, fmt.Errorf("invalid SKILL.md: %w", err)
+	}
+	if instructions == "" {
+		return skillFrontmatter{}, "", nil, fmt.Errorf("invalid SKILL.md: empty instructions body")
+	}
+	return fm, instructions, files, nil
+}
+
+// readSkillBundleZip expands a .zip bundle into text entries.
+func readSkillBundleZip(data []byte) ([]skillBundleFile, error) {
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, fmt.Errorf("invalid zip bundle: %w", err)
+	}
+	entries := make([]skillBundleFile, 0, len(zr.File))
+	total := uint64(0)
+	for _, f := range zr.File {
+		if f.FileInfo().IsDir() || strings.HasSuffix(f.Name, "/") {
+			continue
+		}
+		total += f.UncompressedSize64
+		if total > skillBundleMaxBytes {
+			return nil, fmt.Errorf("bundle exceeds %d bytes uncompressed", skillBundleMaxBytes)
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %q in zip: %w", f.Name, err)
+		}
+		content, err := io.ReadAll(io.LimitReader(rc, skillBundleMaxFileBytes+1))
+		_ = rc.Close()
+		if err != nil {
+			return nil, fmt.Errorf("cannot read %q in zip: %w", f.Name, err)
+		}
+		if len(content) > skillBundleMaxFileBytes {
+			return nil, fmt.Errorf("file %q exceeds %d bytes", f.Name, skillBundleMaxFileBytes)
+		}
+		entries = append(entries, skillBundleFile{Path: f.Name, Content: string(content)})
+	}
+	return entries, nil
+}
+
+// readSkillBundleZipPart extracts the zip payload from a multipart request.
+func readSkillBundleZipPart(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, skillBundleMaxBytes+(1<<20))
+	mr, err := r.MultipartReader()
+	if err != nil {
+		errorResponse(w, "Invalid multipart bundle", http.StatusBadRequest)
+		return nil, false
+	}
+	for {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			errorResponse(w, "Invalid multipart bundle", http.StatusBadRequest)
+			return nil, false
+		}
+		name := part.FormName()
+		if name != "bundle" && name != "file" && name != "files" {
+			_ = part.Close()
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(part, skillBundleMaxBytes+1))
+		_ = part.Close()
+		if err != nil {
+			errorResponse(w, "Failed to read bundle", http.StatusBadRequest)
+			return nil, false
+		}
+		if len(data) > skillBundleMaxBytes {
+			errorResponse(w, "Bundle too large", http.StatusBadRequest)
+			return nil, false
+		}
+		return data, true
+	}
+	errorResponse(w, "Missing zip bundle file (field \"bundle\")", http.StatusBadRequest)
+	return nil, false
+}
+
+// handleAdminImportSkillBundle imports a folder-shaped skill: SKILL.md plus
+// its bundled resource files, in one request (zip upload or JSON file list).
+func (s *Server) handleAdminImportSkillBundle(w http.ResponseWriter, r *http.Request) {
+	var entries []skillBundleFile
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		data, ok := readSkillBundleZipPart(w, r)
+		if !ok {
+			return
+		}
+		var err error
+		entries, err = readSkillBundleZip(data)
+		if err != nil {
+			errorResponse(w, "Invalid skill bundle: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, skillBundleMaxBytes))
+		if err != nil {
+			errorResponse(w, "Invalid request body", http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			Content string            `json:"content"`
+			Files   []skillBundleFile `json:"files"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			errorResponse(w, "Invalid request body", http.StatusBadRequest)
+			return
+		}
+		entries = req.Files
+		if strings.TrimSpace(req.Content) != "" {
+			hasSkillMD := false
+			for _, e := range entries {
+				if p, err := store.CleanSkillFilePath(e.Path); err == nil && (p == "SKILL.md" || strings.HasSuffix(p, "/SKILL.md")) {
+					hasSkillMD = true
+					break
+				}
+			}
+			if !hasSkillMD {
+				entries = append(entries, skillBundleFile{Path: "SKILL.md", Content: req.Content})
+			}
+		}
+	}
+
+	fm, instructions, files, err := normalizeSkillBundle(entries)
+	if err != nil {
+		errorResponse(w, "Invalid skill bundle: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	skill, err := s.persistImportedSkill(fm, instructions)
+	if err != nil {
+		skillErrorResponse(w, r, err, "Failed to import skill bundle")
+		return
+	}
+	for _, f := range files {
+		if _, err := s.Store.UpsertSkillFile(skill.ID, f.Path, f.Content); err != nil {
+			// Roll back so a rejected bundle leaves no half-imported skill.
+			_ = s.Store.DeleteSkill(skill.ID)
+			if errors.Is(err, store.ErrInvalid) {
+				errorResponse(w, fmt.Sprintf("Invalid bundled file %q", f.Path), http.StatusBadRequest)
+				return
+			}
+			internalError(w, r, "Failed to import skill bundle", err)
+			return
+		}
+	}
+	auditLog(r, "skill.import", skill.ID, "name", skill.Name, "files", len(files))
+	jsonResponse(w, skill, http.StatusCreated)
 }

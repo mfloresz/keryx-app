@@ -70,6 +70,15 @@ func TestArtifactPreviewNotFound(t *testing.T) {
 		rec := httptest.NewRecorder()
 		env.handler.ServeHTTP(rec, req)
 		assertStatus(t, rec, http.StatusNotFound)
+		// Error responses must stay frameable too: with the global
+		// DENY/'none' headers the panel iframe would show a blocked-frame
+		// error page for an expired token instead of the 404.
+		if got := rec.Header().Get("X-Frame-Options"); got == "DENY" {
+			t.Fatalf("404 preview must not send X-Frame-Options DENY, got %q", got)
+		}
+		if csp := rec.Header().Get("Content-Security-Policy"); csp != "frame-ancestors *" {
+			t.Fatalf("404 preview CSP = %q, want frame-ancestors *", csp)
+		}
 	}
 }
 

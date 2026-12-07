@@ -92,6 +92,31 @@ export const importSkillFromURL = (url: string) =>
     body: JSON.stringify({ url }),
   }).then((r) => readJson<GallerySkill>(r));
 
+/** One bundled text file of a folder-shaped skill import. */
+export interface SkillBundleFileInput {
+  path: string;
+  content: string;
+}
+
+/** Import a folder-shaped skill sent as a file list (SKILL.md may be one of
+ * the files or the separate content; the common top-folder prefix, if any,
+ * is stripped server-side and the rest become bundled skill files). */
+export const importSkillBundleFiles = (files: SkillBundleFileInput[]) =>
+  capFetch("/api/admin/skills/import-bundle", {
+    method: "POST",
+    body: JSON.stringify({ files }),
+  }).then((r) => readJson<GallerySkill>(r));
+
+/** Import a folder-shaped skill uploaded as a .zip archive of the folder. */
+export const importSkillBundleZip = (file: File) => {
+  const form = new FormData();
+  form.append("bundle", file);
+  return capFetch("/api/admin/skills/import-bundle", {
+    method: "POST",
+    body: form,
+  }).then((r) => readJson<GallerySkill>(r));
+};
+
 export const listSkillFiles = (skillId: string) =>
   capFetch(`/api/admin/skills/${skillId}/files`).then((r) =>
     readJson<SkillFileInfo[]>(r),

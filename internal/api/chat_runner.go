@@ -330,6 +330,27 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		case ai.StreamChunkReasoning:
 			timeline.appendReasoning(chunk.Text)
 			active.append("reasoning", chunk.Text)
+		case ai.StreamChunkToolCallStart:
+			// The model started generating this call's arguments (for
+			// update_artifact, the whole document): open its timeline
+			// slot now so the chain of thought shows the running step
+			// instead of popping in only once the call completes.
+			timeline.startTool(chunk.ToolCallID, chunk.ToolName)
+			active.broadcast("tool_call_start", map[string]string{
+				"name":       chunk.ToolName,
+				"toolCallId": chunk.ToolCallID,
+			})
+		case ai.StreamChunkToolCallDelta:
+			// Argument fragments are relayed live (the client derives
+			// the step label from the partial input, e.g. an artifact
+			// title) but not accumulated in the timeline: the completed
+			// arguments land via openTool, and the placeholder stays
+			// light in the persisted partial message.
+			active.broadcast("tool_call_delta", map[string]string{
+				"name":       chunk.ToolName,
+				"toolCallId": chunk.ToolCallID,
+				"delta":      chunk.Input,
+			})
 		case ai.StreamChunkToolCall:
 			// Surface live tool activity: the execution stays server-side,
 			// the client only learns that a tool was invoked and with what

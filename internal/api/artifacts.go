@@ -113,7 +113,27 @@ func (s *Server) handlePublishArtifact(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, map[string]string{"token": token}, http.StatusOK)
 }
 
+// setArtifactPreviewHeaders overrides the global security headers for
+// artifact preview responses. The document is embedded in a sandboxed
+// iframe WITHOUT allow-same-origin, so it runs in an opaque ("null")
+// origin. Any same-origin framing guard — frame-ancestors 'self' or
+// X-Frame-Options SAMEORIGIN — would then BLOCK the frame, because a
+// unique origin matches no other origin, not even itself. The unguessable
+// capability token in the URL (128-bit, 1h TTL) is the real access control,
+// so allow any ancestor and drop X-Frame-Options. Scripts still run because
+// no script-src is imposed (only frame-ancestors).
+//
+// Applied to error responses too: an expired/unknown token (e.g. the
+// server restarted and lost its in-memory store) must not flip the
+// response back to the global DENY/'none' headers, or the panel iframe
+// shows a blocked-frame error page instead of the 404.
+func setArtifactPreviewHeaders(w http.ResponseWriter) {
+	w.Header().Set("Content-Security-Policy", "frame-ancestors *")
+	w.Header().Del("X-Frame-Options")
+}
+
 func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
+	setArtifactPreviewHeaders(w)
 	token := r.PathValue("token")
 	if !validArtifactToken.MatchString(token) {
 		errorResponse(w, "Artifact not found.", http.StatusNotFound)
@@ -124,16 +144,6 @@ func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, "Artifact not found.", http.StatusNotFound)
 		return
 	}
-	// Override the global security headers for this document. It is embedded
-	// in a sandboxed iframe WITHOUT allow-same-origin, so it runs in an opaque
-	// ("null") origin. Any same-origin framing guard — frame-ancestors 'self'
-	// or X-Frame-Options SAMEORIGIN — would then BLOCK the frame, because a
-	// unique origin matches no other origin, not even itself. The unguessable
-	// capability token in the URL (128-bit, 1h TTL) is the real access control,
-	// so allow any ancestor and drop X-Frame-Options. Scripts still run because
-	// no script-src is imposed (only frame-ancestors).
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors *")
-	w.Header().Del("X-Frame-Options")
 	w.Write(html)
 }

@@ -3,12 +3,14 @@ import {
   AlertTriangleIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   EyeIcon,
   FileCode2Icon,
   FileTextIcon,
+  FlaskConicalIcon,
   GitForkIcon,
   LinkIcon,
   PaperclipIcon,
@@ -105,6 +107,57 @@ function getMessageText(message: UIMessage): string {
     .join("");
 }
 
+/**
+ * Skill names pinned for a user turn, from its `data-skill` part (sent by
+ * the client and stamped by the backend from the same pinnedSkills field).
+ * Accepts both the `{skills: [...]}` payload and a bare array; deduped in
+ * first-seen order.
+ */
+function readPinnedSkillNames(message: UIMessage): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const part of Array.isArray(message.parts) ? message.parts : []) {
+    if (part.type !== "data-skill" || !("data" in part)) continue;
+    const data: unknown = part.data;
+    const list: unknown[] = Array.isArray(data)
+      ? data
+      : data &&
+          typeof data === "object" &&
+          "skills" in data &&
+          Array.isArray((data as { skills: unknown }).skills)
+        ? (data as { skills: unknown[] }).skills
+        : [];
+    for (const name of list) {
+      if (typeof name === "string" && name !== "" && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+  }
+  return names;
+}
+
+/** Mention-style skill tokens shown on the user bubble that used them. */
+function UserSkillBadges({ names }: { names: string[] }) {
+  return (
+    <div data-slot="user-message-skills" className="flex flex-wrap gap-1.5">
+      {names.map((name) => (
+        <span
+          key={name}
+          title={name}
+          className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-primary/10 py-1 pr-2 pl-2.5"
+        >
+          <FlaskConicalIcon
+            aria-hidden
+            className="size-3.5 shrink-0 text-primary"
+          />
+          <span className="truncate text-sm font-semibold">{name}</span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** Safely reads the payload of a `data-error` part from a loaded transcript. */
 function readErrorData(
   part: unknown,
@@ -168,6 +221,7 @@ function ToolPart({
   output,
   approval,
   sources,
+  running,
   onApproval,
 }: {
   toolName: string;
@@ -180,6 +234,8 @@ function ToolPart({
     requestReason?: string;
   };
   sources?: Array<{ key: string; title: string; url?: string }>;
+  /** Whether the run is still streaming this step (see isStepRunning). */
+  running?: boolean;
   onApproval?: (payload: { approvalId: string; approved: boolean }) => void;
 }) {
   const { t } = useI18n();
@@ -195,14 +251,20 @@ function ToolPart({
   // their templates read as "{name} needs approval" / "{name} denied".
   const phase: ToolLabelPhase = isError
     ? "failed"
-    : isDone
+    : isDone || running === false
       ? "done"
       : "running";
 
   return (
     <Trace>
       <TraceLine
-        status={isError ? "error" : isDone || wasDenied ? undefined : "running"}
+        status={
+          isError
+            ? "error"
+            : isDone || wasDenied || running === false
+              ? undefined
+              : "running"
+        }
       >
         <TraceIcon>
           <WrenchIcon />
@@ -260,7 +322,13 @@ function ToolPart({
           </TraceCollapsibleContent>
         </TraceCollapsible>
       ) : null}
-      {input !== undefined && output === undefined ? (
+      {input !== undefined &&
+      output === undefined &&
+      state !== "input-streaming" &&
+      toolName !== "update_artifact" ? (
+        // Partial inputs and artifact payloads are never dumped raw: they
+        // are (potentially huge) documents still being generated, and the
+        // step title already carries the human label.
         <pre className="overflow-x-auto text-xs text-muted-foreground">
           {typeof input === "string" ? input : JSON.stringify(input, null, 2)}
         </pre>
@@ -361,6 +429,7 @@ function ChainStep({
       output={step.tool.output}
       approval={step.tool.approval}
       sources={step.tool.sources}
+      running={running}
       onApproval={onToolApproval}
     />
   );
@@ -399,7 +468,12 @@ function ChainOfThought({
   const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
 
   const isStepRunning = (step: ProcessStep, index: number): boolean => {
-    if (step.kind === "tool") return toolStepStatus(step.tool) === "running";
+    if (step.kind === "tool") {
+      // Running is a property of the stream, not of the part: a persisted
+      // input-streaming/input-available placeholder (run stopped or died
+      // mid-call) must not keep showing as running once streaming ended.
+      return Boolean(isStreaming) && toolStepStatus(step.tool) === "running";
+    }
     if (step.kind === "reasoning") {
       return Boolean(isStreaming) && !hasText && index === steps.length - 1;
     }
@@ -617,6 +691,111 @@ function SourcesList({
   );
 }
 
+/** User bubbles collapse past this many lines; expanding reveals the rest. */
+const USER_MESSAGE_LINE_LIMIT = 20;
+
+/**
+ * A user message that stays out of the way of scrolling the transcript.
+ *
+ * Two kinds of "line" can make a bubble tall, and both are capped at
+ * `USER_MESSAGE_LINE_LIMIT` while collapsed:
+ *
+ * - Explicit lines (`\n` in the text, e.g. a pasted block): only the first
+ *   20 are rendered, so the hidden tail is not even in the DOM.
+ * - Wrapped lines (a long paragraph flowing over many visual rows): the
+ *   full text is rendered but capped at `20lh` with `overflow-hidden`, and
+ *   a measurement pass (layout effect + `ResizeObserver`, so window
+ *   resizes that re-wrap the text are picked up) latches whether anything
+ *   is actually clipped. That latch is what decides whether the toggle
+ *   shows for this case — in environments without layout (jsdom) it simply
+ *   stays false and the explicit-line rule still applies.
+ *
+ * Exactly 20 lines of either kind shows no toggle. The expanded state
+ * resets when the text itself changes (an edited message starts collapsed
+ * again), and the latch is kept while expanded so "Show less" stays put.
+ */
+function UserMessageText({ text }: { text: string }) {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = React.useState(false);
+  const [isVisuallyClipped, setIsVisuallyClipped] = React.useState(false);
+  const [previousText, setPreviousText] = React.useState(text);
+  const textRef = React.useRef<HTMLSpanElement>(null);
+  const textId = React.useId();
+
+  if (text !== previousText) {
+    setPreviousText(text);
+    setExpanded(false);
+    setIsVisuallyClipped(false);
+  }
+
+  const lines = React.useMemo(() => text.split(/\r\n|\r|\n/), [text]);
+  const isLongText = lines.length > USER_MESSAGE_LINE_LIMIT;
+  const visibleText =
+    expanded || !isLongText
+      ? text
+      : lines.slice(0, USER_MESSAGE_LINE_LIMIT).join("\n");
+  const showToggle = expanded || isLongText || isVisuallyClipped;
+
+  React.useLayoutEffect(() => {
+    let cancelled = false;
+    let observer: ResizeObserver | undefined;
+    const element = textRef.current;
+    if (!expanded && element) {
+      const measure = () => {
+        if (cancelled) return;
+        const clipped = element.scrollHeight > element.clientHeight + 1;
+        setIsVisuallyClipped((prev) => (prev === clipped ? prev : clipped));
+      };
+      measure();
+      // A font swap can re-wrap the text without resizing the capped box,
+      // so re-measure once webfonts settle too.
+      void document.fonts?.ready.then(measure, () => undefined);
+      if (typeof ResizeObserver !== "undefined") {
+        observer = new ResizeObserver(measure);
+        observer.observe(element);
+      }
+    }
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+    };
+  }, [expanded, visibleText]);
+
+  return (
+    <>
+      <span
+        ref={textRef}
+        id={textId}
+        data-slot="user-message-text"
+        className={
+          expanded
+            ? "block whitespace-pre-wrap"
+            : "block max-h-[20lh] overflow-hidden whitespace-pre-wrap"
+        }
+      >
+        {visibleText}
+      </span>
+      {showToggle ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          aria-expanded={expanded}
+          aria-controls={textId}
+          onClick={() => setExpanded((value) => !value)}
+          className="-ms-1 mt-1 text-muted-foreground hover:text-foreground"
+        >
+          {expanded ? t("message.showLess") : t("message.showMore")}
+          <ChevronDownIcon
+            className={expanded ? "rotate-180" : undefined}
+            aria-hidden
+          />
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
 export const ChatMessageItem = React.memo(function ChatMessageItem({
   message,
   isStreaming,
@@ -730,6 +909,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
       Boolean(data),
     );
   const branch = getBranchMetadata(message);
+  const skillNames = isUser ? readPinnedSkillNames(message) : [];
 
   // Parsing markdown is the expensive part of rendering a message. Memoizing
   // on the text lets renders with identical text (reasoning-only updates,
@@ -823,11 +1003,22 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
           </AttachmentGroup>
         ) : null}
 
+        {/* A turn sent with only attachments (no text) has no bubble, so its
+            skill tokens render standalone above where the bubble would be. */}
+        {!text && skillNames.length > 0 ? (
+          <UserSkillBadges names={skillNames} />
+        ) : null}
+
         {text ? (
           isUser ? (
             <Bubble align="end" variant="muted">
               <BubbleContent>
-                <span className="whitespace-pre-wrap">{text}</span>
+                {skillNames.length > 0 ? (
+                  <div className="mb-1.5">
+                    <UserSkillBadges names={skillNames} />
+                  </div>
+                ) : null}
+                <UserMessageText text={text} />
               </BubbleContent>
             </Bubble>
           ) : (

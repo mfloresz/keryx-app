@@ -51,10 +51,7 @@ import {
   getChatTransportHeaders,
 } from "#/services/chat-transport";
 import { KeryxChatTransport } from "#/services/keryx-chat-transport";
-import {
-  getAttachmentRepository,
-  getChatRepository,
-} from "#/services/runtime";
+import { getAttachmentRepository, getChatRepository } from "#/services/runtime";
 import { watchChatTitle } from "#/services/title-watcher";
 import { respondToToolApproval } from "#/services/tool-approval";
 import {
@@ -78,6 +75,32 @@ export const Route = createFileRoute("/chat/$id")({
   component: ChatPage,
 });
 
+/**
+ * Parts for an outgoing user message. Skills pinned for this turn ride as a
+ * leading `data-skill` part so the bubble shows which skills the message
+ * used (and the part persists verbatim with the message). The transport
+ * builds model content from text/file parts only, so the marker never
+ * reaches the provider as content. Without pinned skills the parts are
+ * exactly what the `{text, files}` shorthand produced.
+ */
+function userMessageParts(
+  text: string,
+  files: FileUIPart[],
+  pinnedSkills: string[],
+): UIMessage["parts"] {
+  return [
+    ...(pinnedSkills.length
+      ? [
+          {
+            type: "data-skill" as const,
+            data: { skills: pinnedSkills },
+          },
+        ]
+      : []),
+    ...files,
+    { type: "text" as const, text },
+  ];
+}
 
 interface LoadedChat {
   messages: UIMessage[];
@@ -220,7 +243,7 @@ function ChatConversation({
   const [selectedPreset, setSelectedPreset] = React.useState(
     search.preset ?? loaded.preset ?? "fast",
   );
-  const [selectedAgentId, setSelectedAgentId] = React.useState<string | null>(
+  const [selectedAgentId] = React.useState<string | null>(
     search.agentId ?? loaded.agentId,
   );
   const [selectedProjectId, setSelectedProjectId] = React.useState<
@@ -264,7 +287,6 @@ function ChatConversation({
   const [isCreatingProject, setIsCreatingProject] = React.useState(false);
 
   const chatRepository = React.useMemo(() => getChatRepository(), []);
-
 
   // The project list backs the composer's project picker. Without it the
   // picker is empty after a reload, so the attached project looks lost.
@@ -401,7 +423,13 @@ function ChatConversation({
     pendingSent.current = true;
 
     void sendMessage(
-      { text, files: (pending.pendingFiles ?? []) as never[] },
+      {
+        parts: userMessageParts(
+          text,
+          (pending.pendingFiles ?? []) as FileUIPart[],
+          pending.pendingPinnedSkills ?? [],
+        ),
+      },
       {
         body: buildRequestBody(
           pending.pendingWebSearch ?? false,
@@ -577,7 +605,7 @@ function ChatConversation({
           if (status === "error") clearError();
 
           void sendMessage(
-            { text, files: fileParts },
+            { parts: userMessageParts(text, fileParts, pinnedSkills) },
             { body: buildRequestBody(webSearch, pinnedSkills) },
           );
         } catch (err) {
@@ -914,9 +942,6 @@ function ChatConversation({
             preset={selectedPreset}
             presets={presets}
             webSearchGloballyEnabled={webSearchGloballyEnabled}
-            agents={agents}
-            agentId={selectedAgentId}
-            agentLocked={loaded.kind !== ""}
             projects={projectsStore.projects}
             projectId={selectedProjectId}
             prefill={prefill}
@@ -943,7 +968,6 @@ function ChatConversation({
               runtime.thread.cancelRun();
             }}
             onPresetChange={setSelectedPreset}
-            onAgentChange={setSelectedAgentId}
             onProjectChange={setSelectedProjectId}
             onCreateProject={() => setCreateProjectOpen(true)}
           />

@@ -283,6 +283,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/admin/skills", s.adminRoute(s.handleAdminListSkills))
 	mux.HandleFunc("POST /api/admin/skills", s.adminRoute(s.handleAdminCreateSkill))
 	mux.HandleFunc("POST /api/admin/skills/import", s.adminRoute(s.handleAdminImportSkill))
+	mux.HandleFunc("POST /api/admin/skills/import-bundle", s.adminRoute(s.handleAdminImportSkillBundle))
 	mux.HandleFunc("POST /api/admin/skills/import-url", s.adminRoute(s.handleAdminImportSkillURL))
 	mux.HandleFunc("PUT /api/admin/skills/{id}", s.adminRoute(s.handleAdminUpdateSkill))
 	mux.HandleFunc("DELETE /api/admin/skills/{id}", s.adminRoute(s.handleAdminDeleteSkill))

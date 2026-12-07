@@ -1,6 +1,7 @@
+import { cn } from "cn";
+import { PlusIcon, SparklesIcon, Trash2Icon } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
-import { PlusIcon, SparklesIcon, Trash2Icon } from "lucide-react";
 
 import { Button } from "#/components/ui/button";
 import { ConfirmDialog } from "#/components/ui/confirm-dialog";
@@ -16,11 +17,12 @@ import { Label } from "#/components/ui/label";
 import { Switch } from "#/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { useI18n } from "#/i18n";
-import { useAuth } from "#/stores/auth";
 import {
   createAdminSkill,
   deleteAdminSkill,
   deleteSkillFile,
+  importSkillBundleFiles,
+  importSkillBundleZip,
   importSkillFromURL,
   importSkillMarkdown,
   listAdminSkills,
@@ -31,10 +33,11 @@ import {
   upsertSkillFile,
   type GallerySkill,
   type PluginServer,
+  type SkillBundleFileInput,
   type SkillFileInfo,
   type SkillSummary,
 } from "#/services/capabilities";
-import { cn } from "cn";
+import { useAuth } from "#/stores/auth";
 
 /**
  * Capabilities page: skills gallery (picoclaw-style cards, search, detail,
@@ -215,9 +218,7 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
                   <span className="flex shrink-0 items-center gap-1">
                     <Switch
                       checked={!("enabled" in skill) || skill.enabled !== false}
-                      onCheckedChange={(next) =>
-                        void handleToggle(skill, next)
-                      }
+                      onCheckedChange={(next) => void handleToggle(skill, next)}
                       aria-label={t("capabilities.enabled")}
                     />
                     <Button
@@ -292,7 +293,33 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
   const [enabled, setEnabled] = React.useState(true);
   const [markdown, setMarkdown] = React.useState("");
   const [url, setUrl] = React.useState("");
+  const [bundleFile, setBundleFile] = React.useState<File | null>(null);
+  const [folderFiles, setFolderFiles] = React.useState<SkillBundleFileInput[]>(
+    [],
+  );
+  // Bumping this key remounts the file inputs so their selection clears.
+  const [bundleResetKey, setBundleResetKey] = React.useState(0);
   const [busy, setBusy] = React.useState(false);
+
+  async function handleFolderChange(
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) {
+    const picked = Array.from(event.target.files ?? []).filter(
+      (f) =>
+        f.size <= 1_000_000 &&
+        !f.name.startsWith(".") &&
+        !/\.(png|jpe?g|gif|webp|avif|ico|pdf|zip|gz|woff2?|ttf|mp[34])$/i.test(
+          f.name,
+        ),
+    );
+    const files = await Promise.all(
+      picked.map(async (f) => ({
+        path: f.webkitRelativePath || f.name,
+        content: await f.text(),
+      })),
+    );
+    setFolderFiles(files);
+  }
 
   async function run(action: () => Promise<unknown>, okKey: string) {
     setBusy(true);
@@ -304,6 +331,9 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
       setInstructions("");
       setMarkdown("");
       setUrl("");
+      setBundleFile(null);
+      setFolderFiles([]);
+      setBundleResetKey((key) => key + 1);
       await onChanged();
     } catch (err) {
       toast.error(
@@ -344,7 +374,7 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
             value={instructions}
             onChange={(event) => setInstructions(event.target.value)}
             rows={4}
-            className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
           />
         </div>
       </div>
@@ -375,16 +405,14 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
       </div>
 
       <div className="space-y-2 border-t pt-4">
-        <Label htmlFor="skill-import-md">
-          {t("capabilities.importTitle")}
-        </Label>
+        <Label htmlFor="skill-import-md">{t("capabilities.importTitle")}</Label>
         <textarea
           id="skill-import-md"
           value={markdown}
           onChange={(event) => setMarkdown(event.target.value)}
           rows={5}
           placeholder="---&#10;name: my-skill&#10;description: ...&#10;---"
-          className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
         />
         <div className="flex flex-wrap gap-2">
           <Button
@@ -421,6 +449,66 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
             {t("capabilities.importUrl")}
           </Button>
         </div>
+        <p className="text-xs text-muted-foreground">
+          {t("capabilities.importBundleHint")}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            key={`zip-${bundleResetKey}`}
+            type="file"
+            accept=".zip,application/zip,application/x-zip-compressed"
+            aria-label={t("capabilities.importBundleZip")}
+            className="max-w-xs"
+            onChange={(event) => setBundleFile(event.target.files?.[0] ?? null)}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy || !bundleFile}
+            onClick={() => {
+              if (!bundleFile) return;
+              void run(
+                () => importSkillBundleZip(bundleFile),
+                "capabilities.importSuccess",
+              );
+            }}
+          >
+            {t("capabilities.importBundleZip")}
+          </Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            key={`folder-${bundleResetKey}`}
+            type="file"
+            ref={(el) => {
+              el?.setAttribute("webkitdirectory", "");
+              el?.setAttribute("directory", "");
+            }}
+            aria-label={t("capabilities.importFolder")}
+            onChange={(event) => void handleFolderChange(event)}
+            className="h-9 w-full max-w-xs rounded-md border border-input bg-transparent px-2.5 py-1.5 text-sm file:mr-2 file:border-0 file:bg-transparent file:text-sm file:font-medium"
+          />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy || folderFiles.length === 0}
+            onClick={() =>
+              void run(
+                () => importSkillBundleFiles(folderFiles),
+                "capabilities.importSuccess",
+              )
+            }
+          >
+            {t("capabilities.importFolder")}
+          </Button>
+          {folderFiles.length > 0 ? (
+            <span className="text-xs text-muted-foreground">
+              {t("capabilities.importFolderFiles", {
+                count: folderFiles.length,
+              })}
+            </span>
+          ) : null}
+        </div>
       </div>
     </div>
   );
@@ -436,8 +524,7 @@ function SkillDetailDialog({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const instructions =
-    "instructions" in skill ? skill.instructions : undefined;
+  const instructions = "instructions" in skill ? skill.instructions : undefined;
   const [files, setFiles] = React.useState<SkillFileInfo[] | null>(null);
   const [filePath, setFilePath] = React.useState("");
   const [fileContent, setFileContent] = React.useState("");
@@ -506,7 +593,7 @@ function SkillDetailDialog({
         <div className="space-y-1.5">
           <Label>{t("capabilities.instructions")}</Label>
           {instructions ? (
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-3 text-xs">
+            <pre className="max-h-64 overflow-auto rounded-md border bg-muted/40 p-3 text-xs whitespace-pre-wrap">
               {instructions}
             </pre>
           ) : (
@@ -574,7 +661,7 @@ function SkillDetailDialog({
               rows={3}
               placeholder={t("capabilities.fileContentPlaceholder")}
               aria-label={t("capabilities.fileContentPlaceholder")}
-              className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
             />
           </div>
         ) : null}

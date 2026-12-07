@@ -34,16 +34,23 @@ type Provider interface {
 type StreamChunkKind string
 
 const (
-	StreamChunkText       StreamChunkKind = "text"
-	StreamChunkReasoning  StreamChunkKind = "reasoning"
-	StreamChunkToolCall   StreamChunkKind = "tool_call"
-	StreamChunkToolResult StreamChunkKind = "tool_result"
+	StreamChunkText          StreamChunkKind = "text"
+	StreamChunkReasoning     StreamChunkKind = "reasoning"
+	StreamChunkToolCallStart StreamChunkKind = "tool_call_start"
+	StreamChunkToolCallDelta StreamChunkKind = "tool_call_delta"
+	StreamChunkToolCall      StreamChunkKind = "tool_call"
+	StreamChunkToolResult    StreamChunkKind = "tool_result"
 )
 
 // StreamChunk is a single streamed unit emitted during ChatStream.
 // Text and reasoning chunks carry Text; tool chunks carry the tool identity
 // (ToolCallID/ToolName) plus Input (raw JSON arguments) for calls and Output
-// (result text) for results.
+// (result text) for results. A tool call whose arguments stream over many
+// chunks (e.g. update_artifact with a whole document) is announced early:
+// StreamChunkToolCallStart fires on the first fragment that reveals the
+// call's id and name, StreamChunkToolCallDelta carries each arguments
+// fragment as Input, and StreamChunkToolCall still fires once at the end
+// with the complete arguments, just before execution.
 type StreamChunk struct {
 	Kind StreamChunkKind
 	Text string
@@ -647,9 +654,12 @@ func runToolLoopGenerate(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 }
 
 // runToolLoopStream drives the streaming model→tool→model loop. Text and
-// reasoning deltas stream through onChunk as they arrive; tool calls and
-// results are emitted as StreamChunkToolCall / StreamChunkToolResult events
-// so callers can surface live tool activity.
+// reasoning deltas stream through onChunk as they arrive; a tool call is
+// announced as soon as its first fragment reveals the id/name
+// (StreamChunkToolCallStart), its argument fragments follow as
+// StreamChunkToolCallDelta, and the complete call and its result are
+// emitted as StreamChunkToolCall / StreamChunkToolResult events so callers
+// can surface live tool activity.
 //
 // The eino-ext go-openai fork reports io.EOF both for the real "[DONE]"
 // sentinel and for a connection that died gracefully, so the loop inspects
@@ -725,6 +735,23 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 		var chunks []*schema.Message
 		var sawText bool
 		retryStep := false
+		// Live tool-call announcements: fragments of a streaming tool call
+		// are tracked per call index so the caller can show the step (and
+		// derive its label from the partial arguments, e.g. an artifact
+		// title) while the model is still generating them. Only calls that
+		// will actually execute announce early — mirroring the execution
+		// condition below — so an over-limit step never leaves a dangling
+		// "running" placeholder. Fragment arguments that arrive before the
+		// call's id/name are known are buffered and flushed as one delta
+		// right after the start event.
+		type partialToolCall struct {
+			id      string
+			name    string
+			started bool
+			buffer  strings.Builder
+		}
+		partialTools := map[string]*partialToolCall{}
+		announceTools := req.ToolExec != nil && step+1 < stepLimit
 		for {
 			m, recvErr := sr.Recv()
 			resetIdle()
@@ -762,6 +789,42 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 				result.Text += m.Content
 				sawText = true
 				emit(StreamChunk{Kind: StreamChunkText, Text: m.Content})
+			}
+			if announceTools {
+				for pos, tc := range m.ToolCalls {
+					key := fmt.Sprintf("pos:%d", pos)
+					switch {
+					case tc.Index != nil:
+						key = fmt.Sprintf("idx:%d", *tc.Index)
+					case tc.ID != "":
+						key = "id:" + tc.ID
+					}
+					pt := partialTools[key]
+					if pt == nil {
+						pt = &partialToolCall{}
+						partialTools[key] = pt
+					}
+					if pt.id == "" {
+						pt.id = tc.ID
+					}
+					if pt.name == "" {
+						pt.name = tc.Function.Name
+					}
+					args := tc.Function.Arguments
+					if !pt.started {
+						pt.buffer.WriteString(args)
+						if pt.id != "" && pt.name != "" {
+							emit(StreamChunk{Kind: StreamChunkToolCallStart, ToolCallID: pt.id, ToolName: pt.name})
+							if buffered := pt.buffer.String(); buffered != "" {
+								emit(StreamChunk{Kind: StreamChunkToolCallDelta, ToolCallID: pt.id, ToolName: pt.name, Input: buffered})
+							}
+							pt.buffer.Reset()
+							pt.started = true
+						}
+					} else if args != "" {
+						emit(StreamChunk{Kind: StreamChunkToolCallDelta, ToolCallID: pt.id, ToolName: pt.name, Input: args})
+					}
+				}
 			}
 			chunks = append(chunks, m)
 		}

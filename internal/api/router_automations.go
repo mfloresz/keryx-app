@@ -59,7 +59,7 @@ func (s *Server) runAutomationSafely(auto store.Automation) {
 			// run already recorded its outcome before panicking, the
 			// once-guard makes this a no-op (a second record would both
 			// duplicate the run and re-advance the schedule).
-			s.recordAutomationOutcomeOnce(recorded, auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
+			s.recordAutomationOutcomeSafely(recorded, auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
 		}
 	}()
 	s.runAutomationOnce(auto, "schedule", recorded)
@@ -249,7 +249,7 @@ func (s *Server) handleTriggerAutomation(w http.ResponseWriter, r *http.Request)
 		defer func() {
 			if p := recover(); p != nil {
 				slog.Error("manual automation run panicked", "automation", auto.ID, "panic", p)
-				s.recordAutomationOutcomeOnce(recorded, *auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
+				s.recordAutomationOutcomeSafely(recorded, *auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
 			}
 		}()
 		s.runAutomationOnce(*auto, "manual", recorded)
@@ -414,6 +414,19 @@ func (s *Server) runAutomationOnce(auto store.Automation, trigger string, outcom
 	s.runTaskExecution(*task, &auto, next, outcomeRecorded)
 	slog.Info("automation run finished", "automation", auto.ID, "trigger", trigger,
 		"chat", chatID, "elapsed", time.Since(started).Round(time.Millisecond))
+}
+
+// recordAutomationOutcomeSafely is recordAutomationOutcomeOnce for panic
+// handlers: a secondary panic while recording (e.g. the store is already
+// closed during shutdown) is logged and swallowed instead of repanicking
+// out of the deferred recover and crashing the process.
+func (s *Server) recordAutomationOutcomeSafely(recorded *atomic.Bool, auto store.Automation, success bool, summary, outputMessageID string, tokens int, next time.Time) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("automation: panic handler failed to record outcome", "automation", auto.ID, "panic", r)
+		}
+	}()
+	s.recordAutomationOutcomeOnce(recorded, auto, success, summary, outputMessageID, tokens, next)
 }
 
 // recordAutomationOutcomeOnce is recordAutomationOutcome guarded so a

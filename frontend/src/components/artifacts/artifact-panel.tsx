@@ -22,8 +22,33 @@ import { useI18n } from "#/i18n";
 import {
   fetchChatArtifact,
   publishArtifact,
+  type PublishedArtifact,
 } from "#/services/artifact-service";
 import { isModelArtifact, useArtifactStore } from "#/stores/artifact";
+
+/**
+ * Publishes html and verifies the preview URL actually answers before
+ * the panel trusts it as the iframe src. Preview tokens live in server
+ * memory: a restart (or the 1h TTL) between POST and iframe mount would
+ * otherwise leave the panel showing a dead iframe. One immediate
+ * republish covers a token that died in between; a persistent failure
+ * surfaces as a publish error with Retry instead of a broken frame.
+ */
+async function publishVerifiedArtifact(
+  html: string,
+): Promise<PublishedArtifact> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const published = await publishArtifact(html);
+    try {
+      const res = await fetch(published.url);
+      await res.body?.cancel().catch(() => {});
+      if (res.ok) return published;
+    } catch {
+      // Network error: fall through to the republish / error path.
+    }
+  }
+  throw new Error("Failed to publish artifact preview");
+}
 
 /**
  * Right-hand panel that previews artifacts.
@@ -130,7 +155,7 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
     setPublishError(null);
     setPublishedUrl(null);
 
-    void publishArtifact(effectiveCode)
+    void publishVerifiedArtifact(effectiveCode)
       .then((published) => {
         if (!cancelled) setPublishedUrl(published.url);
       })
@@ -298,7 +323,7 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
               setPublishedUrl(null);
               setPublishing(true);
               setPublishError(null);
-              void publishArtifact(effectiveCode)
+              void publishVerifiedArtifact(effectiveCode)
                 .then((p) => setPublishedUrl(p.url))
                 .catch(() => setPublishError(t("artifact.publishError")))
                 .finally(() => setPublishing(false));
@@ -392,7 +417,7 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
               onClick={() => {
                 setPublishError(null);
                 setPublishing(true);
-                void publishArtifact(effectiveCode)
+                void publishVerifiedArtifact(effectiveCode)
                   .then((p) => setPublishedUrl(p.url))
                   .catch(() => setPublishError(t("artifact.publishError")))
                   .finally(() => setPublishing(false));

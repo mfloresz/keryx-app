@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -102,6 +103,95 @@ func TestRunToolLoopStreamRetriesThinkingOnlyDeath(t *testing.T) {
 	if result.Reasoning != "pondering…" {
 		t.Errorf("result.Reasoning = %q, want pondering… (kept from the failed attempt)", result.Reasoning)
 	}
+}
+
+// TestRunToolLoopStreamAnnouncesToolCallEarly: a tool call whose arguments
+// arrive in fragments (update_artifact with a whole document) is announced
+// on the first fragment — start, then one delta per fragment, buffered
+// until the id/name are known — instead of staying invisible until the
+// arguments are complete. The completed call still fires once, before
+// execution.
+func TestRunToolLoopStreamAnnouncesToolCallEarly(t *testing.T) {
+	idx := 0
+	frag1 := `{"label":"Creando una presentación sobre la revolución mexicana","title":"Revolución`
+	frag2 := ` Mexicana","artifactType":"html","content":"<p>hola</p>"}`
+	newModel := func() *scriptedStreamModel {
+		return &scriptedStreamModel{attempts: [][]*schema.Message{
+			{
+				{Content: "Voy a crearla: ", ToolCalls: []schema.ToolCall{{
+					Index:    &idx,
+					ID:       "c1",
+					Function: schema.FunctionCall{Name: "update_artifact", Arguments: frag1},
+				}}},
+				{ToolCalls: []schema.ToolCall{{
+					Index:    &idx,
+					Function: schema.FunctionCall{Arguments: frag2},
+				}}},
+			},
+			{{Content: "Listo", ResponseMeta: &schema.ResponseMeta{FinishReason: "stop"}}},
+		}}
+	}
+
+	t.Run("start and deltas precede the completed call", func(t *testing.T) {
+		var kinds []StreamChunkKind
+		var deltas strings.Builder
+		starts := 0
+		_, err := runToolLoopStream(context.Background(), newModel(),
+			[]*schema.Message{{Role: "user", Content: "hi"}}, nil, ChatRequest{
+				ToolExec: func(ctx context.Context, name string, input json.RawMessage) (string, error) {
+					return "saved", nil
+				},
+			}, nil,
+			func(c StreamChunk) {
+				kinds = append(kinds, c.Kind)
+				switch c.Kind {
+				case StreamChunkToolCallStart:
+					starts++
+					if c.ToolCallID != "c1" || c.ToolName != "update_artifact" {
+						t.Errorf("start = %q/%q", c.ToolCallID, c.ToolName)
+					}
+				case StreamChunkToolCallDelta:
+					deltas.WriteString(c.Input)
+				}
+			})
+		if err != nil {
+			t.Fatalf("runToolLoopStream failed: %v", err)
+		}
+		if starts != 1 {
+			t.Fatalf("expected exactly one tool_call_start, got %d (%v)", starts, kinds)
+		}
+		if got := deltas.String(); got != frag1+frag2 {
+			t.Errorf("deltas concatenated = %q, want the full arguments %q", got, frag1+frag2)
+		}
+		idxOf := func(kind StreamChunkKind) int {
+			for i, k := range kinds {
+				if k == kind {
+					return i
+				}
+			}
+			return -1
+		}
+		if !(idxOf(StreamChunkToolCallStart) < idxOf(StreamChunkToolCallDelta) &&
+			idxOf(StreamChunkToolCallDelta) < idxOf(StreamChunkToolCall) &&
+			idxOf(StreamChunkToolCall) < idxOf(StreamChunkToolResult)) {
+			t.Errorf("kinds out of order: %v", kinds)
+		}
+	})
+
+	t.Run("no early announcement without a tool executor", func(t *testing.T) {
+		var kinds []StreamChunkKind
+		_, err := runToolLoopStream(context.Background(), newModel(),
+			[]*schema.Message{{Role: "user", Content: "hi"}}, nil, ChatRequest{}, nil,
+			func(c StreamChunk) { kinds = append(kinds, c.Kind) })
+		if err != nil {
+			t.Fatalf("runToolLoopStream failed: %v", err)
+		}
+		for _, k := range kinds {
+			if k == StreamChunkToolCallStart || k == StreamChunkToolCallDelta {
+				t.Fatalf("unexpected early %s announcement without ToolExec: %v", k, kinds)
+			}
+		}
+	})
 }
 
 func TestRunToolLoopStreamThinkingOnlyTwiceFailsWithErrEmptyResponse(t *testing.T) {

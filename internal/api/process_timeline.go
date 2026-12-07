@@ -96,15 +96,57 @@ func parseToolInput(raw string) any {
 	return raw
 }
 
-// openTool appends the placeholder for a tool that is about to run, so the
-// partial persistence shows it (and following sources/artifacts land after
-// it) while it executes; completeTool fills the result in place.
+// startTool opens the placeholder for a tool call whose first streaming
+// fragment just arrived: the model is still generating the arguments
+// (which for update_artifact is the whole document), but the step already
+// exists — and following sources/artifacts land after it — while it runs.
+// The arguments themselves are not accumulated here; the placeholder's
+// input is filled in by openTool once ConcatMessages completes them.
+func (tl *processTimeline) startTool(toolCallID, toolName string) {
+	if tl == nil {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	for _, part := range tl.parts {
+		if part["type"] == "dynamic-tool" && part["toolCallId"] == toolCallID {
+			if part["toolName"] == nil || part["toolName"] == "" {
+				part["toolName"] = toolName
+			}
+			return
+		}
+	}
+	tl.parts = append(tl.parts, map[string]any{
+		"type":       "dynamic-tool",
+		"toolCallId": toolCallID,
+		"toolName":   toolName,
+		"state":      "input-streaming",
+		"input":      "",
+	})
+}
+
+// openTool records the completed arguments of a tool that is about to run,
+// so the partial persistence shows it (and following sources/artifacts
+// land after it) while it executes; completeTool fills the result in
+// place. When startTool already opened the placeholder for this call, the
+// placeholder is upgraded in place (state + completed input) instead of
+// appending a duplicate step.
 func (tl *processTimeline) openTool(toolCallID, toolName, input string) {
 	if tl == nil {
 		return
 	}
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
+	for _, part := range tl.parts {
+		if part["type"] == "dynamic-tool" && part["toolCallId"] == toolCallID {
+			part["state"] = "input-available"
+			part["input"] = parseToolInput(input)
+			if part["toolName"] == nil || part["toolName"] == "" {
+				part["toolName"] = toolName
+			}
+			return
+		}
+	}
 	tl.parts = append(tl.parts, map[string]any{
 		"type":       "dynamic-tool",
 		"toolCallId": toolCallID,
@@ -127,6 +169,12 @@ func (tl *processTimeline) completeTool(toolCallID, toolName, input, output stri
 		if part["type"] == "dynamic-tool" && part["toolCallId"] == toolCallID {
 			part["state"] = "output-available"
 			part["output"] = output
+			// Keep the completed arguments on the placeholder (the
+			// startTool placeholder carries an empty input until the
+			// call completes), so labels survive a reload.
+			if input != "" {
+				part["input"] = parseToolInput(input)
+			}
 			if part["toolName"] == nil || part["toolName"] == "" {
 				part["toolName"] = toolName
 			}

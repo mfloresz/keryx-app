@@ -3,8 +3,9 @@
  *
  * Implements the AI SDK v7 ChatTransport interface.
  * Adapts our backend's custom SSE format (type: text / reasoning /
- * tool_call / tool_result / finish / error) to UIMessageChunk objects
- * consumed by the @ai-sdk/react `useChat` hook.
+ * tool_call_start / tool_call_delta / tool_call / tool_result / finish /
+ * error) to UIMessageChunk objects consumed by the @ai-sdk/react
+ * `useChat` hook.
  */
 
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
@@ -46,6 +47,14 @@ function mergeHeaders(
 export class KeryxChatTransport implements ChatTransport<UIMessage> {
   private api: string;
   private getHeaders: () => Promise<Record<string, string>>;
+  /**
+   * Tool calls for which a tool-input-start chunk has been emitted in this
+   * session, so a tool_call_delta can synthesize the start when it arrives
+   * without one (the SDK rejects deltas for unknown partial calls). Keyed
+   * on the instance so it survives reconnects of the same transport; ids
+   * are dropped when their result lands.
+   */
+  private startedToolCalls = new Set<string>();
   /**
    * Sequence cursor of the most recent SSE event of the current run
    * (from the `id:` line, falling back to `data.seq`). Zero until the
@@ -96,6 +105,13 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
     if (!model && !preset) {
       throw new Error("No model selected");
     }
+    // Skills pinned for this message only (see buildChatRequestBody):
+    // forwarded so the backend preloads their instructions into the run.
+    const pinnedSkills = Array.isArray(request.pinnedSkills)
+      ? request.pinnedSkills.filter(
+          (name): name is string => typeof name === "string" && name !== "",
+        )
+      : [];
 
     // Convert UIMessage[] to backend ChatMessage[] (role + content + files).
     // Messages with neither text content nor file attachments are skipped:
@@ -235,6 +251,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
         timezone: (request.timezone as string) ?? "",
         agentId: (request.agentId as string) ?? "",
         projectId: (request.projectId as string) ?? "",
+        ...(pinnedSkills.length ? { pinnedSkills } : {}),
         userMessage: lastUserMessage,
       }),
       signal: options.abortSignal,
@@ -359,6 +376,8 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
     };
     const tryReplay = (sinceSeq: number) =>
       this.replaySince(sinceSeq, abortSignal);
+    // Lexical capture: `start` below runs with the stream source as `this`.
+    const startedToolCalls = this.startedToolCalls;
     const messageId = randomUUID();
 
     return new ReadableStream({
@@ -543,6 +562,50 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       id: reasoningId,
                       delta: data.text,
                     } as UIMessageChunk);
+                  } else if (
+                    data.type === "tool_call_start" &&
+                    data.toolCallId
+                  ) {
+                    // The model started generating this call's arguments;
+                    // open the streaming tool part now so the chain of
+                    // thought shows the running step while a long input
+                    // (e.g. a whole artifact document) is still arriving.
+                    closeReasoning();
+                    startedToolCalls.add(data.toolCallId);
+                    controller.enqueue({
+                      type: "tool-input-start",
+                      toolCallId: data.toolCallId,
+                      toolName: data.name ?? "tool",
+                    } as UIMessageChunk);
+                  } else if (
+                    data.type === "tool_call_delta" &&
+                    data.toolCallId
+                  ) {
+                    if (!startedToolCalls.has(data.toolCallId)) {
+                      // Delta without a start (replay trimmed past it):
+                      // synthesize the start so the SDK accepts the delta
+                      // instead of throwing on the unknown partial call.
+                      closeReasoning();
+                      startedToolCalls.add(data.toolCallId);
+                      controller.enqueue({
+                        type: "tool-input-start",
+                        toolCallId: data.toolCallId,
+                        toolName: data.name ?? "tool",
+                      } as UIMessageChunk);
+                    }
+                    const delta =
+                      typeof data.delta === "string"
+                        ? data.delta
+                        : typeof data.text === "string"
+                          ? data.text
+                          : "";
+                    if (delta) {
+                      controller.enqueue({
+                        type: "tool-input-delta",
+                        toolCallId: data.toolCallId,
+                        inputTextDelta: delta,
+                      } as UIMessageChunk);
+                    }
                   } else if (data.type === "tool_call" && data.toolCallId) {
                     // A tool call ends the current reasoning block, so the
                     // reasoning that follows the tool result is a separate
@@ -557,6 +620,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       input: parseMaybeJSON(data.input),
                     } as UIMessageChunk);
                   } else if (data.type === "tool_result" && data.toolCallId) {
+                    startedToolCalls.delete(data.toolCallId);
                     controller.enqueue({
                       type: "tool-output-available",
                       toolCallId: data.toolCallId,
