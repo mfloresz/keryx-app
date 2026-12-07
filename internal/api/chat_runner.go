@@ -371,6 +371,12 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			})
 		default:
 			partialText.WriteString(chunk.Text)
+			// Record the text as its own timeline segment: a chunk
+			// landing after a tool result opens the candidate final
+			// answer, while narration emitted before a tool call
+			// stays an intermediate segment in place — never glued
+			// onto whatever text comes after the tool.
+			timeline.appendText(chunk.Text)
 			active.append("text", chunk.Text)
 		}
 		// Refresh the registry's timeline snapshot on every chunk (before

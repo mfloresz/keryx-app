@@ -120,10 +120,13 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
       .map((msg: UIMessage) => {
         let content = "";
         if (Array.isArray(msg.parts)) {
+          // Distinct text parts are distinct segments now (narration
+          // before a tool call, answer after it): keep them as separate
+          // blocks for the model instead of gluing them back together.
           content = msg.parts
             .filter((p) => p.type === "text")
             .map((p) => ("text" in p ? (p.text ?? "") : ""))
-            .join("");
+            .join("\n\n");
         } else if (
           typeof (msg as unknown as { content?: string }).content === "string"
         ) {
@@ -393,6 +396,14 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
         // Tracks whether a reasoning block was already closed in this
         // stream, so the next block can be given a fresh id.
         let closedReasoning = false;
+        // Text segments work the same way: narration emitted before a tool
+        // call and the answer emitted after its result are separate text
+        // parts with their own ids. Reusing one id for the whole run (the
+        // old behavior) glued both into a single part, so the renderer
+        // could no longer tell the intermediate text from the final answer.
+        let textId = messageId;
+        let textOpen = false;
+        let closedText = false;
         let startSent = false;
         // Counter for generated source ids when the server does not send one.
         let sourceCount = 0;
@@ -412,10 +423,9 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
             messageId: serverMessageId,
           } as UIMessageChunk);
           controller.enqueue({ type: "start-step" } as UIMessageChunk);
-          controller.enqueue({
-            type: "text-start",
-            id: messageId,
-          } as UIMessageChunk);
+          // No text-start yet: a segment opens lazily on its first delta
+          // (openTextSegment), so runs that start with reasoning or a tool
+          // call don't leave an empty text part at position zero.
         };
 
         const closeReasoning = () => {
@@ -440,12 +450,33 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
           } as UIMessageChunk);
           reasoningOpen = true;
         };
+        const closeText = () => {
+          if (textOpen) {
+            controller.enqueue({
+              type: "text-end",
+              id: textId,
+            } as UIMessageChunk);
+            textOpen = false;
+          }
+        };
+
+        // Opens a text segment. A new id is minted after the previous
+        // segment closed, so text before and after a tool call stays two
+        // separate parts (see the textId note above).
+        const openTextSegment = () => {
+          if (textOpen) return;
+          if (closedText) textId = randomUUID();
+          closedText = true;
+          controller.enqueue({
+            type: "text-start",
+            id: textId,
+          } as UIMessageChunk);
+          textOpen = true;
+        };
+
         const closeAll = () => {
           closeReasoning();
-          controller.enqueue({
-            type: "text-end",
-            id: messageId,
-          } as UIMessageChunk);
+          closeText();
         };
 
         const finish = (reason: "stop" | "error") => {
@@ -547,6 +578,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                   ensureStart();
 
                   if (data.type === "reasoning" && data.text) {
+                    closeText();
                     openReasoning();
                     controller.enqueue({
                       type: "reasoning-delta",
@@ -556,6 +588,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                   } else if (data.type === "reasoning_snapshot" && data.text) {
                     // Full accumulated reasoning replaces whatever partial state
                     // the fresh client had (none, on a reload).
+                    closeText();
                     openReasoning();
                     controller.enqueue({
                       type: "reasoning-delta",
@@ -570,7 +603,10 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                     // open the streaming tool part now so the chain of
                     // thought shows the running step while a long input
                     // (e.g. a whole artifact document) is still arriving.
+                    // Any narration before this call is an intermediate
+                    // segment: close it so the next text opens a fresh part.
                     closeReasoning();
+                    closeText();
                     startedToolCalls.add(data.toolCallId);
                     controller.enqueue({
                       type: "tool-input-start",
@@ -586,6 +622,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       // synthesize the start so the SDK accepts the delta
                       // instead of throwing on the unknown partial call.
                       closeReasoning();
+                      closeText();
                       startedToolCalls.add(data.toolCallId);
                       controller.enqueue({
                         type: "tool-input-start",
@@ -609,8 +646,11 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                   } else if (data.type === "tool_call" && data.toolCallId) {
                     // A tool call ends the current reasoning block, so the
                     // reasoning that follows the tool result is a separate
-                    // part with its own timeline position.
+                    // part with its own timeline position. The same
+                    // boundary closes any open text segment, so narration
+                    // after this result starts a new text part.
                     closeReasoning();
+                    closeText();
                     // Live tool activity: the backend executes the tool and
                     // keeps streaming; show an input-available tool part.
                     controller.enqueue({
@@ -620,6 +660,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       input: parseMaybeJSON(data.input),
                     } as UIMessageChunk);
                   } else if (data.type === "tool_result" && data.toolCallId) {
+                    closeText();
                     startedToolCalls.delete(data.toolCallId);
                     controller.enqueue({
                       type: "tool-output-available",
@@ -640,6 +681,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       },
                     } as UIMessageChunk);
                   } else if (data.type === "artifact" && data.artifactId) {
+                    closeText();
                     // A model-produced artifact announcement. The content is
                     // not in the stream: the panel fetches it lazily from
                     // GET /api/chats/{id}/artifacts/{artifactId}.
@@ -659,6 +701,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       },
                     } as UIMessageChunk);
                   } else if (data.type === "source" && data.url) {
+                    closeText();
                     // A citation the answer is based on.
                     controller.enqueue({
                       type: "source-url",
@@ -671,9 +714,10 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                     data.text
                   ) {
                     closeReasoning();
+                    openTextSegment();
                     controller.enqueue({
                       type: "text-delta",
-                      id: messageId,
+                      id: textId,
                       delta: data.text,
                     } as UIMessageChunk);
                   } else if (data.type === "finish") {

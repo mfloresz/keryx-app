@@ -1398,9 +1398,11 @@ type assistantErrorPart struct {
 }
 
 // appendAssistantMessageOrdered persists an assistant message whose
-// process parts (reasoning segments, tool calls, sources, artifacts) are
-// already in the order the provider produced them. The final text part
-// still goes last: it is the answer the timeline led up to.
+// process parts (reasoning segments, text segments, tool calls, sources,
+// artifacts) are already in the order the provider produced them —
+// including intermediate text segments, so the UI can fold everything
+// before the last process step into the chain of thought and show only
+// the trailing text segment as the answer.
 func (s *Server) appendAssistantMessageOrdered(chatID, userID, messageID, text string, processParts []map[string]any, titleOverride ...string) string {
 	return s.persistAssistantMessageParts(chatID, userID, messageID, text, processParts, nil, titleOverride...)
 }
@@ -1412,14 +1414,27 @@ func (s *Server) appendAssistantMessageOrderedWithError(chatID, userID, messageI
 }
 
 // persistAssistantMessageParts upserts the assistant message built from
-// processParts (in order), the final text part and an optional error part.
+// processParts (in order) and an optional error part. The timeline now
+// carries its own text segments in place; the accumulated `text` string
+// is only a fallback for runs whose timeline never saw a text chunk
+// (non-streaming provider paths that return the aggregate), where it is
+// appended once at the end instead of duplicating every segment.
 func (s *Server) persistAssistantMessageParts(chatID, userID, messageID, text string, processParts []map[string]any, errPart *assistantErrorPart, titleOverride ...string) string {
 	unlock := s.lockChat(chatID)
 	defer unlock()
 
 	parts := make([]map[string]any, 0, len(processParts)+2)
 	parts = append(parts, processParts...)
-	parts = append(parts, map[string]any{"type": "text", "text": text})
+	hasTextPart := false
+	for _, part := range processParts {
+		if part["type"] == "text" {
+			hasTextPart = true
+			break
+		}
+	}
+	if !hasTextPart && text != "" {
+		parts = append(parts, map[string]any{"type": "text", "text": text})
+	}
 	if errPart != nil {
 		parts = append(parts, map[string]any{"type": "data-error", "data": errPart})
 	}
@@ -1600,12 +1615,20 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 	// Subscribed-before-snapshot ordering keeps the cut consistent: parts
 	// included here predate the snapshot, anything after arrives live.
 	useTimeline := false
+	prologueHasText := false
 	if since == 0 {
 		if processParts := active.processPartsSnapshot(); len(processParts) > 0 {
 			for _, ev := range timelinePrologueEvents(processParts) {
 				writeSSEEvent(w, ev.event, ev.extra)
 			}
 			useTimeline = true
+			for _, part := range processParts {
+				if part["type"] == "text" {
+					if segment, ok := part["text"].(string); ok && segment != "" {
+						prologueHasText = true
+					}
+				}
+			}
 		}
 	}
 	if !useTimeline {
@@ -1615,7 +1638,10 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 			writeSSEEvent(w, "reasoning_snapshot", map[string]string{"text": reasoning})
 		}
 	}
-	if text != "" {
+	// When the prologue replayed the timeline's text segments in order,
+	// the accumulated snapshot would only duplicate them (gluing an
+	// intermediate segment onto the final answer a second time).
+	if text != "" && !prologueHasText {
 		writeSSEEvent(w, "text_snapshot", map[string]string{"text": text})
 	}
 	flusher.Flush()
@@ -1638,7 +1664,10 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 // timelinePrologueEvents converts the persisted process timeline into the
 // SSE events that rebuild it on a reconnecting client, in order: a
 // reasoning segment becomes one reasoning event (the transport closes it
-// at the next tool_call, preserving segmentation), a completed tool
+// at the next tool_call, preserving segmentation), a text segment becomes
+// one text event at its own position (the transport closes it at the next
+// reasoning/tool boundary, so intermediate narration lands back inside the
+// chain of thought instead of after every tool), a completed tool
 // becomes a tool_call/tool_result pair, a running one just the call, a
 // still-streaming one a tool_call_start (plus its persisted input
 // fragment, if any), and sources/artifacts become their announcement
@@ -1658,6 +1687,14 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 	}
 	for _, part := range parts {
 		switch part["type"] {
+		case "text":
+			if text, ok := part["text"].(string); ok && text != "" {
+				flushResults()
+				events = append(events, streamEvent{
+					event: "text",
+					extra: map[string]string{"text": text},
+				})
+			}
 		case "reasoning":
 			if text, ok := part["text"].(string); ok && text != "" {
 				flushResults()

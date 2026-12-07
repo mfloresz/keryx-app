@@ -145,6 +145,61 @@ describe("KeryxChatTransport", () => {
     fetchSpy.mockRestore();
   });
 
+  it("splits text around a tool call into two segments with distinct ids", async () => {
+    // The bug this pins: narration before the call and the answer after
+    // the result used to share one text id, so the SDK presented a single
+    // concatenated part ("Voy a crear…La página está lista.") and the UI
+    // could not fold the intermediate segment into the chain of thought.
+    const { transport, fetchSpy } = transportFor(
+      sseResponse([
+        JSON.stringify({ type: "text", text: "Voy a crear la página." }),
+        JSON.stringify({
+          type: "tool_call",
+          toolCallId: "call_1",
+          name: "update_artifact",
+          input: '{"title":"Demo"}',
+        }),
+        JSON.stringify({
+          type: "tool_result",
+          toolCallId: "call_1",
+          output: "saved",
+        }),
+        JSON.stringify({ type: "text", text: "La página está lista." }),
+        JSON.stringify({ type: "finish" }),
+      ]),
+    );
+
+    const stream = await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [],
+      abortSignal: undefined,
+      body: { preset: "fast" },
+    });
+
+    const chunks = await collect(stream as never);
+    const textStarts = chunks.filter((c) => c.type === "text-start");
+    const textEnds = chunks.filter((c) => c.type === "text-end");
+    const textDeltas = chunks.filter((c) => c.type === "text-delta");
+
+    expect(textStarts).toHaveLength(2);
+    expect(textEnds).toHaveLength(2);
+    expect(textStarts[0]?.id).not.toBe(textStarts[1]?.id);
+    expect(textDeltas).toHaveLength(2);
+    expect(textDeltas[0]?.id).toBe(textStarts[0]?.id);
+    expect(textDeltas[1]?.id).toBe(textStarts[1]?.id);
+    // The first segment closes before the tool part opens.
+    const firstEnd = chunks.indexOf(textEnds[0]!);
+    const toolIndex = chunks.findIndex(
+      (c) => c.type === "tool-input-available",
+    );
+    expect(firstEnd).toBeGreaterThan(-1);
+    expect(firstEnd).toBeLessThan(toolIndex);
+
+    fetchSpy.mockRestore();
+  });
+
   it("maps tool_call and tool_result to input/output chunks", async () => {
     const { transport, fetchSpy } = transportFor(
       sseResponse([

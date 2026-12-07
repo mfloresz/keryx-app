@@ -7,9 +7,9 @@ import (
 	"sync"
 )
 
-// processTimeline accumulates the non-text parts of an assistant message
-// (reasoning segments, tool calls, sources, artifacts) in the exact order
-// the provider produced them.
+// processTimeline accumulates the parts of an assistant message
+// (reasoning segments, text segments, tool calls, sources, artifacts) in
+// the exact order the provider produced them.
 //
 // The persisted message used to store one merged reasoning string first,
 // then every tool, so a run that thought, called a tool, thought again and
@@ -17,6 +17,14 @@ import (
 // timeline preserves the interleaving: consecutive reasoning chunks merge
 // into one segment until a tool/source/artifact boundary starts a new one,
 // and a tool result updates its placeholder in place instead of moving it.
+//
+// Text segments follow the same rule (appendText): consecutive text chunks
+// merge until a non-text boundary closes the segment. That boundary is
+// what keeps an intermediate narration ("Voy a crear…") from being glued
+// onto the final answer ("La página está lista…") when both are persisted
+// as parts of one message — the UI folds every segment before the last
+// process step into the chain of thought and shows only the trailing
+// segment as the answer.
 type processTimeline struct {
 	mu    sync.Mutex
 	parts []map[string]any
@@ -83,6 +91,31 @@ func (tl *processTimeline) appendReasoning(text string) {
 	}
 	tl.parts = append(tl.parts, map[string]any{
 		"type": "reasoning",
+		"text": text,
+	})
+}
+
+// appendText merges the chunk into the open text segment, or starts a new
+// segment when the last part is something else (reasoning, a tool, a
+// source, an artifact). The new segment after a tool result is the
+// candidate final answer; every segment before the last process step is
+// intermediate narration the UI folds into the chain of thought. Merging
+// only into a trailing text part is what preserves that distinction —
+// joining all text into one accumulated string (the registry snapshot)
+// remains only for legacy char-cursor replay and context/title use.
+func (tl *processTimeline) appendText(text string) {
+	if tl == nil || text == "" {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	if n := len(tl.parts); n > 0 && tl.parts[n-1]["type"] == "text" {
+		prev, _ := tl.parts[n-1]["text"].(string)
+		tl.parts[n-1]["text"] = prev + text
+		return
+	}
+	tl.parts = append(tl.parts, map[string]any{
+		"type": "text",
 		"text": text,
 	})
 }

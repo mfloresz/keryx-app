@@ -61,6 +61,7 @@ import {
   modelArtifactFromPart,
   type ModelArtifact,
 } from "#/utils/html-artifacts";
+import { findLastInternalIndex } from "#/utils/partition-parts";
 import {
   describeToolCall,
   readToolName,
@@ -174,8 +175,12 @@ function readErrorData(
 }
 
 /**
- * One step of the chain of thought: a reasoning segment, a tool call, or
- * an artifact announcement, in the order the model produced them.
+ * One step of the chain of thought: a reasoning segment, an intermediate
+ * text segment, a tool call, or an artifact announcement, in the order
+ * the model produced them. Intermediate text is any text segment emitted
+ * at or before the last internal step (see partition-parts) — narration
+ * the model wrote while working, kept inside the chain instead of being
+ * glued onto the final answer below it.
  */
 type ToolStepData = {
   toolCallId?: string;
@@ -194,6 +199,7 @@ type ToolStepData = {
 
 type ProcessStep =
   | { kind: "reasoning"; key: string; text: string }
+  | { kind: "text"; key: string; text: string }
   | { kind: "tool"; key: string; tool: ToolStepData }
   | { kind: "artifact"; key: string; artifact: ModelArtifact };
 
@@ -246,20 +252,32 @@ function ToolPart({
   // The user refused: the SDK records the refusal on the approval, so the
   // state can be "approval-responded" or already carry the denial output.
   const wasDenied = approval?.approved === false;
+  // Interrupted: the run ended (stopped or died) while this call was
+  // still pending or generating its arguments. It must read as a failure,
+  // not as completed work — and never keep spinning once streaming ends.
+  // `running === false` reaches here only when the step cannot be live:
+  // isStepRunning requires an active stream, and output/error states are
+  // excluded above.
+  const interrupted =
+    running === false &&
+    !needsApproval &&
+    !wasDenied &&
+    (state === "input-streaming" || state === "input-available");
   // Descriptive, input-derived wording ("Buscando «…»", "Leyó a.md") in
   // the matching tense; approval/denial keep the raw tool name because
   // their templates read as "{name} needs approval" / "{name} denied".
-  const phase: ToolLabelPhase = isError
-    ? "failed"
-    : isDone || running === false
-      ? "done"
-      : "running";
+  const phase: ToolLabelPhase =
+    isError || interrupted
+      ? "failed"
+      : isDone || running === false
+        ? "done"
+        : "running";
 
   return (
     <Trace>
       <TraceLine
         status={
-          isError
+          isError || interrupted
             ? "error"
             : isDone || wasDenied || running === false
               ? undefined
@@ -383,10 +401,33 @@ function ReasoningStep({ text, running }: { text: string; running: boolean }) {
 }
 
 /**
+ * Intermediate narration as its own step inside the chain: the text the
+ * model wrote while working, before a tool call. Rendered as body text
+ * (never as a step title — a paragraph makes a terrible title), muted so
+ * it reads as progress rather than as the answer. Memoized on the text:
+ * a closed segment never changes, so streaming deltas elsewhere in the
+ * message do not re-parse it.
+ */
+const IntermediateTextStep = React.memo(function IntermediateTextStep({
+  text,
+}: {
+  text: string;
+}) {
+  return (
+    <div
+      data-slot="chain-intermediate-text"
+      className="text-sm text-muted-foreground [&_p]:my-1 [&_p:first-child]:mt-0 [&_p:last-child]:mb-0"
+    >
+      <Markdown>{text}</Markdown>
+    </div>
+  );
+});
+
+/**
  * One step line inside the chain of thought. Reasoning steps are nested
- * collapsibles (ReasoningStep); tool steps reuse ToolPart; artifact
- * steps announce the published document (the actionable card still
- * renders below the CoT).
+ * collapsibles (ReasoningStep); intermediate text renders as body text;
+ * tool steps reuse ToolPart; artifact steps announce the published
+ * document (the actionable card still renders below the CoT).
  */
 function ChainStep({
   step,
@@ -401,6 +442,10 @@ function ChainStep({
 
   if (step.kind === "reasoning") {
     return <ReasoningStep text={step.text} running={running} />;
+  }
+
+  if (step.kind === "text") {
+    return <IntermediateTextStep text={step.text} />;
   }
 
   if (step.kind === "artifact") {
@@ -437,15 +482,23 @@ function ChainStep({
 
 /**
  * Chain of thought: one collapsible summary over every process step the
- * model took (reasoning, tool calls, artifacts), in production order.
+ * model took (reasoning, intermediate text, tool calls, artifacts), in
+ * production order.
  *
- * Collapsed by default — always. It never auto-expands on its own (not
- * while streaming either): expanding is the user's call, and the summary
- * line already names the current action while collapsed. The single
- * exception is a tool waiting for approval, which forces it open (the
- * approve/deny buttons live inside and the run is blocked on them).
- * `keepMounted` keeps each step's own open state (e.g. a tool result)
- * when the summary closes.
+ * Open while the agent works, closed when the final answer starts —
+ * the shadcn AI SDK pattern (`open ?? running` with
+ * `running = streaming && !answering`; see
+ * https://ui.shadcn.com/docs/ai-elements/base/chain-of-thought). The
+ * toggle starts `undefined` so the automatic state applies until the
+ * user picks a side, and the user's own choice then sticks. A tool
+ * waiting for approval always forces it open (the approve/deny buttons
+ * live inside and the run is blocked on them). `keepMounted` keeps each
+ * step's own open state (e.g. a tool result) when the summary closes.
+ *
+ * "answering" is delayed by the parent (~600 ms) on purpose: a text
+ * segment is only known to be final once the stream ends, so collapsing
+ * the instant provisional text appears would fold the chain, and a tool
+ * call right after would reopen it with the text jumping inside.
  *
  * "Finished" is a property of the stream, not of the steps: between a
  * tool result landing and the model's next chunk there is a pause where
@@ -456,16 +509,21 @@ function ChainStep({
 function ChainOfThought({
   steps,
   isStreaming,
-  hasText,
+  answering,
+  hasAnswerText,
   onToolApproval,
 }: {
   steps: ProcessStep[];
   isStreaming?: boolean;
-  hasText: boolean;
+  /** Fold gate: revealed final segment, closed or stream ended. */
+  answering: boolean;
+  /** A trailing answer segment exists at all (even if still streaming). */
+  hasAnswerText: boolean;
   onToolApproval?: ChatMessageItemProps["onToolApproval"];
 }) {
   const { t } = useI18n();
-  const [userOpen, setUserOpen] = React.useState<boolean | null>(null);
+  // Undefined until the user toggles: the automatic state below applies.
+  const [userOpen, setUserOpen] = React.useState<boolean>();
 
   const isStepRunning = (step: ProcessStep, index: number): boolean => {
     if (step.kind === "tool") {
@@ -475,14 +533,27 @@ function ChainOfThought({
       return Boolean(isStreaming) && toolStepStatus(step.tool) === "running";
     }
     if (step.kind === "reasoning") {
-      return Boolean(isStreaming) && !hasText && index === steps.length - 1;
+      // Reasoning is done the moment trailing answer text exists, even
+      // while that segment is still streaming (answering may lag it).
+      return (
+        Boolean(isStreaming) && !hasAnswerText && index === steps.length - 1
+      );
     }
     return false;
   };
 
   const anyRunning = steps.some(isStepRunning);
+  // A call left pending when the stream ended is an interrupted step,
+  // shown as failed alongside explicit output errors.
+  const isInterruptedTool = (step: ProcessStep): boolean =>
+    step.kind === "tool" &&
+    !isStreaming &&
+    (step.tool.state === "input-streaming" ||
+      step.tool.state === "input-available");
   const anyFailed = steps.some(
-    (step) => step.kind === "tool" && toolStepStatus(step.tool) === "error",
+    (step) =>
+      step.kind === "tool" &&
+      (toolStepStatus(step.tool) === "error" || isInterruptedTool(step)),
   );
   const awaitingApproval = steps.some(
     (step) =>
@@ -491,10 +562,14 @@ function ChainOfThought({
       !step.tool.approval?.approved,
   );
   // Still generating the work phase: streaming and the final answer has
-  // not started. Covers the pauses between steps where no step is
-  // individually running (see the component doc above).
-  const generating = Boolean(isStreaming) && !hasText;
-  const inProgress = anyRunning || generating;
+  // not (yet) started. Covers the pauses between steps where no step is
+  // individually running (see the component doc above). This is the
+  // shadcn `running` flag: open while true, closed once answering.
+  const running = Boolean(isStreaming) && !answering;
+  const inProgress = anyRunning || running;
+  // Intermediate narration is a step to read, not a step to count: the
+  // "Realizó N pasos" summary counts only process steps, as before.
+  const processStepCount = steps.filter((step) => step.kind !== "text").length;
 
   // The summary says what is happening: the last running step's action,
   // or — when finished — how many steps the run took.
@@ -523,23 +598,23 @@ function ChainOfThought({
     } else {
       summary = t("chat.thinking");
     }
-  } else if (generating) {
+  } else if (running) {
     // Pause between steps: the last tool answered and the model has not
     // spoken yet. Still working — not done, and nothing failed.
     summary = t("chat.working");
   } else if (anyFailed) {
     summary =
-      steps.length === 1
+      processStepCount === 1
         ? t("message.stepFailedOne")
-        : t("message.stepsFailed", { count: steps.length });
+        : t("message.stepsFailed", { count: processStepCount });
   } else {
     summary =
-      steps.length === 1
+      processStepCount === 1
         ? t("message.stepDoneOne")
-        : t("message.stepsDone", { count: steps.length });
+        : t("message.stepsDone", { count: processStepCount });
   }
 
-  const open = awaitingApproval || (userOpen ?? false);
+  const open = awaitingApproval || (userOpen ?? running);
   const SummaryIcon = inProgress
     ? BotIcon
     : anyFailed
@@ -822,7 +897,29 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   // keeps the standalone list below the answer.
   const steps: ProcessStep[] = [];
   const legacySources: Array<{ key: string; title: string; url?: string }> = [];
+  // Chronological partition (see partition-parts): text at or before the
+  // last internal step (reasoning/tool) is intermediate narration that
+  // belongs inside the chain; text after it is the final answer. Grouping
+  // every text part into the answer — the old behavior — glued the
+  // narration onto the reply with no separator at all.
+  const lastInternalIndex = isUser ? -1 : findLastInternalIndex(allParts);
+  const answerTextParts: string[] = [];
+  let answerSegmentStreaming = false;
   allParts.forEach((part, index) => {
+    if (part.type === "text") {
+      if (isUser) return;
+      const partText = "text" in part ? (part.text ?? "") : "";
+      if (partText.trim().length === 0) return;
+      if (index <= lastInternalIndex) {
+        steps.push({ kind: "text", key: `text-${index}`, text: partText });
+      } else {
+        answerTextParts.push(partText);
+        if ("state" in part && part.state === "streaming") {
+          answerSegmentStreaming = true;
+        }
+      }
+      return;
+    }
     if (part.type === "reasoning") {
       const reasoningText = "text" in part ? (part.text ?? "") : "";
       if (reasoningText.trim().length > 0) {
@@ -911,21 +1008,75 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
   const branch = getBranchMetadata(message);
   const skillNames = isUser ? readPinnedSkillNames(message) : [];
 
+  // Final answer text: the trailing segment(s) after the last internal
+  // step, joined as separate blocks. (Joining every text part of the
+  // message with "" is what produced "…contadores animados.La página…".)
+  const answerText = answerTextParts.reduce((joined, segment) => {
+    if (!joined) return segment;
+    return /(?:\n|\s)$/.test(joined) || /^\s/.test(segment)
+      ? joined + segment
+      : `${joined}\n\n${segment}`;
+  }, "");
+  const hasAnswerText = !isUser && answerText.trim().length > 0;
+
+  // Delayed answering: while streaming, a trailing text segment is only
+  // *provisional* — it becomes final only when the stream ends without
+  // another tool call. Holding it back for ~600 ms keeps the chain open
+  // (and the segment unrendered outside) long enough for a following tool
+  // call to reclassify it as intermediate inside the chain, instead of
+  // collapsing and reopening with the text visibly jumping. When the run
+  // is not streaming the answer shows immediately.
+  // Each false→true flip of hasAnswerText is a new provisional-answer
+  // episode that must re-earn visibility; the episode counter is adjusted
+  // during render (the UserMessageText pattern above), and the effect
+  // below only runs the 600 ms timer for the current episode.
+  const [answerEpisode, setAnswerEpisode] = React.useState(0);
+  const [visibleEpisode, setVisibleEpisode] = React.useState(0);
+  const [prevHasAnswer, setPrevHasAnswer] = React.useState(false);
+  if (hasAnswerText !== prevHasAnswer) {
+    setPrevHasAnswer(hasAnswerText);
+    if (hasAnswerText) setAnswerEpisode((episode) => episode + 1);
+  }
+  React.useEffect(() => {
+    if (!hasAnswerText || !isStreaming) return undefined;
+    const episode = answerEpisode;
+    const timer = setTimeout(() => setVisibleEpisode(episode), 600);
+    return () => clearTimeout(timer);
+  }, [hasAnswerText, isStreaming, answerEpisode]);
+  const answerRevealed =
+    hasAnswerText && (!isStreaming || visibleEpisode === answerEpisode);
+  // Folding is stricter than revealing: while the provisional segment is
+  // still actively streaming, the chain stays open even after the reveal
+  // delay. Otherwise the 600 ms timer folds the chain mid-sentence during
+  // a pause (e.g. while the model is about to announce the next fetch),
+  // and the following tool call — which reclassifies the segment as
+  // intermediate — reopens it. The fold happens when the segment closes
+  // (done, still trailing) or when the stream ends.
+  const answering = answerRevealed && (!isStreaming || !answerSegmentStreaming);
+  const visibleAnswerText = answerRevealed ? answerText : "";
+
   // Parsing markdown is the expensive part of rendering a message. Memoizing
   // on the text lets renders with identical text (reasoning-only updates,
-  // vote changes, sibling streaming) skip the re-parse entirely.
+  // vote changes, sibling streaming) skip the re-parse entirely. The
+  // assistant renders only the final segment(s); intermediate narration
+  // lives inside the chain (IntermediateTextStep).
+  const displayText = isUser ? text : visibleAnswerText;
   const renderedMarkdown = React.useMemo(
     () => (
       <Markdown streaming={Boolean(isStreaming)} reply={message.id}>
-        {text}
+        {displayText}
       </Markdown>
     ),
-    [text, isStreaming, message.id],
+    [displayText, isStreaming, message.id],
   );
 
   async function handleCopy() {
-    if (!text) return;
-    await navigator.clipboard.writeText(text);
+    // Copy the final answer, not the glued whole: intermediate narration
+    // stays available inside the chain. Fall back to all text when there
+    // is no answer segment (run stopped mid-work).
+    const copyText = isUser ? text : answerText || text;
+    if (!copyText) return;
+    await navigator.clipboard.writeText(copyText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   }
@@ -943,7 +1094,8 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
           <ChainOfThought
             steps={steps}
             isStreaming={isStreaming}
-            hasText={Boolean(text)}
+            answering={answering}
+            hasAnswerText={hasAnswerText}
             onToolApproval={onToolApproval}
           />
         ) : null}
@@ -1009,7 +1161,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
           <UserSkillBadges names={skillNames} />
         ) : null}
 
-        {text ? (
+        {(isUser ? text : visibleAnswerText) ? (
           isUser ? (
             <Bubble align="end" variant="muted">
               <BubbleContent>
@@ -1082,7 +1234,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
           </div>
         ) : null}
 
-        {!isUser ? (
+        {!isUser && !isStreaming ? (
           <MessageFooter>
             <Button
               variant="ghost"

@@ -687,7 +687,7 @@ function ChatConversation({
     const text = message.parts
       .filter((p) => p.type === "text")
       .map((p) => ("text" in p ? p.text : ""))
-      .join("");
+      .join("\n\n");
     setEditMessage(message);
     setEditText(text);
   }, []);

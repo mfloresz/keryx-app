@@ -291,3 +291,109 @@ func TestReconnectSinceSeqZeroReplaysAllSteps(t *testing.T) {
 		t.Fatalf("sinceSeq=0 must replay the log, not the snapshot:\n%s", body)
 	}
 }
+
+// TestProcessTimelineTextSegmentsStaySeparate pins the intermediate-text
+// contract: narration emitted before a tool call and the answer emitted
+// after the tool result are separate text segments in place — never one
+// glued string — while consecutive chunks of one segment still merge.
+func TestProcessTimelineTextSegmentsStaySeparate(t *testing.T) {
+	tl := &processTimeline{}
+
+	tl.appendText("Voy a crear la página. ")
+	tl.appendText("Estética editorial de lujo.")
+	tl.openTool("c1", "update_artifact", `{"title":"Demo"}`)
+	tl.completeTool("c1", "update_artifact", `{"title":"Demo"}`, "saved")
+	tl.appendText("La página está lista.")
+
+	parts := tl.partsSnapshot()
+	wantTypes := []string{"text", "dynamic-tool", "text"}
+	if len(parts) != len(wantTypes) {
+		t.Fatalf("expected parts %v, got %d: %v", wantTypes, len(parts), parts)
+	}
+	for i, want := range wantTypes {
+		if parts[i]["type"] != want {
+			t.Errorf("part %d type = %v, want %v", i, parts[i]["type"], want)
+		}
+	}
+	if parts[0]["text"] != "Voy a crear la página. Estética editorial de lujo." {
+		t.Errorf("intermediate segment = %q, want the merged pre-tool narration", parts[0]["text"])
+	}
+	if parts[2]["text"] != "La página está lista." {
+		t.Errorf("final segment = %q, want only the post-tool answer", parts[2]["text"])
+	}
+}
+
+// TestAssistantMessageOrderedPersistsTextSegments: the persisted message
+// keeps the intermediate segment before the tool and the final segment
+// after it, instead of appending one accumulated text part at the end.
+func TestAssistantMessageOrderedPersistsTextSegments(t *testing.T) {
+	env := newAPITestEnv(t)
+	u := testUser(t, env, "textsegments@example.com")
+	chatID := createTestChat(t, env, u.User.ID)
+
+	tl := &processTimeline{}
+	tl.appendText("Voy a buscar el clima.")
+	tl.openTool("c1", "web_search", `{"query":"clima"}`)
+	tl.completeTool("c1", "web_search", `{"query":"clima"}`, "soleado")
+	tl.appendText("Hace sol.")
+
+	env.server.appendAssistantMessageOrdered(
+		chatID, u.User.ID, "msg_1",
+		"Voy a buscar el clima.Hace sol.", // accumulated, as callers pass it
+		tl.partsSnapshot(),
+	)
+
+	chat, err := env.store.GetChat(chatID, u.User.ID)
+	if err != nil {
+		t.Fatalf("get chat: %v", err)
+	}
+	var messages []struct {
+		Parts []map[string]any `json:"parts"`
+	}
+	if err := json.Unmarshal(chat.Messages, &messages); err != nil {
+		t.Fatalf("decode messages: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(messages))
+	}
+	parts := messages[0].Parts
+	wantTypes := []string{"text", "dynamic-tool", "text"}
+	if len(parts) != len(wantTypes) {
+		t.Fatalf("expected %d parts %v, got %d: %v", len(wantTypes), wantTypes, len(parts), parts)
+	}
+	for i, want := range wantTypes {
+		if parts[i]["type"] != want {
+			t.Errorf("part %d type = %v, want %v", i, parts[i]["type"], want)
+		}
+	}
+	if parts[0]["text"] != "Voy a buscar el clima." {
+		t.Errorf("intermediate part = %v, want its own segment", parts[0])
+	}
+	if parts[2]["text"] != "Hace sol." {
+		t.Errorf("final part = %v, want only the post-tool answer", parts[2])
+	}
+}
+
+// TestTimelinePrologueEventsIncludeTextSegments: the reconnect fallback
+// replays text segments at their own positions — intermediate narration
+// before the tool call, final answer after the (deferred) tool result.
+func TestTimelinePrologueEventsIncludeTextSegments(t *testing.T) {
+	tl := &processTimeline{}
+	tl.appendText("Voy a buscar.")
+	tl.openTool("c1", "web_search", `{"query":"clima"}`)
+	tl.completeTool("c1", "web_search", `{"query":"clima"}`, "soleado")
+	tl.appendText("Hace sol.")
+
+	events := timelinePrologueEvents(tl.partsSnapshot())
+	got := make([]string, len(events))
+	for i, ev := range events {
+		got[i] = ev.event
+	}
+	want := []string{"text", "tool_call", "tool_result", "text"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("prologue events = %v, want %v", got, want)
+	}
+	if events[0].extra["text"] != "Voy a buscar." || events[3].extra["text"] != "Hace sol." {
+		t.Errorf("prologue text segments out of place: %q / %q", events[0].extra["text"], events[3].extra["text"])
+	}
+}

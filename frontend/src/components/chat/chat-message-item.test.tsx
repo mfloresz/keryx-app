@@ -1,4 +1,4 @@
-import { fireEvent, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 /**
  * Render tests for the assistant message.
  *
@@ -6,7 +6,7 @@ import { fireEvent, render } from "@testing-library/react";
  * a live tool call showed up as an unnamed "tool", and a finished reasoning
  * block stayed expanded forever.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ChatMessageItem } from "#/components/chat/chat-message-item";
 import { I18nProvider } from "#/i18n";
@@ -250,10 +250,11 @@ describe("ChatMessageItem", () => {
     ) as HTMLButtonElement;
     expect(trigger.textContent).toContain("Creating the document");
     expect(trigger.textContent).toContain("Revolución Mexicana");
-    // Still collapsed by default: expanding is the user's call.
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-
-    fireEvent.click(trigger);
+    // While the agent is still working the chain is open (shadcn
+    // `open ?? running`), and the narration before the call is an
+    // intermediate step inside it — not answer text below it.
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(chain?.textContent).toContain("Voy a construirla.");
     expect(chain?.textContent).toContain("Creating the document");
     expect(chain?.textContent).not.toContain("partial content");
   });
@@ -262,7 +263,7 @@ describe("ChatMessageItem", () => {
     // Every step is done and the final answer has not started, but the
     // stream is still live (the model is about to speak again): the
     // summary must not flash the finished checkmark/step count. The
-    // chain also stays collapsed — it only opens on the user's click.
+    // chain stays open while working — it folds when the answer starts.
     const { container } = renderMessage(
       [
         { type: "reasoning", text: "pensando", state: "done" },
@@ -283,9 +284,334 @@ describe("ChatMessageItem", () => {
     ) as HTMLButtonElement;
     expect(trigger.textContent).toContain("Working…");
     expect(trigger.textContent).not.toContain("Completed");
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     const line = trigger.querySelector("[data-slot=trace-line]");
     expect(line?.getAttribute("data-status")).toBe("running");
+  });
+
+  it("folds pre-tool narration into the chain and shows only trailing text as the answer", () => {
+    // The screenshot bug: pre-tool narration and the final answer were
+    // rendered as one glued text ("…animados.La página está lista.").
+    const { container } = renderMessage([
+      { type: "text", text: "Voy a crear la página.", state: "done" },
+      {
+        type: "tool-update_artifact",
+        toolCallId: "c1",
+        state: "output-available",
+        input: { title: "Demo" },
+        output: "saved",
+      },
+      { type: "text", text: "La página está lista.", state: "done" },
+    ]);
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    const trigger = chain?.querySelector(
+      "[data-slot=trace-collapsible-trigger]",
+    ) as HTMLButtonElement;
+    // Finished messages stay folded with the step count as summary.
+    expect(trigger.getAttribute("aria-expanded")).not.toBe("true");
+
+    // The narration lives inside the chain; the answer lives outside it.
+    const intermediate = chain?.querySelector(
+      "[data-slot=chain-intermediate-text]",
+    );
+    expect(intermediate?.textContent).toContain("Voy a crear la página.");
+    expect(chain?.textContent).not.toContain("La página está lista.");
+    expect(container.textContent).not.toContain("página.La página");
+    expect(
+      container.textContent?.indexOf("La página está lista."),
+    ).toBeGreaterThan(
+      container.textContent?.indexOf("Voy a crear la página.") ?? -1,
+    );
+  });
+
+  it("keeps the chain open between tools and respects a manual close", () => {
+    const { container } = renderMessage(
+      [
+        {
+          type: "tool-web_search",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { query: "clima" },
+          output: "resultados",
+        },
+        { type: "text", text: "Ahora consulto la fuente.", state: "done" },
+        {
+          type: "tool-fetch_url",
+          toolCallId: "c2",
+          state: "output-available",
+          input: { url: "https://example.com/a" },
+          output: "contenido",
+        },
+      ],
+      { isStreaming: true },
+    );
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    const trigger = chain?.querySelector(
+      "[data-slot=trace-collapsible-trigger]",
+    ) as HTMLButtonElement;
+    // Still working (no trailing answer): open, narration inside.
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(
+      chain?.querySelector("[data-slot=chain-intermediate-text]")?.textContent,
+    ).toContain("Ahora consulto la fuente.");
+
+    // The user's own toggle wins over the automatic state.
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("delays the provisional final answer while streaming, then folds the chain", () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = renderMessage(
+        [
+          {
+            type: "tool-web_search",
+            toolCallId: "c1",
+            state: "output-available",
+            input: { query: "clima" },
+            output: "resultados",
+          },
+          { type: "text", text: "Respuesta final.", state: "done" },
+        ],
+        { isStreaming: true },
+      );
+
+      const chain = container.querySelector("[data-slot=chain-of-thought]");
+      const trigger = chain?.querySelector(
+        "[data-slot=trace-collapsible-trigger]",
+      ) as HTMLButtonElement;
+      // Not yet known to be final: held back, chain still open.
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(container.textContent).not.toContain("Respuesta final.");
+
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(container.textContent).toContain("Respuesta final.");
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+      // A manual reopen sticks.
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not fold the chain while the trailing segment is still streaming", () => {
+    // Regression: the 600 ms reveal timer alone folded the chain
+    // mid-sentence during pauses (while the model was about to announce
+    // the next tool call), and the tool's arrival reopened it. An
+    // actively streaming segment must keep the chain open regardless.
+    vi.useFakeTimers();
+    try {
+      const message = (state: string) =>
+        ({
+          id: "m1",
+          role: "assistant",
+          parts: [
+            {
+              type: "tool-web_search",
+              toolCallId: "c1",
+              state: "output-available",
+              input: { query: "clima" },
+              output: "resultados",
+            },
+            { type: "text", text: "Respuesta en curso.", state },
+          ],
+        }) as never;
+      const { container, rerender } = render(
+        <I18nProvider>
+          <ChatMessageItem message={message("streaming")} isStreaming />
+        </I18nProvider>,
+      );
+      const trigger = container.querySelector(
+        "[data-slot=trace-collapsible-trigger]",
+      ) as HTMLButtonElement;
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      // Revealed (visible below the chain) but not folded.
+      expect(container.textContent).toContain("Respuesta en curso.");
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+      // Once the segment closes and is still trailing, the fold applies.
+      rerender(
+        <I18nProvider>
+          <ChatMessageItem message={message("done")} isStreaming />
+        </I18nProvider>,
+      );
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reclassifies a streaming segment as intermediate without folding first", () => {
+    vi.useFakeTimers();
+    try {
+      const before = {
+        id: "m1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-web_search",
+            toolCallId: "c1",
+            state: "output-available",
+            input: { query: "clima" },
+            output: "resultados",
+          },
+          {
+            type: "text",
+            text: "Ahora consulto la fuente.",
+            state: "streaming",
+          },
+        ],
+      } as never;
+      const after = {
+        id: "m1",
+        role: "assistant",
+        parts: [
+          {
+            type: "tool-web_search",
+            toolCallId: "c1",
+            state: "output-available",
+            input: { query: "clima" },
+            output: "resultados",
+          },
+          { type: "text", text: "Ahora consulto la fuente.", state: "done" },
+          {
+            type: "tool-fetch_url",
+            toolCallId: "c2",
+            state: "input-streaming",
+            input: { url: "https://example.com/a" },
+          },
+        ],
+      } as never;
+      const { container, rerender } = render(
+        <I18nProvider>
+          <ChatMessageItem message={before} isStreaming />
+        </I18nProvider>,
+      );
+      const trigger = container.querySelector(
+        "[data-slot=trace-collapsible-trigger]",
+      ) as HTMLButtonElement;
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+
+      // The fetch arrives: the segment moves inside the chain and the
+      // chain has stayed open the whole time (no collapse/reopen cycle).
+      rerender(
+        <I18nProvider>
+          <ChatMessageItem message={after} isStreaming />
+        </I18nProvider>,
+      );
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(
+        container.querySelector("[data-slot=chain-intermediate-text]")
+          ?.textContent,
+      ).toContain("Ahora consulto la fuente.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("marks a tool left pending when the stream ends as error, not running", () => {
+    const { container } = renderMessage([
+      {
+        type: "tool-read_file",
+        toolCallId: "c1",
+        state: "input-streaming",
+        input: { path: "a.md" },
+      },
+    ]);
+
+    expect(
+      container.querySelector("[data-slot=trace-line][data-status=error]"),
+    ).not.toBeNull();
+    expect(
+      container.querySelector("[data-slot=trace-line][data-status=running]"),
+    ).toBeNull();
+  });
+
+  it("copies only the final answer, not the intermediate narration", () => {
+    const writeText = vi
+      .fn<(text: string) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    try {
+      const { getByRole } = renderMessage([
+        { type: "text", text: "Voy a crear la página.", state: "done" },
+        {
+          type: "tool-update_artifact",
+          toolCallId: "c1",
+          state: "output-available",
+          input: { title: "Demo" },
+          output: "saved",
+        },
+        { type: "text", text: "La página está lista.", state: "done" },
+      ]);
+
+      fireEvent.click(getByRole("button", { name: /copy/i }));
+      expect(writeText).toHaveBeenCalledWith("La página está lista.");
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        value: undefined,
+        configurable: true,
+      });
+    }
+  });
+
+  it("hides message actions while the answer is still streaming", () => {
+    const parts = [
+      {
+        type: "tool-web_search",
+        toolCallId: "c1",
+        state: "output-available",
+        input: { query: "clima" },
+        output: "resultados",
+      },
+      { type: "text", text: "Respuesta.", state: "done" },
+    ] as never[];
+    const { container, rerender, queryByRole } = render(
+      <I18nProvider>
+        <ChatMessageItem
+          message={{ id: "m1", role: "assistant", parts } as never}
+          isStreaming
+        />
+      </I18nProvider>,
+    );
+    expect(queryByRole("button", { name: /copy/i })).toBeNull();
+
+    rerender(
+      <I18nProvider>
+        <ChatMessageItem
+          message={{ id: "m1", role: "assistant", parts } as never}
+          isStreaming={false}
+        />
+      </I18nProvider>,
+    );
+    expect(container.querySelectorAll("button").length).toBeGreaterThan(0);
+    expect(queryByRole("button", { name: /copy/i })).not.toBeNull();
+  });
+
+  it("renders no chain for a plain text answer", () => {
+    const { container } = renderMessage([
+      { type: "text", text: "Solo texto.", state: "done" },
+    ]);
+
+    expect(container.querySelector("[data-slot=chain-of-thought]")).toBeNull();
+    expect(container.textContent).toContain("Solo texto.");
   });
 
   it("collapses each reasoning step inside the expanded chain", () => {
