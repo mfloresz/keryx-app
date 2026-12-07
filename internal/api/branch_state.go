@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 )
 
 // BranchState and BranchSnapshot are the typed envelope of the persisted
@@ -68,9 +69,7 @@ func (s *BranchState) UnmarshalJSON(data []byte) error {
 
 func (s BranchState) MarshalJSON() ([]byte, error) {
 	fields := make(map[string]json.RawMessage, len(s.extra)+4)
-	for k, v := range s.extra {
-		fields[k] = v
-	}
+	maps.Copy(fields, s.extra)
 	snapshots := s.Snapshots
 	if snapshots == nil {
 		snapshots = []BranchSnapshot{}
@@ -131,9 +130,7 @@ func (s *BranchSnapshot) UnmarshalJSON(data []byte) error {
 
 func (s BranchSnapshot) MarshalJSON() ([]byte, error) {
 	fields := make(map[string]json.RawMessage, len(s.extra)+4)
-	for k, v := range s.extra {
-		fields[k] = v
-	}
+	maps.Copy(fields, s.extra)
 	messages := s.Messages
 	if messages == nil {
 		messages = []json.RawMessage{}

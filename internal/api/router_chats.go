@@ -1905,7 +1905,7 @@ func (s *Server) handleClearChat(w http.ResponseWriter, r *http.Request) {
 	// cleared content. If it does not finish in time, refuse the clear
 	// (409) instead of racing it. The wait happens without the chat lock:
 	// the finishing run needs the lock to persist its final message.
-	for attempt := 0; attempt < 3; attempt++ {
+	for range 3 {
 		if active := s.activeStreams.get(chatID); active != nil && !active.isDone() {
 			active.Cancel()
 			if !waitStreamDone(active, clearWaitTimeout) {

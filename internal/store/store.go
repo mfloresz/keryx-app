@@ -232,10 +232,8 @@ func indexSQL(collection, name string, unique bool, columnsExpr, whereExpr strin
 // index list is restored so callers never see a mutated-but-unsaved schema.
 func (s *Store) ensureIndex(c *core.Collection, name string, unique bool, columnsExpr, whereExpr string) error {
 	expected := indexSQL(c.Name, name, unique, columnsExpr, whereExpr)
-	for _, idx := range c.Indexes {
-		if idx == expected {
-			return nil
-		}
+	if slices.Contains(c.Indexes, expected) {
+		return nil
 	}
 	prev := slices.Clone(c.Indexes)
 	c.AddIndex(name, unique, columnsExpr, whereExpr)

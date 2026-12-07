@@ -226,7 +226,7 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	var all []Tool
 	cursor := ""
 	seenCursors := map[string]bool{}
-	for page := 0; page < 20; page++ {
+	for range 20 {
 		params := map[string]any{}
 		if cursor != "" {
 			params["cursor"] = cursor

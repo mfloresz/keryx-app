@@ -335,12 +335,12 @@ func parseSkillMarkdown(content string) (skillFrontmatter, string, error) {
 	rest := strings.TrimPrefix(content, "---")
 	rest = strings.TrimPrefix(rest, "\r\n")
 	rest = strings.TrimPrefix(rest, "\n")
-	end := strings.Index(rest, "\n---")
-	if end < 0 {
+	before, after, ok := strings.Cut(rest, "\n---")
+	if !ok {
 		return skillFrontmatter{}, "", fmt.Errorf("unterminated frontmatter")
 	}
-	fmText := rest[:end]
-	body := rest[end+len("\n---"):]
+	fmText := before
+	body := after
 	body = strings.TrimPrefix(body, "\r\n")
 	body = strings.TrimPrefix(body, "\n")
 	var fm skillFrontmatter
