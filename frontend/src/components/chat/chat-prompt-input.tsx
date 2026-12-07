@@ -5,7 +5,6 @@ import {
   GlobeIcon,
   PaperclipIcon,
   PlusIcon,
-  SparklesIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -161,7 +160,7 @@ export function ChatPromptInput({
         if (!cancelled) setSkills(list);
       })
       .catch(() => {
-        // Without the catalog the skills button simply stays hidden.
+        // Without the catalog the slash picker simply never opens.
         if (!cancelled) setSkills([]);
       });
     return () => {
@@ -188,8 +187,7 @@ export function ChatPromptInput({
   const isConverting = files.some((file) => file.converting);
 
   // `/` trigger at the caret and the skills it matches. The picker hides
-  // while busy (like the Skills button) and after Escape/blur until the
-  // typed trigger changes.
+  // while busy and after Escape/blur until the typed trigger changes.
   const skillTrigger = skills.length ? parseSkillTrigger(text, caret) : null;
   const skillMatches = skillTrigger
     ? filterSkills(skills, skillTrigger.query)
@@ -558,58 +556,6 @@ export function ChatPromptInput({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            {skills.length > 0 ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      variant={pinnedSkills.length ? "default" : "ghost"}
-                      size="xs"
-                      aria-label={t("chat.skills.menuLabel")}
-                      className={isBusy ? "pointer-events-none opacity-50" : ""}
-                    />
-                  }
-                >
-                  <SparklesIcon className="size-4" />
-                  <span className="hidden sm:inline">
-                    {t("chat.skills.menuLabel")}
-                  </span>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-64">
-                  {skills.map((skill) => {
-                    const pinned = pinnedSkills.includes(skill.name);
-                    return (
-                      <DropdownMenuItem
-                        key={skill.name}
-                        onClick={() => {
-                          if (pinned) {
-                            setPinnedSkills((current) =>
-                              current.filter((s) => s !== skill.name),
-                            );
-                          } else {
-                            addPinnedSkill(skill.name);
-                          }
-                        }}
-                      >
-                        <SparklesIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
-                        <span className="min-w-0">
-                          <span className="block truncate">{skill.name}</span>
-                          {skill.description ? (
-                            <span className="block truncate text-xs text-muted-foreground">
-                              {skill.description}
-                            </span>
-                          ) : null}
-                        </span>
-                        {pinned ? (
-                          <CheckIcon className="ms-auto size-4 shrink-0" />
-                        ) : null}
-                      </DropdownMenuItem>
-                    );
-                  })}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : null}
-
             {webSearchGloballyEnabled ? (
               <Button
                 type="button"
@@ -694,7 +640,17 @@ export function ChatPromptInput({
                 >
                   <SelectValue placeholder={activePresetTitle} />
                 </SelectTrigger>
-                <SelectContent>
+                {/* alignItemWithTrigger off + align=end: the trigger sits at
+                    the composer's right edge, so the popup must grow leftward
+                    (and flip above the composer) instead of overlaying the
+                    trigger and spilling past the right edge. w-max/min-w-56:
+                    the popup width must fit the longest preset label, not
+                    the short selected one the trigger happens to show. */}
+                <SelectContent
+                  align="end"
+                  alignItemWithTrigger={false}
+                  className="w-max min-w-56 max-w-[calc(100vw-2rem)]"
+                >
                   {presets.map((p) => (
                     <SelectItem
                       key={p.preset}

@@ -135,6 +135,20 @@ describe("ChatPromptInput slash skill picker", () => {
     expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   });
 
+  it("does not render a Skills button (skills are picked via /)", async () => {
+    const user = userEvent.setup();
+    renderComposer();
+
+    expect(
+      screen.queryByRole("button", { name: "Skills" }),
+    ).not.toBeInTheDocument();
+
+    // The slash picker still offers the catalog.
+    const input = screen.getByRole("textbox");
+    await user.type(input, "/api");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+  });
+
   it("does not offer agents in the add-tools menu", async () => {
     const user = userEvent.setup();
     renderComposer();
