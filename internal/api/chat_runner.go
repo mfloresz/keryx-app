@@ -190,7 +190,7 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 			return s.execRecallMemoryTool(p, input)
 		}
 		if _, isMcp := p.mcpRefs[toolName]; isMcp {
-			return s.execMcpTool(ctx, p.mcpRefs, toolName, input)
+			return s.execMcpTool(ctx, p, p.mcpRefs, toolName, input)
 		}
 		if p.projectExec != nil {
 			return p.projectExec(ctx, toolName, input)

@@ -274,8 +274,10 @@ func (s *Server) mcpServerInstructionsSection(refs map[string]mcpToolRef) string
 	return b.String()
 }
 
-// execMcpTool calls the remote MCP tool behind an exposed name.
-func (s *Server) execMcpTool(ctx context.Context, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
+// execMcpTool calls the remote MCP tool behind an exposed name. Image URLs
+// in the result are persisted as chat attachments first (see mcp_images.go)
+// so the model embeds durable internal URLs instead of expiring remote ones.
+func (s *Server) execMcpTool(ctx context.Context, p *chatRunParams, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
 	ref, ok := refs[toolName]
 	if !ok {
 		// Fall back to the cached registry (refs travel with the run, but a
@@ -291,5 +293,6 @@ func (s *Server) execMcpTool(ctx context.Context, refs map[string]mcpToolRef, to
 	if err != nil {
 		return fmt.Sprintf("MCP tool %s failed: %v", toolName, err), nil
 	}
+	text = s.persistMcpImages(ctx, p.chatID, p.userID, text)
 	return ai.TruncateText(text, 60_000), nil
 }
