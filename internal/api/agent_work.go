@@ -110,6 +110,9 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	mode := approvalModeOf(ag)
 	includeDestructive := w.interactive && mode != "auto"
 	mcpDefs, mcpRefs := s.mcpToolSet(ctx, includeDestructive)
+	if len(mcpDefs) > 0 {
+		systemPrompt += buildMcpSystemPrompt()
+	}
 	budget := contextBudgetFor(modelID)
 	params := chatRunParams{
 		chatID:        chatID,

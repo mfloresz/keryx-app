@@ -219,6 +219,22 @@ func stripTimelineLabel(input json.RawMessage) json.RawMessage {
 	return out
 }
 
+// buildMcpSystemPrompt returns the prompt section advertising the
+// conventions for MCP tools in this run. The critical case is asynchronous
+// generation/editing tools (image/video generation services): they return a
+// job handle in a queued/scheduled/running state and only produce the final
+// asset later. Without this instruction models tend to end their turn
+// announcing "generation started", forcing the user to prod again; the
+// section makes waiting-for-completion part of the same turn.
+func buildMcpSystemPrompt() string {
+	return "\n\n### MCP tools\n" +
+		"Some MCP tools start asynchronous jobs (image/video generation and editing): calling one may return a job id with a status such as scheduled, queued, pending or running instead of the finished result. That is an intermediate state, never a final answer:\n" +
+		"- Poll the server's status/result tool with that job id, a few seconds apart, within this same turn until the job reaches a terminal state (completed/succeeded or failed). Generation can take a couple of minutes; keep polling for dozens of checks if needed instead of ending your turn.\n" +
+		"- Only reply to the user once you have the terminal result. If it is an image, show it in the reply as Markdown image syntax (![short alt](url)) using the URL the tool returned — do not merely announce that generation has started or finished, and do not paste a bare URL when you can embed the image.\n" +
+		"- If many polls pass and the job is still not terminal, say so honestly, include the job id and its current status, and tell the user you can check again on their next message. Never claim completion (or show an image) before the job reports it.\n" +
+		"- Synchronous MCP tools (immediate results) need no polling; just use their result normally.\n"
+}
+
 // execMcpTool calls the remote MCP tool behind an exposed name.
 func (s *Server) execMcpTool(ctx context.Context, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
 	ref, ok := refs[toolName]
