@@ -234,20 +234,62 @@ export const deleteAdminAgent = (id: string) =>
 export interface McpServerInfo {
   id: string;
   name: string;
-  url: string;
+  transport?: string;
+  auth?: string;
+  url?: string;
+  command?: string;
+  args?: string[];
   enabled: boolean;
   headerNames?: string[];
+  envNames?: string[];
+  oauthConnected?: boolean;
 }
 
 export interface McpServerPayload {
   name: string;
-  url: string;
+  transport?: string;
+  auth?: string;
+  url?: string;
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
   enabled: boolean;
   headers?: Record<string, string>;
 }
 
+export interface McpOAuthLoginResponse {
+  connected: boolean;
+  pending?: boolean;
+  authorizationUrl?: string;
+}
+
+export interface McpOAuthStatus {
+  auth: string;
+  oauthConnected: boolean;
+  pending: boolean;
+  authorizationUrl?: string;
+  error?: string;
+}
+
+export const startMcpOAuthLogin = (id: string) =>
+  adminFetch(`/api/admin/mcp-servers/${id}/oauth/login`, {
+    method: "POST",
+  }).then((r) => readJson<McpOAuthLoginResponse>(r));
+
+export const getMcpOAuthStatus = (id: string) =>
+  adminFetch(`/api/admin/mcp-servers/${id}/oauth/status`).then((r) =>
+    readJson<McpOAuthStatus>(r),
+  );
+
+export const disconnectMcpOAuth = (id: string) =>
+  adminFetch(`/api/admin/mcp-servers/${id}/oauth/disconnect`, {
+    method: "POST",
+  }).then((r) => readJson<Record<string, unknown>>(r));
+
 export const listMcpServers = () =>
-  adminFetch("/api/admin/mcp-servers").then((r) => readJson<McpServerInfo[]>(r));
+  adminFetch("/api/admin/mcp-servers").then((r) =>
+    readJson<McpServerInfo[]>(r),
+  );
 
 export const createMcpServer = (payload: McpServerPayload) =>
   adminFetch("/api/admin/mcp-servers", {

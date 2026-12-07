@@ -1,6 +1,4 @@
-import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import {
   BotIcon,
   PencilIcon,
@@ -9,9 +7,11 @@ import {
   SaveIcon,
   Trash2Icon,
 } from "lucide-react";
+import * as React from "react";
+import { toast } from "sonner";
 
-import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import { Button } from "#/components/ui/button";
+import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -40,7 +40,9 @@ import {
   deleteAdminInvitation,
   deleteMcpServer,
   deleteProviderKey,
+  disconnectMcpOAuth,
   getDailyQuota,
+  getMcpOAuthStatus,
   getTelegramConfig,
   deletePromptOverride,
   getModelPresets,
@@ -60,6 +62,7 @@ import {
   setDailyQuota,
   setTelegramConfig,
   setWebSearchConfig,
+  startMcpOAuthLogin,
   testMcpServer,
   updateAdminAgent,
   updateMcpServer,
@@ -87,7 +90,10 @@ export function AdminConsole() {
   const queryClient = useQueryClient();
   const [tab, setTab] = React.useState<AdminTab>("access");
 
-  const users = useQuery({ queryKey: ["admin", "users"], queryFn: listAdminUsers });
+  const users = useQuery({
+    queryKey: ["admin", "users"],
+    queryFn: listAdminUsers,
+  });
   const invitations = useQuery({
     queryKey: ["admin", "invitations"],
     queryFn: listAdminInvitations,
@@ -157,12 +163,8 @@ export function AdminConsole() {
         <TabsTrigger value="connections">
           {t("admin.connections.title")}
         </TabsTrigger>
-        <TabsTrigger value="models">
-          {t("admin.dashboard.models")}
-        </TabsTrigger>
-        <TabsTrigger value="behavior">
-          {t("admin.behavior.title")}
-        </TabsTrigger>
+        <TabsTrigger value="models">{t("admin.dashboard.models")}</TabsTrigger>
+        <TabsTrigger value="behavior">{t("admin.behavior.title")}</TabsTrigger>
       </TabsList>
 
       {/* ---- Access: users + invitations ---- */}
@@ -389,9 +391,7 @@ function InvitationsCard({
       toast.success(t("admin.invitations.createSuccess"));
     } catch (err) {
       toast.error(
-        err instanceof Error
-          ? err.message
-          : t("admin.invitations.createError"),
+        err instanceof Error ? err.message : t("admin.invitations.createError"),
       );
     } finally {
       setIsCreating(false);
@@ -495,9 +495,7 @@ function InvitationsCard({
               ) : null}
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="invite-role">
-                {t("admin.invitations.role")}
-              </Label>
+              <Label htmlFor="invite-role">{t("admin.invitations.role")}</Label>
               <Select
                 items={{
                   user: t("admin.shared.roleUser"),
@@ -840,9 +838,8 @@ function TitlePolicyCard({
   onChanged: () => Promise<unknown>;
 }) {
   const { t } = useI18n();
-  const [mode, setMode] = React.useState<TitleGenerationPolicy["mode"]>(
-    "chat_model",
-  );
+  const [mode, setMode] =
+    React.useState<TitleGenerationPolicy["mode"]>("chat_model");
   const [modelId, setModelId] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
   const [dirty, setDirty] = React.useState(false);
@@ -1092,9 +1089,17 @@ function PromptsCard({
     );
   }
 
-  const entries: Array<{ key: string; label: string; override: PromptOverride }> = [
+  const entries: Array<{
+    key: string;
+    label: string;
+    override: PromptOverride;
+  }> = [
     { key: "base", label: t("admin.prompts.base"), override: prompts.base },
-    { key: "title", label: t("admin.prompts.titlePrompt"), override: prompts.title },
+    {
+      key: "title",
+      label: t("admin.prompts.titlePrompt"),
+      override: prompts.title,
+    },
   ];
 
   return (
@@ -1148,7 +1153,7 @@ function PromptsCard({
                 }))
               }
               rows={8}
-              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
             />
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-muted-foreground">
@@ -1432,7 +1437,7 @@ function GlobalAgentDialog({
               value={systemPrompt}
               onChange={(event) => setSystemPrompt(event.target.value)}
               rows={8}
-              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
             />
           </div>
         </div>
@@ -1464,41 +1469,100 @@ function McpServersCard({
 }) {
   const { t } = useI18n();
   const [name, setName] = React.useState("");
+  const [transport, setTransport] = React.useState<"http" | "stdio">("http");
+  const [auth, setAuth] = React.useState<"none" | "oauth">("none");
   const [url, setUrl] = React.useState("");
   const [headers, setHeaders] = React.useState("");
+  const [command, setCommand] = React.useState("");
+  const [argsText, setArgsText] = React.useState("");
+  const [envText, setEnvText] = React.useState("");
   const [enabled, setEnabled] = React.useState(true);
   const [isAdding, setIsAdding] = React.useState(false);
-  const [testResults, setTestResults] = React.useState<
-    Record<string, string>
+  const [testResults, setTestResults] = React.useState<Record<string, string>>(
+    {},
+  );
+  const [oauthPending, setOAuthPending] = React.useState<
+    Record<string, boolean>
   >({});
 
+  function parseJsonStringMap(text: string): Record<string, string> {
+    const value = JSON.parse(text) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (typeof v !== "string") throw new Error("not strings");
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function parseJsonStringArray(text: string): string[] {
+    const value = JSON.parse(text) as unknown;
+    if (!Array.isArray(value) || value.some((v) => typeof v !== "string")) {
+      throw new Error("not strings");
+    }
+    return value as string[];
+  }
+
   async function handleAdd() {
+    const isStdio = transport === "stdio";
     let parsedHeaders: Record<string, string> | undefined;
-    if (headers.trim()) {
+    let parsedArgs: string[] | undefined;
+    let parsedEnv: Record<string, string> | undefined;
+    if (!isStdio && auth !== "oauth" && headers.trim()) {
       try {
-        const value = JSON.parse(headers) as Record<string, unknown>;
-        parsedHeaders = {};
-        for (const [k, v] of Object.entries(value)) {
-          if (typeof v !== "string") throw new Error("not strings");
-          parsedHeaders[k] = v;
-        }
+        parsedHeaders = parseJsonStringMap(headers);
       } catch {
         toast.error(t("admin.mcp.headersInvalid"));
         return;
       }
     }
+    if (isStdio) {
+      if (argsText.trim()) {
+        try {
+          parsedArgs = parseJsonStringArray(argsText);
+        } catch {
+          toast.error(t("admin.mcp.argsInvalid"));
+          return;
+        }
+      }
+      if (envText.trim()) {
+        try {
+          parsedEnv = parseJsonStringMap(envText);
+        } catch {
+          toast.error(t("admin.mcp.envInvalid"));
+          return;
+        }
+      }
+    }
     setIsAdding(true);
     try {
-      await createMcpServer({
-        name: name.trim(),
-        url: url.trim(),
-        enabled,
-        headers: parsedHeaders,
-      });
+      await createMcpServer(
+        isStdio
+          ? {
+              name: name.trim(),
+              transport: "stdio",
+              command: command.trim(),
+              args: parsedArgs,
+              env: parsedEnv,
+              enabled,
+            }
+          : {
+              name: name.trim(),
+              transport: "http",
+              auth,
+              url: url.trim(),
+              enabled,
+              headers: parsedHeaders,
+            },
+      );
       toast.success(t("admin.mcp.addSuccess"));
       setName("");
       setUrl("");
       setHeaders("");
+      setCommand("");
+      setArgsText("");
+      setEnvText("");
+      setAuth("none");
       await onChanged();
     } catch (err) {
       toast.error(
@@ -1513,13 +1577,96 @@ function McpServersCard({
     try {
       await updateMcpServer(server.id, {
         name: server.name,
-        url: server.url,
+        transport: server.transport ?? "http",
+        auth: server.auth ?? "none",
+        url: server.url ?? "",
+        command: server.command ?? "",
+        args: server.args,
         enabled: next,
       });
       await onChanged();
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : t("admin.mcp.updateFailed"),
+      );
+    }
+  }
+
+  async function handleOAuthLogin(server: McpServerInfo) {
+    setOAuthPending((current) => ({ ...current, [server.id]: true }));
+    const clearPending = () =>
+      setOAuthPending((current) => ({ ...current, [server.id]: false }));
+    // Open the tab synchronously within the click gesture (popup blockers
+    // reject window.open after an await); navigate it once the backend
+    // returns the authorization URL.
+    const popup = window.open("", "_blank");
+    try {
+      const started = await startMcpOAuthLogin(server.id);
+      if (started.connected) {
+        popup?.close();
+        toast.success(t("admin.mcp.oauthSuccess"));
+        await onChanged();
+        return;
+      }
+      let opened = false;
+      const openOnce = (authUrl?: string) => {
+        if (authUrl && !opened) {
+          opened = true;
+          if (popup && !popup.closed) {
+            popup.location.href = authUrl;
+          } else {
+            window.open(authUrl, "_blank", "noopener,noreferrer");
+          }
+          toast.info(t("admin.mcp.oauthWaiting"));
+        }
+      };
+      openOnce(started.authorizationUrl);
+      // Poll the flow status (2s x 90 ≈ 3 min) until the browser callback
+      // lands and the backend persisted the tokens.
+      for (let attempt = 0; attempt < 90; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        let status;
+        try {
+          status = await getMcpOAuthStatus(server.id);
+        } catch {
+          continue;
+        }
+        if (status.oauthConnected) {
+          toast.success(t("admin.mcp.oauthSuccess"));
+          await onChanged();
+          return;
+        }
+        openOnce(status.authorizationUrl);
+        if (status.error) {
+          toast.error(status.error);
+          return;
+        }
+        if (!status.pending && attempt > 2) {
+          toast.error(t("admin.mcp.oauthFailed"));
+          return;
+        }
+      }
+      toast.error(t("admin.mcp.oauthFailed"));
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.mcp.oauthFailed"),
+      );
+    } finally {
+      clearPending();
+      void onChanged();
+    }
+  }
+
+  async function handleOAuthDisconnect(server: McpServerInfo) {
+    try {
+      await disconnectMcpOAuth(server.id);
+      toast.success(t("admin.mcp.oauthDisconnectSuccess"));
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : t("admin.mcp.oauthDisconnectFailed"),
       );
     }
   }
@@ -1577,9 +1724,17 @@ function McpServersCard({
               <div className="min-w-0">
                 <p className="truncate text-sm font-medium">{server.name}</p>
                 <p className="truncate text-xs text-muted-foreground">
-                  {server.url}
+                  {server.transport === "stdio"
+                    ? `${server.command ?? ""} ${(server.args ?? []).join(" ")}`.trim()
+                    : server.url}
                   {server.headerNames?.length
                     ? ` · ${server.headerNames.join(", ")}`
+                    : ""}
+                  {server.envNames?.length
+                    ? ` · ${server.envNames.join(", ")}`
+                    : ""}
+                  {server.auth === "oauth"
+                    ? ` · OAuth (${server.oauthConnected ? t("admin.mcp.oauthConnected") : t("admin.mcp.oauthNotConnected")})`
                     : ""}
                 </p>
                 {testResults[server.id] ? (
@@ -1600,6 +1755,30 @@ function McpServersCard({
                 >
                   {t("admin.mcp.test")}
                 </Button>
+                {server.auth === "oauth" &&
+                  (server.oauthConnected ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!!oauthPending[server.id]}
+                      onClick={() => void handleOAuthDisconnect(server)}
+                    >
+                      {t("admin.mcp.oauthDisconnect")}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={!!oauthPending[server.id]}
+                      onClick={() => void handleOAuthLogin(server)}
+                    >
+                      {oauthPending[server.id]
+                        ? t("admin.mcp.oauthConnecting")
+                        : t("admin.mcp.oauthConnect")}
+                    </Button>
+                  ))}
                 <Button
                   type="button"
                   variant="ghost"
@@ -1626,25 +1805,110 @@ function McpServersCard({
           />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="mcp-url">{t("admin.mcp.url")}</Label>
-          <Input
-            id="mcp-url"
-            type="url"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="http://localhost:3000/mcp"
-          />
+          <Label>{t("admin.mcp.transport")}</Label>
+          <Select
+            items={{
+              http: t("admin.mcp.transportHttp"),
+              stdio: t("admin.mcp.transportStdio"),
+            }}
+            value={transport}
+            onValueChange={(v) => setTransport(String(v) as "http" | "stdio")}
+          >
+            <SelectTrigger id="mcp-transport" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="http">
+                {t("admin.mcp.transportHttp")}
+              </SelectItem>
+              <SelectItem value="stdio">
+                {t("admin.mcp.transportStdio")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-        <div className="space-y-1.5 sm:col-span-2">
-          <Label htmlFor="mcp-headers">{t("admin.mcp.headers")}</Label>
-          <Input
-            id="mcp-headers"
-            value={headers}
-            onChange={(event) => setHeaders(event.target.value)}
-            placeholder={t("admin.mcp.headersPlaceholder")}
-            className="font-mono text-xs"
-          />
-        </div>
+        {transport === "http" ? (
+          <>
+            <div className="space-y-1.5">
+              <Label htmlFor="mcp-url">{t("admin.mcp.url")}</Label>
+              <Input
+                id="mcp-url"
+                type="url"
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder="https://api.krea.ai/mcp"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t("admin.mcp.auth")}</Label>
+              <Select
+                items={{
+                  none: t("admin.mcp.authNone"),
+                  oauth: t("admin.mcp.authOAuth"),
+                }}
+                value={auth}
+                onValueChange={(v) => setAuth(String(v) as "none" | "oauth")}
+              >
+                <SelectTrigger id="mcp-auth" className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">
+                    {t("admin.mcp.authNone")}
+                  </SelectItem>
+                  <SelectItem value="oauth">
+                    {t("admin.mcp.authOAuth")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {auth === "none" ? (
+              <div className="space-y-1.5 sm:col-span-2">
+                <Label htmlFor="mcp-headers">{t("admin.mcp.headers")}</Label>
+                <Input
+                  id="mcp-headers"
+                  value={headers}
+                  onChange={(event) => setHeaders(event.target.value)}
+                  placeholder={t("admin.mcp.headersPlaceholder")}
+                  className="font-mono text-xs"
+                />
+              </div>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <div className="space-y-1.5">
+              <Label htmlFor="mcp-command">{t("admin.mcp.command")}</Label>
+              <Input
+                id="mcp-command"
+                value={command}
+                onChange={(event) => setCommand(event.target.value)}
+                placeholder="/usr/bin/my-mcp-server"
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="mcp-args">{t("admin.mcp.args")}</Label>
+              <Input
+                id="mcp-args"
+                value={argsText}
+                onChange={(event) => setArgsText(event.target.value)}
+                placeholder={t("admin.mcp.argsPlaceholder")}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label htmlFor="mcp-env">{t("admin.mcp.env")}</Label>
+              <Input
+                id="mcp-env"
+                value={envText}
+                onChange={(event) => setEnvText(event.target.value)}
+                placeholder={t("admin.mcp.envPlaceholder")}
+                className="font-mono text-xs"
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <div className="flex items-center gap-3">
@@ -1652,7 +1916,11 @@ function McpServersCard({
         <span className="text-sm">{t("admin.mcp.enabled")}</span>
         <Button
           type="button"
-          disabled={isAdding || !name.trim() || !url.trim()}
+          disabled={
+            isAdding ||
+            !name.trim() ||
+            (transport === "http" ? !url.trim() : !command.trim())
+          }
           onClick={() => void handleAdd()}
         >
           <PlusIcon className="size-4" />
@@ -1844,7 +2112,7 @@ function TelegramCard({
                 id="telegram-main-agent"
                 value={mainAgentId}
                 onChange={(event) => setMainAgentId(event.target.value)}
-                className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
               >
                 <option value="">{t("admin.telegram.noMainAgent")}</option>
                 {agents.map((agent) => (
