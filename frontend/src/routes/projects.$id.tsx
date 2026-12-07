@@ -236,7 +236,10 @@ function ProjectDetailPage() {
             size="sm"
             variant="outline"
             onClick={() =>
-              void navigate({ to: "/", search: { projectId: project.id } })
+              void navigate({
+                to: "/",
+                state: { projectId: project.id },
+              })
             }
           >
             <MessageSquareIcon className="mr-2 size-4" />

@@ -5,7 +5,6 @@ import {
   createFileRoute,
   useLocation,
   useNavigate,
-  useSearch,
 } from "@tanstack/react-router";
 import type { FileUIPart, UIMessage } from "ai";
 import { PanelRightIcon } from "lucide-react";
@@ -43,7 +42,7 @@ import { Spinner } from "#/components/ui/spinner";
 import type { ChatBranchState } from "#/domain/chat/types";
 import { useChatBootstrap } from "#/hooks/use-chat-bootstrap";
 import { useI18n } from "#/i18n";
-import { chatSearchSchema } from "#/routes/-search";
+
 import {
   cancelChatStream,
   steerChat,
@@ -71,7 +70,6 @@ import {
 import { findRunningToolLabel } from "#/utils/tool-labels";
 
 export const Route = createFileRoute("/chat/$id")({
-  validateSearch: chatSearchSchema,
   component: ChatPage,
 });
 
@@ -228,7 +226,6 @@ function ChatConversation({
   chatId: string;
   loaded: LoadedChat;
 }) {
-  const search = useSearch({ from: "/chat/$id" });
   const location = useLocation();
   const { t, locale } = useI18n();
   const navigate = useNavigate();
@@ -238,17 +235,16 @@ function ChatConversation({
   const artifactStore = useArtifactStore();
 
   const { presets, agents, webSearchGloballyEnabled } = useChatBootstrap(t);
-  // The URL wins over the persisted value on a fresh navigation; the
-  // watchers persist the selection whenever it differs from the stored one.
+  // The persisted chat record is the source of truth for preset/agent/
+  // project; the URL carries none of them. The watchers below persist
+  // any change the user makes in the composer.
   const [selectedPreset, setSelectedPreset] = React.useState(
-    search.preset ?? loaded.preset ?? "fast",
+    loaded.preset ?? "fast",
   );
-  const [selectedAgentId] = React.useState<string | null>(
-    search.agentId ?? loaded.agentId,
-  );
+  const [selectedAgentId] = React.useState<string | null>(loaded.agentId);
   const [selectedProjectId, setSelectedProjectId] = React.useState<
     string | null
-  >(search.projectId ?? loaded.projectId);
+  >(loaded.projectId);
   const [votes, setVotes] = React.useState<Record<string, boolean | null>>(
     loaded.votes,
   );
@@ -445,7 +441,7 @@ function ChatConversation({
     void navigate({
       to: "/chat/$id",
       params: { id: chatId },
-      search: true,
+      search: {},
       replace: true,
       state: {},
     });

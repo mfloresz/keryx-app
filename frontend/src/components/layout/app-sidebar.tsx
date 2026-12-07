@@ -9,8 +9,6 @@ import {
   PlusIcon,
   SearchIcon,
   Share2Icon,
-  SparklesIcon,
-  StarIcon,
   Trash2Icon,
   ZapIcon,
 } from "lucide-react";
@@ -142,8 +140,6 @@ export function AppSidebar() {
       cancelled = true;
     };
   }, []);
-
-  const activeSpace = spaces.find((space) => space.id === activeSpaceId);
 
   function selectSpace(id: string) {
     setActiveSpaceId(id);
@@ -346,23 +342,6 @@ export function AppSidebar() {
     label?: string;
   }) => (group.labelKey ? t(group.labelKey) : (group.label ?? group.id));
 
-  // The active space filters both chats and agents, so the switcher is
-  // shared by the two sidebar views.
-  const spaceMenuItem = (
-    <SidebarMenuItem>
-      <SidebarMenuButton
-        onClick={() => setSpaceDialogOpen(true)}
-        tooltip={t("sidebar.activeSpace")}
-      >
-        <FolderIcon className="size-4 opacity-70" />
-        <span className="min-w-0 flex-1 truncate">
-          {activeSpace ? activeSpace.name : t("sidebar.noSpace")}
-        </span>
-        <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
-      </SidebarMenuButton>
-    </SidebarMenuItem>
-  );
-
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
@@ -404,17 +383,6 @@ export function AppSidebar() {
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
-                {spaceMenuItem}
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={pathname.startsWith("/skills")}
-                    onClick={() => void navigate({ to: "/skills" })}
-                    tooltip={t("sidebar.skillsPlugins")}
-                  >
-                    <SparklesIcon className="size-4 opacity-70" />
-                    <span>{t("sidebar.skillsPlugins")}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={pathname.startsWith("/projects")}
@@ -425,16 +393,6 @@ export function AppSidebar() {
                     <span>{t("sidebar.projects")}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={pathname.startsWith("/favorites")}
-                    onClick={() => void navigate({ to: "/favorites" })}
-                    tooltip={t("sidebar.favorites")}
-                  >
-                    <StarIcon className="size-4 opacity-70" />
-                    <span>{t("sidebar.favorites")}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
@@ -442,7 +400,6 @@ export function AppSidebar() {
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
-                {spaceMenuItem}
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={pathname.startsWith("/agents")}
@@ -725,6 +682,10 @@ export function AppSidebar() {
           onOpenAdmin={
             isAdmin ? () => void navigate({ to: "/admin" }) : undefined
           }
+          spaces={spaces}
+          activeSpaceId={activeSpaceId}
+          onSelectSpace={selectSpace}
+          onOpenSpaceDialog={() => setSpaceDialogOpen(true)}
         />
       </SidebarFooter>
 
@@ -737,6 +698,26 @@ export function AppSidebar() {
             <DialogTitle>{t("sidebar.activeSpace")}</DialogTitle>
             <DialogDescription>{t("sidebar.spaceHint")}</DialogDescription>
           </DialogHeader>
+          <div className="flex items-center gap-2 border-b pb-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <Label htmlFor="new-space-name" className="sr-only">
+                {t("sidebar.newSpace")}
+              </Label>
+              <Input
+                id="new-space-name"
+                value={newSpaceName}
+                onChange={(event) => setNewSpaceName(event.target.value)}
+                placeholder={t("sidebar.newSpacePlaceholder")}
+              />
+            </div>
+            <Button
+              type="button"
+              disabled={!newSpaceName.trim()}
+              onClick={() => void handleCreateSpace()}
+            >
+              {t("sidebar.createSpace")}
+            </Button>
+          </div>
           <div className="space-y-1">
             <button
               type="button"
@@ -775,26 +756,6 @@ export function AppSidebar() {
                 </Button>
               </div>
             ))}
-          </div>
-          <div className="flex items-center gap-2 border-t pt-3">
-            <div className="min-w-0 flex-1 space-y-1">
-              <Label htmlFor="new-space-name" className="sr-only">
-                {t("sidebar.newSpace")}
-              </Label>
-              <Input
-                id="new-space-name"
-                value={newSpaceName}
-                onChange={(event) => setNewSpaceName(event.target.value)}
-                placeholder={t("sidebar.newSpacePlaceholder")}
-              />
-            </div>
-            <Button
-              type="button"
-              disabled={!newSpaceName.trim()}
-              onClick={() => void handleCreateSpace()}
-            >
-              {t("sidebar.createSpace")}
-            </Button>
           </div>
         </DialogContent>
       </Dialog>

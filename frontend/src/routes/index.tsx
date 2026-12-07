@@ -1,5 +1,5 @@
 import * as React from "react";
-import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
+import { createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { toast } from "sonner";
 
 import { ChatPromptInput } from "#/components/chat/chat-prompt-input";
@@ -27,10 +27,8 @@ import { useChatStore } from "#/stores/chat";
 import { useProjectsStore } from "#/stores/projects";
 import { getUserFacingChatError } from "#/utils/chat-errors";
 import { randomUUID } from "#/shared/uuid";
-import { chatSearchSchema } from "#/routes/-search";
 
 export const Route = createFileRoute("/")({
-  validateSearch: chatSearchSchema,
   component: NewChat,
 });
 
@@ -38,15 +36,18 @@ export const Route = createFileRoute("/")({
 function NewChat() {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const search = useSearch({ from: "/" });
+  const location = useLocation();
   const { userName, userEmail } = useAuth();
   const chatStore = useChatStore();
   const projectsStore = useProjectsStore();
 
   const { presets, webSearchGloballyEnabled } = useChatBootstrap(t);
   const [selectedPreset, setSelectedPreset] = React.useState("fast");
+  // "Ask about project" arrives via router state, not the URL: the
+  // selection is transient entry intent, and the created chat persists
+  // it in DB (baseChat.projectId below).
   const [selectedProjectId, setSelectedProjectId] = React.useState<string | null>(
-    search.projectId ?? null,
+    location.state?.projectId ?? null,
   );
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [createProjectOpen, setCreateProjectOpen] = React.useState(false);
@@ -130,10 +131,6 @@ function NewChat() {
       void navigate({
         to: "/chat/$id",
         params: { id: chatId },
-        search: {
-          preset: selectedPreset,
-          ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
-        },
         state: {
           pendingText: text,
           pendingWebSearch: Boolean(webSearch),

@@ -230,7 +230,7 @@ function ProjectsPage() {
                       onClick={() =>
                         void navigate({
                           to: "/",
-                          search: { projectId: project.id },
+                          state: { projectId: project.id },
                         })
                       }
                     >
