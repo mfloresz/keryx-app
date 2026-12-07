@@ -137,7 +137,7 @@ func (s *Server) loadAgentKnowledge(ids []string, ownerID string) []knowledgeFil
 		var text, media string
 		if md, err := s.Store.GetAttachmentMarkdown(id, ownerID, ai.MarkdownAttachmentBudget*utf8.UTFMax); err == nil && md != "" {
 			text, media = ai.TruncateText(md, ai.MarkdownAttachmentBudget), "text/markdown"
-		} else if len(data) > 0 && isTextMedia(info.MediaType) {
+		} else if len(data) > 0 && ai.IsTextMedia(info.MediaType) {
 			text, media = string(data), info.MediaType
 		}
 		if text == "" {
@@ -156,30 +156,6 @@ func knowledgeOverflowsPrompt(files []knowledgeFile) bool {
 		total += len(f.Text)
 	}
 	return total > knowledgeBudgetChars
-}
-
-// agentKnowledgeSection builds the "### Knowledge" prompt section for an
-// agent's bound knowledge (empty when the agent has none or nothing resolves).
-func (s *Server) agentKnowledgeSection(ag *store.Agent, ownerID string) string {
-	if len(ag.Knowledge) == 0 {
-		return ""
-	}
-	return buildKnowledgeSection(capKnowledgeFiles(s.loadAgentKnowledge(ag.Knowledge, ownerID), knowledgeBudgetChars))
-}
-
-// isTextMedia reports whether a media type carries human-readable text.
-// Mirrors ai.isTextMedia (unexported there).
-func isTextMedia(mediaType string) bool {
-	if strings.HasPrefix(mediaType, "text/") {
-		return true
-	}
-	switch mediaType {
-	case "application/json", "application/xml", "application/javascript",
-		"application/typescript", "application/x-sh", "application/yaml",
-		"image/svg+xml":
-		return true
-	}
-	return false
 }
 
 // renderTaskPrompt substitutes the automation task prompt's {date} and {time}

@@ -42,3 +42,17 @@ export async function steerChat(chatId: string, text: string): Promise<void> {
     throw new Error(`steer failed: ${res.status}`);
   }
 }
+
+/**
+ * Clear a conversation (rakazo clearThread): cancels any active run,
+ * deletes all messages and resets the rolling summary server-side.
+ */
+export async function clearChatMessages(chatId: string): Promise<void> {
+  const res = await fetch(`/api/chats/${chatId}/clear`, {
+    method: "POST",
+    headers: await getChatTransportHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(`clear failed: ${res.status}`);
+  }
+}

@@ -4,7 +4,7 @@
  * Every endpoint the admin console needs, in one place, with the response
  * shapes the Go backend returns.
  */
-import { getAuthAdapter } from "#/services/runtime";
+import { apiFetch, readJson } from "#/services/http";
 
 export interface AdminUser {
   id: string;
@@ -77,27 +77,7 @@ export interface GlobalAgent {
   source: "builtin" | "override" | "global_custom" | "user_custom";
 }
 
-async function adminFetch(path: string, init?: RequestInit): Promise<Response> {
-  const auth = await getAuthAdapter();
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(await auth.getAuthorizationHeaders()),
-    ...(init?.headers as Record<string, string> | undefined),
-  };
-  return fetch(path, { ...init, headers });
-}
-
-async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(
-      typeof payload?.message === "string"
-        ? payload.message
-        : `Request failed: ${response.status}`,
-    );
-  }
-  return (await response.json()) as T;
-}
+const adminFetch = apiFetch;
 
 // ---- Users ----
 export const listAdminUsers = () =>

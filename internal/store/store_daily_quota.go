@@ -12,7 +12,7 @@ func (s *Store) ensureDailyQuotaCollection() error {
 		return nil
 	}
 	c := core.NewBaseCollection(DailyQuotaConfigCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)
@@ -25,14 +25,14 @@ func (s *Store) ensureDailyQuotaCollection() error {
 
 // GetDailyQuota returns the persisted quota and whether one is configured.
 func (s *Store) GetDailyQuota() (int64, bool, error) {
-	records, err := s.App.FindRecordsByFilter(DailyQuotaConfigCollection, "", "-created", 1, 0)
+	record, err := s.latestSingletonRecord(DailyQuotaConfigCollection)
 	if err != nil {
 		return 0, false, err
 	}
-	if len(records) == 0 {
+	if record == nil {
 		return 0, false, nil
 	}
-	return int64(records[0].GetFloat("quota_tokens")), true, nil
+	return int64(record.GetFloat("quota_tokens")), true, nil
 }
 
 // UpsertDailyQuota persists the quota (0 = unlimited).
@@ -40,14 +40,11 @@ func (s *Store) UpsertDailyQuota(tokens int64) error {
 	if tokens < 0 {
 		return ErrInvalid
 	}
-	records, err := s.App.FindRecordsByFilter(DailyQuotaConfigCollection, "", "-created", 1, 0)
+	record, err := s.latestSingletonRecord(DailyQuotaConfigCollection)
 	if err != nil {
 		return err
 	}
-	var record *core.Record
-	if len(records) > 0 {
-		record = records[0]
-	} else {
+	if record == nil {
 		collection, err := s.App.FindCollectionByNameOrId(DailyQuotaConfigCollection)
 		if err != nil {
 			return err

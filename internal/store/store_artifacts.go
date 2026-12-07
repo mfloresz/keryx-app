@@ -152,3 +152,24 @@ func (s *Store) GetChatArtifact(chatID, artifactID string, version int) (*ChatAr
 	}
 	return chatArtifactFromRecord(record), nil
 }
+
+// DeleteChatArtifacts removes all version rows of a chat's artifacts
+// (used when a conversation is cleared).
+func (s *Store) DeleteChatArtifacts(chatID string) error {
+	records, err := s.App.FindRecordsByFilter(
+		ChatArtifactsCollection,
+		"chat = {:c}",
+		"",
+		0, 0,
+		dbx.Params{"c": chatID},
+	)
+	if err != nil {
+		return err
+	}
+	for _, r := range records {
+		if err := s.App.Delete(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}

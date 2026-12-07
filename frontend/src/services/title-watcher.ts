@@ -10,7 +10,7 @@
  */
 
 import { getChatRepository } from "#/services/runtime";
-import type { ChatListItem } from "#/stores/chat";
+import type { ChatListItem } from "#/domain/chat/types";
 
 const POLL_INTERVAL_MS = 4000;
 const MAX_ATTEMPTS = 30; // ~2 minutes

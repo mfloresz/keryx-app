@@ -3,12 +3,7 @@ import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router"
 import { toast } from "sonner";
 
 import { ChatPromptInput } from "#/components/chat/chat-prompt-input";
-import type {
-  ChatAgent,
-  ChatProject,
-  ModelPreset,
-  PendingAttachment,
-} from "#/components/chat/types";
+import type { PendingAttachment } from "#/components/chat/types";
 import { Button } from "#/components/ui/button";
 import {
   Dialog,
@@ -20,8 +15,12 @@ import {
 } from "#/components/ui/dialog";
 import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
+import { useChatBootstrap } from "#/hooks/use-chat-bootstrap";
 import { useI18n } from "#/i18n";
-import { getAuthAdapter, getChatRepository } from "#/services/runtime";
+import {
+  getAttachmentRepository,
+  getChatRepository,
+} from "#/services/runtime";
 import { getActiveSpaceId } from "#/services/workspaces";
 import { useAuth } from "#/stores/auth";
 import { useChatStore } from "#/stores/chat";
@@ -35,31 +34,6 @@ export const Route = createFileRoute("/")({
   component: NewChat,
 });
 
-function buildFallbackPresets(t: (key: string) => string): ModelPreset[] {
-  return [
-    {
-      preset: "fast",
-      label: t("chat.presetFast"),
-      description: t("chat.presetFastDesc"),
-      supportsImages: true,
-      supportsSearch: false,
-    },
-    {
-      preset: "reflect",
-      label: t("chat.presetReflect"),
-      description: t("chat.presetReflectDesc"),
-      supportsImages: false,
-      supportsSearch: false,
-    },
-    {
-      preset: "extended_context",
-      label: t("chat.presetExtended"),
-      description: t("chat.presetExtendedDesc"),
-      supportsImages: false,
-      supportsSearch: false,
-    },
-  ];
-}
 
 function NewChat() {
   const { t } = useI18n();
@@ -69,10 +43,7 @@ function NewChat() {
   const chatStore = useChatStore();
   const projectsStore = useProjectsStore();
 
-  const [presets, setPresets] = React.useState<ModelPreset[]>([]);
-  const [agents, setAgents] = React.useState<ChatAgent[]>([]);
-  const [webSearchGloballyEnabled, setWebSearchGloballyEnabled] =
-    React.useState(false);
+  const { presets, agents, webSearchGloballyEnabled } = useChatBootstrap(t);
   const [selectedPreset, setSelectedPreset] = React.useState("fast");
   const [selectedAgentId, setSelectedAgentId] = React.useState<string | null>(
     search.agentId ?? null,
@@ -86,50 +57,6 @@ function NewChat() {
   const [newProjectDescription, setNewProjectDescription] = React.useState("");
   const [isCreatingProject, setIsCreatingProject] = React.useState(false);
 
-  React.useEffect(() => {
-    let cancelled = false;
-
-    void (async () => {
-      try {
-        const res = await fetch("/api/web-search/config");
-        if (res.ok && !cancelled) {
-          const data = await res.json();
-          setWebSearchGloballyEnabled(data.enabled === true);
-        }
-      } catch {
-        // Silently ignore — the toggle simply won't appear.
-      }
-
-      try {
-        const res = await fetch("/api/agents", {
-          headers: await (await getAuthAdapter()).getAuthorizationHeaders(),
-        });
-        if (res.ok && !cancelled) {
-          setAgents((await res.json()) as ChatAgent[]);
-        }
-      } catch {
-        if (!cancelled) setAgents([]);
-      }
-
-      try {
-        const res = await fetch("/api/models/presets");
-        if (res.ok) {
-          const data = (await res.json()) as ModelPreset[];
-          if (data.length) {
-            if (!cancelled) setPresets(data);
-            return;
-          }
-        }
-      } catch {
-        // Fall through to the built-in presets.
-      }
-      if (!cancelled) setPresets(buildFallbackPresets(t));
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
 
   React.useEffect(() => {
     if (selectedProjectId) {
@@ -179,9 +106,7 @@ function NewChat() {
       // Attachments are uploaded against the real chat ID; the stream
       // request then references them by storage key.
       if (files.length) {
-        const attachmentRepo = await import(
-          "#/adapters/api/api-attachment-repository"
-        ).then((m) => m.apiAttachmentRepository);
+        const attachmentRepo = await getAttachmentRepository();
         const cleanFiles = await attachmentRepo.persistFiles(
           chatId,
           files.map((file) => ({
@@ -277,7 +202,7 @@ function NewChat() {
             webSearchGloballyEnabled={webSearchGloballyEnabled}
             agents={agents}
             agentId={selectedAgentId}
-            projects={projectsStore.projects as unknown as ChatProject[]}
+            projects={projectsStore.projects}
             projectId={selectedProjectId}
             onSubmit={(payload) => void handleSubmit(payload)}
             onStop={() => {}}

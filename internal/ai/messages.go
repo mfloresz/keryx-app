@@ -90,7 +90,7 @@ func userSchemaMessage(m ChatMessage, inlineFileParts bool) *schema.Message {
 		if len(a.Data) == 0 {
 			continue
 		}
-		if isTextMedia(a.MediaType) {
+		if IsTextMedia(a.MediaType) {
 			addText(formatFileBlock(a.Filename, a.MediaType, string(a.Data)))
 			continue
 		}
@@ -148,7 +148,7 @@ func hasWireFileParts(req ChatRequest) bool {
 		}
 		for _, a := range m.Attachments {
 			if a.Markdown == "" && len(a.Data) > 0 &&
-				!isTextMedia(a.MediaType) && !strings.HasPrefix(a.MediaType, "image/") {
+				!IsTextMedia(a.MediaType) && !strings.HasPrefix(a.MediaType, "image/") {
 				return true
 			}
 		}

@@ -20,7 +20,7 @@ func chatMessageSize(m ChatMessage) int {
 	for _, a := range m.Attachments {
 		if a.Markdown != "" {
 			n += len(a.Markdown)
-		} else if isTextMedia(a.MediaType) {
+		} else if IsTextMedia(a.MediaType) {
 			n += len(a.Data) + 64
 		} else if strings.HasPrefix(a.MediaType, "image/") {
 			n += ImageAttachmentCharEstimate

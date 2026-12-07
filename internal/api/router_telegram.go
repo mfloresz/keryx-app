@@ -215,6 +215,7 @@ func (s *Server) telegramPollLoop(ctx context.Context, cfg store.TelegramConfig)
 		url := fmt.Sprintf(telegramAPIBase+"getUpdates?timeout=25&offset=%d", cfg.BotToken, offset)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
+			slog.Error("telegram poll: failed to build getUpdates request; stopping poll loop", "error", err)
 			return
 		}
 		resp, err := client.Do(req)
@@ -223,7 +224,11 @@ func (s *Server) telegramPollLoop(ctx context.Context, cfg store.TelegramConfig)
 				return
 			}
 			slog.Warn("telegram getUpdates failed", "error", err)
-			time.Sleep(3 * time.Second)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
 			continue
 		}
 		var out struct {
@@ -231,9 +236,15 @@ func (s *Server) telegramPollLoop(ctx context.Context, cfg store.TelegramConfig)
 			Result []telegramUpdate `json:"result"`
 		}
 		decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
+		respStatus := resp.Status
 		resp.Body.Close()
 		if decodeErr != nil || !out.OK {
-			time.Sleep(3 * time.Second)
+			slog.Warn("telegram getUpdates returned non-OK or undecodable response", "status", respStatus, "error", decodeErr)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(3 * time.Second):
+			}
 			continue
 		}
 		for _, upd := range out.Result {
@@ -281,7 +292,10 @@ func (s *Server) handleTelegramMessage(cfg store.TelegramConfig, upd telegramUpd
 		telegramSend(token, chatID, "Keryx main bot.\n- Send any message to talk to the configured main agent.\n- /tarea <prompt> — launch a durable background task\n- /tareas — recent tasks and their status\n- /stop <task-id> — cancel a task\n- /id — your Telegram user id")
 		return
 	case strings.HasPrefix(text, "/tareas"):
-		tasks, _ := s.Store.ListTasks(ownerID, "")
+		tasks, err := s.Store.ListTasks(ownerID, "")
+		if err != nil {
+			slog.Warn("telegram: failed to list tasks", "error", err, "owner", ownerID)
+		}
 		if len(tasks) == 0 {
 			telegramSend(token, chatID, "No tasks yet.")
 			return
@@ -307,7 +321,10 @@ func (s *Server) handleTelegramMessage(cfg store.TelegramConfig, upd telegramUpd
 		return
 	case strings.HasPrefix(text, "/stop"):
 		id := strings.TrimSpace(strings.TrimPrefix(text, "/stop"))
-		tasks, _ := s.Store.ListTasks(ownerID, "")
+		tasks, err := s.Store.ListTasks(ownerID, "")
+		if err != nil {
+			slog.Warn("telegram: failed to list tasks", "error", err, "owner", ownerID)
+		}
 		for _, task := range tasks {
 			if strings.HasPrefix(task.ID, id) && id != "" {
 				s.cancelTask(context.Background(), task)
@@ -337,7 +354,9 @@ func (s *Server) cancelTask(_ context.Context, task store.AgentTask) {
 		return
 	}
 	if task.Status == store.TaskStatusQueued {
-		_ = s.Store.UpdateTaskStatus(task.ID, store.TaskStatusCancelled, nil)
+		if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusCancelled, nil); err != nil {
+			slog.Error("task cancel: failed to mark task cancelled", "task", task.ID, "error", err)
+		}
 	}
 }
 

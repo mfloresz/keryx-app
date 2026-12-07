@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { getAuthAdapter } from "#/services/runtime";
+import { apiFetch, readError } from "#/services/http";
 
 export interface ProjectSummary {
   id: string;
@@ -19,33 +19,7 @@ export interface ProjectFile {
   updatedAt: string;
 }
 
-/** Normalizes a HeadersInit into a plain record so it can be spread. */
-function toHeaderRecord(headers?: HeadersInit): Record<string, string> {
-  if (!headers) return {};
-  if (headers instanceof Headers) return Object.fromEntries(headers.entries());
-  if (Array.isArray(headers)) return Object.fromEntries(headers);
-  return headers as Record<string, string>;
-}
 
-
-async function authHeaders(): Promise<Record<string, string>> {
-  const auth = await getAuthAdapter();
-  return await auth.getAuthorizationHeaders();
-}
-
-async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(await authHeaders()),
-    ...toHeaderRecord(init?.headers),
-  };
-  return fetch(path, { ...init, headers });
-}
-
-async function readError(res: Response, fallback: string): Promise<Error> {
-  const body = await res.json().catch(() => null);
-  return new Error(body?.message || fallback);
-}
 
 interface ProjectsContextValue {
   projects: ProjectSummary[];

@@ -15,30 +15,22 @@ import (
 // on loadAgentKnowledge). Only users who canManageAgent may upload; deletes
 // are owner-scoped to the attachment's owner.
 
-// knowledgeMeta is the per-file metadata the agent form renders.
-type knowledgeMeta struct {
-	ID        string `json:"id"`
-	Filename  string `json:"filename"`
-	MediaType string `json:"mediaType"`
-	Size      int64  `json:"size"`
-}
-
 // agentJSON is the API representation of an agent: the store Agent fields
 // plus its knowledge resolved to file metadata (best-effort; missing ids are
 // dropped). The outer Knowledge field shadows the embedded id list.
 type agentJSON struct {
 	store.Agent
-	Knowledge []knowledgeMeta `json:"knowledge"`
+	Knowledge []store.AttachmentInfo `json:"knowledge"`
 }
 
 // agentKnowledgeMeta resolves attachment ids to metadata, owner-scoped to
 // ownerID; unknown or foreign ids are silently dropped. Direct record lookups
 // keep this cheap (no file bytes are read).
-func (s *Server) agentKnowledgeMeta(ids []string, ownerID string) []knowledgeMeta {
+func (s *Server) agentKnowledgeMeta(ids []string, ownerID string) []store.AttachmentInfo {
 	if len(ids) == 0 {
 		return nil
 	}
-	out := make([]knowledgeMeta, 0, len(ids))
+	out := make([]store.AttachmentInfo, 0, len(ids))
 	for _, id := range ids {
 		record, err := s.Store.App.FindFirstRecordByFilter(
 			store.AttachmentsCollection,
@@ -48,7 +40,7 @@ func (s *Server) agentKnowledgeMeta(ids []string, ownerID string) []knowledgeMet
 		if err != nil {
 			continue
 		}
-		out = append(out, knowledgeMeta{
+		out = append(out, store.AttachmentInfo{
 			ID:        record.Id,
 			Filename:  record.GetString("filename"),
 			MediaType: record.GetString("media_type"),
@@ -123,7 +115,7 @@ func (s *Server) handleListAgentKnowledge(w http.ResponseWriter, r *http.Request
 	}
 	meta := s.agentKnowledgeMeta(ag.Knowledge, owner)
 	if meta == nil {
-		meta = []knowledgeMeta{}
+		meta = []store.AttachmentInfo{}
 	}
 	jsonResponse(w, meta, http.StatusOK)
 }

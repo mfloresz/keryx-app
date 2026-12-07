@@ -15,8 +15,8 @@ import { toast } from "sonner";
 import type {
   ChatAgent,
   ChatProject,
-  ModelPreset,
   PendingAttachment,
+  PublicModelPreset,
 } from "#/components/chat/types";
 import { Attachment, AttachmentMedia } from "#/components/ui/attachment";
 import { Button } from "#/components/ui/button";
@@ -76,7 +76,7 @@ const PRESET_DESCRIPTION_KEYS: Record<
 export interface ChatPromptInputProps {
   status: "ready" | "streaming" | "submitted" | "error";
   preset: string;
-  presets: ModelPreset[];
+  presets: PublicModelPreset[];
   webSearch?: boolean;
   webSearchGloballyEnabled?: boolean;
   agents?: ChatAgent[];

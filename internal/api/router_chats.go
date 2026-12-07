@@ -243,17 +243,15 @@ func (s *Server) handleDeleteMessages(w http.ResponseWriter, r *http.Request) {
 
 	if req.Type == "regenerate" {
 		// Non-destructive regenerate: preserve previous response (and tail)
-		// as a branch snapshot instead of discarding it.
-		var branches map[string]any
-		if chat.Branches != nil {
-			_ = json.Unmarshal(chat.Branches, &branches)
-		}
-		if branches == nil {
-			branches = make(map[string]any)
-		}
+		// as a branch snapshot instead of discarding it. Corrupt legacy
+		// branch entries are dropped rather than blocking the regenerate.
+		branches := decodeBranchesLenient(chat.Branches)
 
 		// Sync current snapshots to latest messages before branching
-		syncBranchSnapshots(messages, branches)
+		if err := syncBranchSnapshots(messages, branches); err != nil {
+			internalError(w, r, "Failed to sync chat branches", err)
+			return
+		}
 
 		if targetIndex == 0 {
 			errorResponse(w, "Cannot regenerate first message", http.StatusBadRequest)
@@ -267,69 +265,51 @@ func (s *Server) handleDeleteMessages(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Ensure branch state for this regeneration point.
-		branchStateRaw, hasBranch := branches[rootID]
-		var branchState map[string]any
+		branchState, hasBranch := branches[rootID]
 		if !hasBranch {
 			// Create branch state with "Original" snapshot containing previous tail
 			originalID := generateID()
-			oldTail := cloneMessages(messages[targetIndex:])
-			branchState = map[string]any{
-				"rootMessageId":     rootID,
-				"includeRoot":       false,
-				"currentSnapshotId": originalID,
-				"snapshots": []any{
-					map[string]any{
-						"id":        originalID,
-						"label":     "Original",
-						"createdAt": time.Now().UTC().Format(time.RFC3339),
-						"messages":  oldTail,
+			oldTail, err := rawMessages(messages[targetIndex:])
+			if err != nil {
+				internalError(w, r, "Failed to snapshot chat messages", err)
+				return
+			}
+			branchState = BranchState{
+				RootMessageID:     rootID,
+				IncludeRoot:       false,
+				CurrentSnapshotID: originalID,
+				Snapshots: []BranchSnapshot{
+					{
+						ID:        originalID,
+						Label:     "Original",
+						CreatedAt: time.Now().UTC().Format(time.RFC3339),
+						Messages:  oldTail,
 					},
 				},
-			}
-			branches[rootID] = branchState
-		} else {
-			if bs, ok := branchStateRaw.(map[string]any); ok {
-				branchState = bs
-			} else {
-				// Corrupted branch state — reset
-				originalID := generateID()
-				oldTail := cloneMessages(messages[targetIndex:])
-				branchState = map[string]any{
-					"rootMessageId":     rootID,
-					"includeRoot":       false,
-					"currentSnapshotId": originalID,
-					"snapshots": []any{
-						map[string]any{
-							"id":        originalID,
-							"label":     "Original",
-							"createdAt": time.Now().UTC().Format(time.RFC3339),
-							"messages":  oldTail,
-						},
-					},
-				}
-				branches[rootID] = branchState
 			}
 		}
 
 		// Create new empty snapshot for the regeneration variant
-		snapshots, _ := branchState["snapshots"].([]any)
 		newID := generateID()
-		nextNum := len(snapshots) + 1
-		newSnapshot := map[string]any{
-			"id":        newID,
-			"label":     fmt.Sprintf("Regeneration %d", nextNum),
-			"createdAt": time.Now().UTC().Format(time.RFC3339),
-			"messages":  []any{},
-		}
-		snapshots = append(snapshots, newSnapshot)
-		branchState["snapshots"] = snapshots
-		branchState["currentSnapshotId"] = newID
+		nextNum := len(branchState.Snapshots) + 1
+		branchState.Snapshots = append(branchState.Snapshots, BranchSnapshot{
+			ID:        newID,
+			Label:     fmt.Sprintf("Regeneration %d", nextNum),
+			CreatedAt: time.Now().UTC().Format(time.RFC3339),
+			Messages:  []json.RawMessage{},
+		})
+		branchState.CurrentSnapshotID = newID
 		branches[rootID] = branchState
 
 		// Truncate messages to before the assistant message being regenerated:
 		// the message itself and everything after it is deleted (inclusive).
 		messages = messages[:targetIndex]
-		chat.Branches, _ = json.Marshal(branches)
+		encoded, err := encodeBranches(branches)
+		if err != nil {
+			internalError(w, r, "Failed to encode chat branches", err)
+			return
+		}
+		chat.Branches = encoded
 		if err := s.Store.DeleteChatMessagesAfter(chatID, req.MessageID, true); err != nil {
 			errorResponse(w, "Failed to delete messages", http.StatusInternalServerError)
 			return
@@ -338,13 +318,18 @@ func (s *Server) handleDeleteMessages(w http.ResponseWriter, r *http.Request) {
 		targetID, _ := messages[targetIndex]["id"].(string)
 		messages = messages[:targetIndex+1]
 		// Keep branches in sync after truncation for edit flow
-		var branches map[string]any
-		if chat.Branches != nil {
-			_ = json.Unmarshal(chat.Branches, &branches)
-		}
-		if branches != nil {
-			syncBranchSnapshots(messages, branches)
-			chat.Branches, _ = json.Marshal(branches)
+		if len(chat.Branches) > 0 {
+			branches := decodeBranchesLenient(chat.Branches)
+			if err := syncBranchSnapshots(messages, branches); err != nil {
+				internalError(w, r, "Failed to sync chat branches", err)
+				return
+			}
+			encoded, err := encodeBranches(branches)
+			if err != nil {
+				internalError(w, r, "Failed to encode chat branches", err)
+				return
+			}
+			chat.Branches = encoded
 		}
 		// Delete everything strictly after the kept target message.
 		if err := s.Store.DeleteChatMessagesAfter(chatID, targetID, false); err != nil {
@@ -382,34 +367,30 @@ func (s *Server) handleSwitchBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var branches map[string]any
-	if chat.Branches != nil {
-		json.Unmarshal(chat.Branches, &branches)
-	}
-	if branches == nil {
-		branches = make(map[string]any)
-	}
+	// Corrupt entries are dropped: switching to a healthy branch still
+	// works, and switching to the corrupt one reports "not found".
+	branches := decodeBranchesLenient(chat.Branches)
 
 	var messages []map[string]any
 	json.Unmarshal(chat.Messages, &messages)
 
 	// Sync current snapshot before switching, so the tail being left behind is preserved
-	syncBranchSnapshots(messages, branches)
+	if err := syncBranchSnapshots(messages, branches); err != nil {
+		internalError(w, r, "Failed to sync chat branches", err)
+		return
+	}
 
-	branchState, ok := branches[req.RootMessageID].(map[string]any)
+	branchState, ok := branches[req.RootMessageID]
 	if !ok {
 		errorResponse(w, "Branch not found", http.StatusNotFound)
 		return
 	}
 
-	snapshots, _ := branchState["snapshots"].([]any)
-	var snapshot map[string]any
-	for _, s := range snapshots {
-		if sm, ok := s.(map[string]any); ok {
-			if sm["id"] == req.SnapshotID {
-				snapshot = sm
-				break
-			}
+	var snapshot *BranchSnapshot
+	for i := range branchState.Snapshots {
+		if branchState.Snapshots[i].ID == req.SnapshotID {
+			snapshot = &branchState.Snapshots[i]
+			break
 		}
 	}
 	if snapshot == nil {
@@ -417,7 +398,11 @@ func (s *Server) handleSwitchBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snapshotMessages, _ := snapshot["messages"].([]any)
+	snapshotMessages, err := messageMaps(snapshot.Messages)
+	if err != nil {
+		internalError(w, r, "Failed to decode branch snapshot messages", err)
+		return
+	}
 
 	rootIndex := -1
 	for i, msg := range messages {
@@ -432,19 +417,22 @@ func (s *Server) handleSwitchBranch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	includeRoot, _ := branchState["includeRoot"].(bool)
+	includeRoot := branchState.IncludeRoot
 	startIndex := rootIndex
 	if !includeRoot {
 		startIndex = rootIndex + 1
 	}
 
 	newMessages := messages[:startIndex]
-	for _, sm := range snapshotMessages {
-		newMessages = append(newMessages, sm.(map[string]any))
-	}
-	branchState["currentSnapshotId"] = req.SnapshotID
+	newMessages = append(newMessages, snapshotMessages...)
+	branchState.CurrentSnapshotID = req.SnapshotID
 	branches[req.RootMessageID] = branchState
-	chat.Branches, _ = json.Marshal(branches)
+	encoded, err := encodeBranches(branches)
+	if err != nil {
+		internalError(w, r, "Failed to encode chat branches", err)
+		return
+	}
+	chat.Branches = encoded
 
 	// Messages live in the chat_messages collection: replace them wholesale,
 	// then persist the branch bookkeeping on the chat row.
@@ -481,8 +469,9 @@ func (s *Server) restorePreviousBranchAfterEmptyRegeneration(chatID, userID stri
 	if err := json.Unmarshal(chat.Messages, &messages); err != nil || len(messages) == 0 {
 		return
 	}
-	var branches map[string]any
-	if len(chat.Branches) == 0 || json.Unmarshal(chat.Branches, &branches) != nil {
+	branches, err := decodeBranches(chat.Branches)
+	if err != nil {
+		slog.Error("decode chat branches for regeneration rollback", "error", err, "chat", chatID)
 		return
 	}
 
@@ -493,15 +482,14 @@ func (s *Server) restorePreviousBranchAfterEmptyRegeneration(chatID, userID stri
 	if rootID == "" {
 		return
 	}
-	state, ok := branches[rootID].(map[string]any)
+	state, ok := branches[rootID]
 	if !ok {
 		return
 	}
-	snapshots, _ := state["snapshots"].([]any)
-	currentID, _ := state["currentSnapshotId"].(string)
+	currentID := state.CurrentSnapshotID
 	currentIndex := -1
-	for i, raw := range snapshots {
-		if snapshot, ok := raw.(map[string]any); ok && snapshot["id"] == currentID {
+	for i := range state.Snapshots {
+		if state.Snapshots[i].ID == currentID {
 			currentIndex = i
 			break
 		}
@@ -509,41 +497,33 @@ func (s *Server) restorePreviousBranchAfterEmptyRegeneration(chatID, userID stri
 	if currentIndex <= 0 {
 		return
 	}
-	current, _ := snapshots[currentIndex].(map[string]any)
-	currentMessages, _ := current["messages"].([]any)
-	if len(currentMessages) != 0 {
+	if len(state.Snapshots[currentIndex].Messages) != 0 {
 		return
 	}
-	previous, ok := snapshots[currentIndex-1].(map[string]any)
-	if !ok {
+	previous := state.Snapshots[currentIndex-1]
+	if previous.ID == "" {
 		return
 	}
-	previousID, _ := previous["id"].(string)
-	previousMessages, _ := previous["messages"].([]any)
-	if previousID == "" {
+	previousMessages, err := messageMaps(previous.Messages)
+	if err != nil {
+		slog.Error("decode previous branch snapshot messages for regeneration rollback", "error", err, "chat", chatID)
 		return
 	}
 
 	rootIndex := len(messages) - 1
-	includeRoot, _ := state["includeRoot"].(bool)
 	startIndex := rootIndex + 1
-	if includeRoot {
+	if state.IncludeRoot {
 		startIndex = rootIndex
 	}
 	restored := append([]map[string]any(nil), messages[:startIndex]...)
-	for _, raw := range previousMessages {
-		message, ok := raw.(map[string]any)
-		if !ok {
-			return
-		}
-		restored = append(restored, message)
-	}
+	restored = append(restored, previousMessages...)
 
-	state["currentSnapshotId"] = previousID
-	state["snapshots"] = append(snapshots[:currentIndex], snapshots[currentIndex+1:]...)
+	state.CurrentSnapshotID = previous.ID
+	state.Snapshots = append(state.Snapshots[:currentIndex], state.Snapshots[currentIndex+1:]...)
 	branches[rootID] = state
-	chat.Branches, err = json.Marshal(branches)
+	chat.Branches, err = encodeBranches(branches)
 	if err != nil {
+		slog.Error("encode chat branches for regeneration rollback", "error", err, "chat", chatID)
 		return
 	}
 	if err := s.Store.ReplaceChatMessages(chatID, restored); err != nil {
@@ -680,23 +660,21 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	chatID := r.PathValue("id")
 
 	var req struct {
-		Model    string           `json:"model"`
-		Preset   string           `json:"preset"`
-		Messages []ai.ChatMessage `json:"messages"`
-		// System is accepted for wire compatibility but IGNORED (see below).
-		System       string `json:"system"`
-		WebSearch    bool   `json:"webSearch"`
-		SearchEngine string `json:"searchEngine"`
-		Language     string `json:"language"`
-		Username     string `json:"username"`
-		Datetime     string `json:"datetime"`
-		Timezone     string `json:"timezone"`
+		Model        string           `json:"model"`
+		Preset       string           `json:"preset"`
+		Messages     []ai.ChatMessage `json:"messages"`
+		WebSearch    bool             `json:"webSearch"`
+		SearchEngine string           `json:"searchEngine"`
+		Language     string           `json:"language"`
+		Username     string           `json:"username"`
+		Datetime     string           `json:"datetime"`
+		Timezone     string           `json:"timezone"`
 		// UserMessage is the full client-side UI message object for the new
 		// user message (id, role, createdAt, parts). The backend persists it
 		// verbatim before streaming so it survives failed/aborted streams.
 		UserMessage json.RawMessage `json:"userMessage"`
 		// AgentID selects an Agent whose system prompt fully overrides the
-		// base prompt. Empty = use base (or legacy System).
+		// base prompt. Empty = use base.
 		AgentID string `json:"agentId"`
 		// ProjectID attaches a project workspace: file tools become
 		// available and a workspace section is appended to the prompt.
@@ -849,9 +827,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// System prompt resolution: agent > base. The client-supplied System
-	// field is deliberately ignored: letting callers inject an arbitrary
-	// system prompt would bypass the admin-configured base prompt.
+	// System prompt resolution: agent > base. No client-supplied system
+	// prompt is accepted: letting callers inject one would bypass the
+	// admin-configured base prompt.
 	var systemPrompt string
 	if ag != nil {
 		systemPrompt = ag.SystemPrompt
@@ -890,7 +868,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// conversation that no longer fits the recent window (maintained by
 	// maybeSummarizeAsync below).
 	if chat.Summary != "" {
-		systemPrompt += "\n\n---\n\n### Conversation Summary (earlier messages)\n" + chat.Summary
+		systemPrompt += "\n\n---\n\n### Conversation Summary (earlier messages)\n" + ai.TruncateText(chat.Summary, 20000)
 	}
 
 	// Workspace prompt section, active only with a valid project (the tools
@@ -1354,16 +1332,20 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 			if err := s.Store.UpsertChatMessage(chatID, um); err != nil {
 				return ""
 			}
-			// Keep branch snapshots in sync with the new tail.
+			// Keep branch snapshots in sync with the new tail. On corrupt
+			// stored branches, leave chat.Branches untouched so SaveChat
+			// below rewrites the original bytes instead of clobbering them.
 			msgs, mErr := s.Store.ChatMessages(chatID)
-			if mErr == nil {
-				var branches map[string]any
-				if chat.Branches != nil {
-					_ = json.Unmarshal(chat.Branches, &branches)
-				}
-				if branches != nil {
-					syncBranchSnapshots(msgs, branches)
-					chat.Branches, _ = json.Marshal(branches)
+			if mErr == nil && len(chat.Branches) > 0 {
+				branches, err := decodeBranches(chat.Branches)
+				if err != nil {
+					slog.Error("decode chat branches while persisting user message", "error", err, "chat", chatID)
+				} else if err := syncBranchSnapshots(msgs, branches); err != nil {
+					slog.Error("sync chat branches while persisting user message", "error", err, "chat", chatID)
+				} else if encoded, err := encodeBranches(branches); err != nil {
+					slog.Error("encode chat branches while persisting user message", "error", err, "chat", chatID)
+				} else {
+					chat.Branches = encoded
 				}
 			}
 		}
@@ -1381,35 +1363,6 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 type assistantErrorPart struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
-}
-
-// appendAssistantMessage upserts (or replaces, on retry) the assistant
-// message in the chat_messages collection and returns the persisted title.
-// toolParts are the dynamic-tool parts (web search invocations) observed
-// during the stream, sourceParts the citations the answer is based on, and
-// artifactParts the artifacts the model published via update_artifact. The
-// upsert is serialized per chat so it never clobbers votes, branches, or
-// edits saved while the stream was running.
-func (s *Server) appendAssistantMessage(chatID, userID, messageID, text, reasoning string, toolParts []map[string]any, sourceParts []map[string]any, artifactParts []map[string]any, titleOverride ...string) string {
-	return s.persistAssistantMessage(chatID, userID, messageID, text, reasoning, toolParts, sourceParts, artifactParts, nil, titleOverride...)
-}
-
-// appendAssistantMessageWithError is the failure path: it persists the same
-// assistant message plus a `data-error` part so the failure survives a reload
-// instead of leaving an empty, unexplained bubble behind.
-func (s *Server) appendAssistantMessageWithError(chatID, userID, messageID, text, reasoning string, toolParts []map[string]any, sourceParts []map[string]any, artifactParts []map[string]any, code, message string) string {
-	return s.persistAssistantMessage(chatID, userID, messageID, text, reasoning, toolParts, sourceParts, artifactParts, &assistantErrorPart{Code: code, Message: message})
-}
-
-func (s *Server) persistAssistantMessage(chatID, userID, messageID, text, reasoning string, toolParts []map[string]any, sourceParts []map[string]any, artifactParts []map[string]any, errPart *assistantErrorPart, titleOverride ...string) string {
-	parts := []map[string]any{}
-	if reasoning != "" {
-		parts = append(parts, map[string]any{"type": "reasoning", "text": reasoning})
-	}
-	parts = append(parts, sourceParts...)
-	parts = append(parts, toolParts...)
-	parts = append(parts, artifactParts...)
-	return s.persistAssistantMessageParts(chatID, userID, messageID, text, parts, errPart, titleOverride...)
 }
 
 // appendAssistantMessageOrdered persists an assistant message whose
@@ -1457,16 +1410,22 @@ func (s *Server) persistAssistantMessageParts(chatID, userID, messageID, text st
 		return ""
 	}
 
-	// Keep branch current snapshots in sync after appending new assistant message
+	// Keep branch current snapshots in sync after appending new assistant message.
+	// On corrupt stored branches, leave chat.Branches untouched so SaveChat
+	// below rewrites the original bytes instead of clobbering them.
 	var messages []map[string]any
 	json.Unmarshal(chat.Messages, &messages)
-	var branches map[string]any
-	if chat.Branches != nil {
-		_ = json.Unmarshal(chat.Branches, &branches)
-	}
-	if branches != nil {
-		syncBranchSnapshots(messages, branches)
-		chat.Branches, _ = json.Marshal(branches)
+	if len(chat.Branches) > 0 {
+		branches, err := decodeBranches(chat.Branches)
+		if err != nil {
+			slog.Error("decode chat branches while persisting assistant message", "error", err, "chat", chatID)
+		} else if err := syncBranchSnapshots(messages, branches); err != nil {
+			slog.Error("sync chat branches while persisting assistant message", "error", err, "chat", chatID)
+		} else if encoded, err := encodeBranches(branches); err != nil {
+			slog.Error("encode chat branches while persisting assistant message", "error", err, "chat", chatID)
+		} else {
+			chat.Branches = encoded
+		}
 	}
 
 	if len(titleOverride) > 0 && titleOverride[0] != "" {
@@ -1823,6 +1782,96 @@ func followStream(w http.ResponseWriter, flusher http.Flusher, r *http.Request, 
 	}
 }
 
+// clearWaitTimeout bounds how long handleClearChat waits for a cancelled
+// run to finish persisting before giving up with 409. Cancelling normally
+// unblocks the provider call and any pending approval promptly; the bound
+// only guards against a goroutine stuck past cancellation.
+const clearWaitTimeout = 30 * time.Second
+
+// waitStreamDone polls until the stream finishes or the timeout elapses.
+func waitStreamDone(active *activeStream, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for !active.isDone() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return true
+}
+
+// handleClearChat resets a conversation (rakazo clearThread semantics):
+// cancels any active run, deletes all messages, and clears the rolling
+// summary cursor so deleted history is never re-summarized or re-injected.
+// The chat row itself (title, agent, project) survives.
+func (s *Server) handleClearChat(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	chatID := r.PathValue("id")
+	if _, err := s.Store.GetChat(chatID, userID); err != nil {
+		errorResponse(w, "Chat not found", http.StatusNotFound)
+		return
+	}
+	// Cancel any active run and wait for its goroutine to finish
+	// persisting, so a late partial assistant message cannot resurrect
+	// cleared content. If it does not finish in time, refuse the clear
+	// (409) instead of racing it. The wait happens without the chat lock:
+	// the finishing run needs the lock to persist its final message.
+	for attempt := 0; attempt < 3; attempt++ {
+		if active := s.activeStreams.get(chatID); active != nil && !active.isDone() {
+			active.Cancel()
+			if !waitStreamDone(active, clearWaitTimeout) {
+				errorResponse(w, "A generation is still finishing; retry clearing", http.StatusConflict)
+				return
+			}
+		}
+
+		unlock := s.lockChat(chatID)
+		// A run may have started between the wait above and acquiring the
+		// lock. Release and cancel/wait it on the next pass rather than
+		// clearing underneath it.
+		if active := s.activeStreams.get(chatID); active != nil && !active.isDone() {
+			unlock()
+			continue
+		}
+		s.clearChatLocked(w, r, chatID, userID)
+		unlock()
+		return
+	}
+	errorResponse(w, "A generation is still finishing; retry clearing", http.StatusConflict)
+}
+
+// clearChatLocked performs the clear itself; the caller holds the chat lock.
+func (s *Server) clearChatLocked(w http.ResponseWriter, r *http.Request, chatID, userID string) {
+	chat, err := s.Store.GetChat(chatID, userID)
+	if err != nil {
+		errorResponse(w, "Chat not found", http.StatusNotFound)
+		return
+	}
+	// Reset the summary/branches/votes first: if this fails, the messages
+	// are still intact and the clear is retryable. The reverse order
+	// would leave a stale summary to be re-injected into the next turn.
+	chat.Summary = ""
+	chat.SummaryThrough = ""
+	chat.Branches = json.RawMessage("{}")
+	chat.Votes = json.RawMessage("[]")
+	if _, err := s.Store.SaveChat(chat, userID); err != nil {
+		internalError(w, r, "Failed to reset chat", err)
+		return
+	}
+	if err := s.Store.ReplaceChatMessages(chatID, nil); err != nil {
+		internalError(w, r, "Failed to clear chat messages", err)
+		return
+	}
+	if err := s.Store.DeleteChatArtifacts(chatID); err != nil {
+		slog.Warn("clear: failed to delete chat artifacts", "chat", chatID, "error", err)
+	}
+	if err := s.Store.DeleteChatAttachments(chatID, userID); err != nil {
+		slog.Warn("clear: failed to delete chat attachments", "chat", chatID, "error", err)
+	}
+	slog.Info("chat cleared", "chat", chatID, "user", userID, "kind", chat.Kind)
+	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
+}
+
 // handleCancelStream stops an in-progress chat generation (the Stop button).
 // Idempotent: with no active stream it still succeeds, so a stale or
 // duplicated Stop press is harmless.
@@ -1897,75 +1946,6 @@ func writeSSEEventAt(w http.ResponseWriter, seq int64, event string, extra map[s
 
 func generateID() string {
 	return "msg_" + uuid.NewString()
-}
-
-// cloneMessages deep-copies a slice of message maps via JSON round-trip.
-func cloneMessages(ms []map[string]any) []any {
-	if len(ms) == 0 {
-		return []any{}
-	}
-	out := make([]any, 0, len(ms))
-	for _, m := range ms {
-		// shallow copy is enough for branch snapshots because messages are
-		// treated as opaque JSON; deep copy via JSON ensures no sharedrefs.
-		data, _ := json.Marshal(m)
-		var cpy map[string]any
-		_ = json.Unmarshal(data, &cpy)
-		out = append(out, cpy)
-	}
-	return out
-}
-
-// syncBranchSnapshots updates the current snapshot of each branch state to
-// reflect the current live messages tail. This keeps branch history
-// consistent after appends/truncations.
-func syncBranchSnapshots(messages []map[string]any, branches map[string]any) {
-	for _, rawState := range branches {
-		state, ok := rawState.(map[string]any)
-		if !ok {
-			continue
-		}
-		rootID, _ := state["rootMessageId"].(string)
-		if rootID == "" {
-			continue
-		}
-		currentID, _ := state["currentSnapshotId"].(string)
-		if currentID == "" {
-			continue
-		}
-		includeRoot, _ := state["includeRoot"].(bool)
-		// Find root index
-		rootIndex := -1
-		for i, msg := range messages {
-			if id, _ := msg["id"].(string); id == rootID {
-				rootIndex = i
-				break
-			}
-		}
-		if rootIndex == -1 {
-			continue
-		}
-		startIndex := rootIndex
-		if !includeRoot {
-			startIndex = rootIndex + 1
-		}
-		if startIndex > len(messages) {
-			startIndex = len(messages)
-		}
-		snapshots, _ := state["snapshots"].([]any)
-		for idx, rawSnap := range snapshots {
-			snap, ok := rawSnap.(map[string]any)
-			if !ok {
-				continue
-			}
-			if sid, _ := snap["id"].(string); sid == currentID {
-				snap["messages"] = cloneMessages(messages[startIndex:])
-				snapshots[idx] = snap
-				break
-			}
-		}
-		state["snapshots"] = snapshots
-	}
 }
 
 // handleForkChat creates a new chat by forking from a specific message.

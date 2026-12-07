@@ -641,6 +641,77 @@ describe("KeryxChatTransport", () => {
     fetchSpy.mockRestore();
   });
 
+  it("surfaces the original error when the replay probe returns 500", async () => {
+    // start = seq 1, text delta = seq 2; then the connection drops and the
+    // replay probe itself fails with a server error.
+    const broken = brokenSseResponse([
+      `id: 1\ndata: ${JSON.stringify({
+        type: "start",
+        assistantMessageId: "msg_1",
+      })}\n\n`,
+      `id: 2\ndata: ${JSON.stringify({ type: "text", text: "Hello" })}\n\n`,
+    ]);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(broken as unknown as Response)
+      .mockResolvedValueOnce(new Response("server error", { status: 500 }));
+
+    const transport = new KeryxChatTransport({ api: "/api/chats/x/stream" });
+    const stream = await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [],
+      abortSignal: undefined,
+      body: { preset: "fast" },
+    });
+
+    const chunks = await collect(stream as never);
+
+    expect(fetchSpy.mock.calls[1][0]).toBe("/api/chats/x/stream?sinceSeq=2");
+    // A failed probe must not close as a clean "stop": the original stream
+    // break surfaces as a persisted data-error instead.
+    expect(chunks.find((c) => c.type === "data-error")).toBeDefined();
+    expect(chunks.at(-1)?.finishReason).toBe("error");
+
+    fetchSpy.mockRestore();
+  });
+
+  it("closes without a data-error chunk when the abort signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const broken = brokenSseResponse([
+      `id: 1\ndata: ${JSON.stringify({
+        type: "start",
+        assistantMessageId: "msg_1",
+      })}\n\n`,
+      `id: 2\ndata: ${JSON.stringify({ type: "text", text: "Hello" })}\n\n`,
+    ]);
+    // The fetch mock ignores the signal; the reader still breaks mid-stream,
+    // which is where the aborted signal must short-circuit error surfacing.
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(broken as unknown as Response);
+
+    const transport = new KeryxChatTransport({ api: "/api/chats/x/stream" });
+    const stream = await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [],
+      abortSignal: controller.signal,
+      body: { preset: "fast" },
+    });
+
+    const chunks = await collect(stream as never);
+
+    // User stop is not a network failure: no data-error/error chunks.
+    expect(chunks.find((c) => c.type === "data-error")).toBeUndefined();
+    expect(chunks.find((c) => c.type === "error")).toBeUndefined();
+
+    fetchSpy.mockRestore();
+  });
+
   it("reconnects replaying the whole run so earlier steps keep their order", async () => {
     // Page-reload resume: a fresh transport has no seq cursor, so it asks
     // for sinceSeq=0 and the backend replays the full ordered log. The

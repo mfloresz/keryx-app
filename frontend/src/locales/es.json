@@ -248,7 +248,12 @@
       "editAgent": "Editar agente",
       "openPanel": "Abrir panel del agente",
       "close": "Cerrar panel",
-      "noOtherThreads": "Todavía no hay otras conversaciones."
+      "noOtherThreads": "Todavía no hay otras conversaciones.",
+      "clearConversation": "Limpiar conversación",
+      "clearTitle": "¿Limpiar esta conversación?",
+      "clearDescription": "Se borrarán todos los mensajes de esta conversación y el agente empezará de cero. No se puede deshacer.",
+      "cleared": "Conversación limpiada",
+      "clearFailed": "No se pudo limpiar la conversación"
     },
     "identity": {
       "name": "Nombre",

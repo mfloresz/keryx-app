@@ -201,9 +201,10 @@ export function AppSidebar() {
     return map;
   }, [agentTasks]);
 
-  // Bot home threads and task threads live under their agent (roster +
-  // Activity), not in the generic recent-chats list — same split as
-  // rakazo: the sidebar lists bots, quick chats stay separate below.
+  // Every bot conversation (home thread, task threads, other threads)
+  // lives under its agent (roster + Activity + agent panel), not in the
+  // generic recent-chats list — same split as rakazo: quick chats stay
+  // separate below.
   const visibleGroups = React.useMemo(
     () =>
       groups
@@ -211,8 +212,7 @@ export function AppSidebar() {
           ...group,
           items: group.items.filter(
             (item) =>
-              item.kind !== "agent_home" &&
-              item.kind !== "task" &&
+              !item.agentId &&
               (activeSpaceId === ""
                 ? !item.spaceId
                 : item.spaceId === activeSpaceId),

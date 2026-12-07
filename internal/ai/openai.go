@@ -9,6 +9,7 @@ import (
 
 	einoopenai "github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/components/model"
+	"github.com/cloudwego/eino/schema"
 	einojsonschema "github.com/eino-contrib/jsonschema"
 )
 
@@ -106,26 +107,41 @@ func (p *OpenAIProvider) requestModel(req ChatRequest) string {
 // stays correct even when the provider instance is cached), output budget,
 // app headers, prompt-cache grouping and file-part payload injection.
 func (p *OpenAIProvider) requestOptions(req ChatRequest) ([]model.Option, error) {
+	return p.buildOptions(req, true)
+}
+
+// auxiliaryOptions builds the options an auxiliary call (intra-loop
+// compaction summarizer) may inherit from the request: app headers,
+// prompt-cache grouping and file-part injection — but not the generation
+// knobs (reasoning effort, max tokens, temperature), which are tuned for
+// the main answer, not for a summary.
+func (p *OpenAIProvider) auxiliaryOptions(req ChatRequest) ([]model.Option, error) {
+	return p.buildOptions(req, false)
+}
+
+func (p *OpenAIProvider) buildOptions(req ChatRequest, generation bool) ([]model.Option, error) {
 	var opts []model.Option
 
-	// Reasoning effort comes from the per-request model variant, falling
-	// back to the provider's variant when the request doesn't override the
-	// model (the effort is fixed per catalog model, never chosen at request
-	// time).
-	variant := req.Model
-	if variant == "" {
-		variant = p.Model
-	}
-	if effort := reasoningEffort(variant); effort != "" {
-		opts = append(opts, einoopenai.WithReasoningEffort(einoopenai.ReasoningEffortLevel(effort)))
-	}
+	if generation {
+		// Reasoning effort comes from the per-request model variant, falling
+		// back to the provider's variant when the request doesn't override the
+		// model (the effort is fixed per catalog model, never chosen at request
+		// time).
+		variant := req.Model
+		if variant == "" {
+			variant = p.Model
+		}
+		if effort := reasoningEffort(variant); effort != "" {
+			opts = append(opts, einoopenai.WithReasoningEffort(einoopenai.ReasoningEffortLevel(effort)))
+		}
 
-	if req.MaxTokens > 0 {
-		opts = append(opts, model.WithMaxTokens(req.MaxTokens))
-	}
+		if req.MaxTokens > 0 {
+			opts = append(opts, model.WithMaxTokens(req.MaxTokens))
+		}
 
-	if req.Temperature != nil {
-		opts = append(opts, model.WithTemperature(float32(*req.Temperature)))
+		if req.Temperature != nil {
+			opts = append(opts, model.WithTemperature(float32(*req.Temperature)))
+		}
 	}
 
 	if headers := p.headers(); len(headers) > 0 {
@@ -166,19 +182,26 @@ func (p *OpenAIProvider) requestOptions(req ChatRequest) ([]model.Option, error)
 	return opts, nil
 }
 
-func (p *OpenAIProvider) chatModel(ctx context.Context, req ChatRequest) (model.BaseChatModel, []model.Option, error) {
+// chatModelPair builds the main chat model plus a plain-text sibling
+// model for auxiliary calls (intra-loop compaction summaries). The
+// sibling is a separate instance with no ResponseFormat: the main
+// model's structured-output constraint would otherwise force the
+// compaction summary to conform to the caller's output schema. Without
+// a ResponseSchema both models are the same instance.
+func (p *OpenAIProvider) chatModelPair(ctx context.Context, req ChatRequest) (model.BaseChatModel, model.BaseChatModel, []model.Option, []model.Option, error) {
 	if p == nil || p.APIKey == "" {
-		return nil, nil, fmt.Errorf("openai-compatible provider not configured: missing API key")
+		return nil, nil, nil, nil, fmt.Errorf("openai-compatible provider not configured: missing API key")
 	}
 	cfg := &einoopenai.ChatModelConfig{
 		APIKey:  p.APIKey,
 		BaseURL: p.BaseURL,
 		Model:   p.requestModel(req),
 	}
-	if strings.TrimSpace(req.ResponseSchema) != "" {
+	structured := strings.TrimSpace(req.ResponseSchema) != ""
+	if structured {
 		var js einojsonschema.Schema
 		if err := json.Unmarshal([]byte(req.ResponseSchema), &js); err != nil {
-			return nil, nil, fmt.Errorf("invalid response schema: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("invalid response schema: %w", err)
 		}
 		cfg.ResponseFormat = &einoopenai.ChatCompletionResponseFormat{
 			Type: einoopenai.ChatCompletionResponseFormatTypeJSONSchema,
@@ -191,13 +214,26 @@ func (p *OpenAIProvider) chatModel(ctx context.Context, req ChatRequest) (model.
 	}
 	cm, err := einoopenai.NewChatModel(ctx, cfg)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
+	}
+	auxModel := cm
+	if structured {
+		plainCfg := *cfg
+		plainCfg.ResponseFormat = nil
+		auxModel, err = einoopenai.NewChatModel(ctx, &plainCfg)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
 	}
 	opts, err := p.requestOptions(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return cm, opts, nil
+	auxOpts, err := p.auxiliaryOptions(req)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return cm, auxModel, opts, auxOpts, nil
 }
 
 func (p *OpenAIProvider) requestTimeout(req ChatRequest) time.Duration {
@@ -219,9 +255,12 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (string, err
 	ctx, cancel := context.WithTimeout(ctx, p.requestTimeout(req))
 	defer cancel()
 
-	cm, opts, err := p.chatModel(ctx, req)
+	cm, auxModel, opts, auxOpts, err := p.chatModelPair(ctx, req)
 	if err != nil {
 		return "", err
+	}
+	req.summarizeFunc = func(sumCtx context.Context, sumMsgs []*schema.Message) (*schema.Message, error) {
+		return auxModel.Generate(sumCtx, sumMsgs, auxOpts...)
 	}
 	msgs := buildSchemaMessages(req, false)
 	tools, err := toToolInfos(req.Tools)
@@ -244,9 +283,12 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest, onChun
 	ctx, cancel := context.WithTimeout(ctx, p.requestTimeout(req))
 	defer cancel()
 
-	cm, opts, err := p.chatModel(ctx, req)
+	cm, auxModel, opts, auxOpts, err := p.chatModelPair(ctx, req)
 	if err != nil {
 		return result, err
+	}
+	req.summarizeFunc = func(sumCtx context.Context, sumMsgs []*schema.Message) (*schema.Message, error) {
+		return auxModel.Generate(sumCtx, sumMsgs, auxOpts...)
 	}
 	msgs := buildSchemaMessages(req, false)
 	tools, err := toToolInfos(req.Tools)

@@ -77,6 +77,24 @@ var agentAllowedTools = map[string]bool{
 	AgentToolDelegate:       true,
 }
 
+// validateAgent checks the caller-editable agent fields shared by create
+// and update: required name/prompt, length caps, bundles, generation knobs.
+func validateAgent(ag *Agent) error {
+	if len(ag.Name) == 0 || len(ag.Name) > 80 {
+		return ErrInvalid
+	}
+	if len(ag.SystemPrompt) == 0 || len(ag.SystemPrompt) > 10000 {
+		return ErrInvalid
+	}
+	if len(ag.Description) > 300 || len(ag.Icon) > 40 {
+		return ErrInvalid
+	}
+	if err := validateAgentBundles(ag); err != nil {
+		return err
+	}
+	return validateAgentGeneration(ag)
+}
+
 // validateAgentBundles validates the JSON bundle fields in place (dedup, trim
 // starter prompts) and returns ErrInvalid on any violation.
 func validateAgentBundles(ag *Agent) error {
@@ -210,6 +228,21 @@ func agentFromRecord(r *core.Record) *Agent {
 		ag.Temperature = &t
 	}
 	return ag
+}
+
+// setAgentFields writes the caller-editable fields of an agent onto a
+// record (create and update share it; create additionally sets builtin_id
+// and owner before calling).
+func setAgentFields(record *core.Record, ag *Agent) {
+	record.Set("name", ag.Name)
+	record.Set("description", ag.Description)
+	record.Set("icon", ag.Icon)
+	record.Set("system_prompt", ag.SystemPrompt)
+	record.Set("tools", jsonFieldString(ag.Tools))
+	record.Set("skills", jsonFieldString(ag.Skills))
+	record.Set("knowledge", jsonFieldString(ag.Knowledge))
+	record.Set("starter_prompts", jsonFieldString(ag.StarterPrompts))
+	setGenerationFields(record, ag)
 }
 
 // setGenerationFields writes model_id/temperature/max_steps onto a record.
@@ -359,20 +392,11 @@ func (s *Store) GetAgentForStream(agentID, userID string) (*Agent, error) {
 // CreateAgent inserts a new agent record. ownerID empty = global (admin only,
 // enforced by callers). builtinID non-empty creates a catalog override.
 func (s *Store) CreateAgent(ag *Agent, ownerID, builtinID string) (*Agent, error) {
-	if len(ag.Name) == 0 || len(ag.Name) > 80 {
-		return nil, ErrInvalid
-	}
-	if len(ag.SystemPrompt) == 0 || len(ag.SystemPrompt) > 10000 {
-		return nil, ErrInvalid
-	}
-	if len(ag.Description) > 300 || len(ag.Icon) > 40 || len(builtinID) > 80 {
-		return nil, ErrInvalid
-	}
-	if err := validateAgentBundles(ag); err != nil {
+	if err := validateAgent(ag); err != nil {
 		return nil, err
 	}
-	if err := validateAgentGeneration(ag); err != nil {
-		return nil, err
+	if len(builtinID) > 80 {
+		return nil, ErrInvalid
 	}
 
 	if ownerID != "" {
@@ -394,15 +418,7 @@ func (s *Store) CreateAgent(ag *Agent, ownerID, builtinID string) (*Agent, error
 	if ownerID != "" {
 		record.Set("owner", ownerID)
 	}
-	record.Set("name", ag.Name)
-	record.Set("description", ag.Description)
-	record.Set("icon", ag.Icon)
-	record.Set("system_prompt", ag.SystemPrompt)
-	record.Set("tools", jsonFieldString(ag.Tools))
-	record.Set("skills", jsonFieldString(ag.Skills))
-	record.Set("knowledge", jsonFieldString(ag.Knowledge))
-	record.Set("starter_prompts", jsonFieldString(ag.StarterPrompts))
-	setGenerationFields(record, ag)
+	setAgentFields(record, ag)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}
@@ -421,27 +437,10 @@ func (s *Store) UpdateAgent(id string, mutate func(*Agent) (*Agent, error)) (*Ag
 	if err != nil {
 		return nil, err
 	}
-	if len(next.Name) == 0 || len(next.Name) > 80 {
-		return nil, ErrInvalid
-	}
-	if len(next.SystemPrompt) == 0 || len(next.SystemPrompt) > 10000 {
-		return nil, ErrInvalid
-	}
-	if err := validateAgentBundles(next); err != nil {
+	if err := validateAgent(next); err != nil {
 		return nil, err
 	}
-	if err := validateAgentGeneration(next); err != nil {
-		return nil, err
-	}
-	record.Set("name", next.Name)
-	record.Set("description", next.Description)
-	record.Set("icon", next.Icon)
-	record.Set("system_prompt", next.SystemPrompt)
-	record.Set("tools", jsonFieldString(next.Tools))
-	record.Set("skills", jsonFieldString(next.Skills))
-	record.Set("knowledge", jsonFieldString(next.Knowledge))
-	record.Set("starter_prompts", jsonFieldString(next.StarterPrompts))
-	setGenerationFields(record, next)
+	setAgentFields(record, next)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}

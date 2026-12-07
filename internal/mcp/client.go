@@ -149,14 +149,14 @@ func decodeRPCResponse(resp *http.Response, wantID *int64) (*rpcResponse, error)
 				first = &cp
 			}
 			if wantID != nil && r.ID != nil && *r.ID == *wantID {
-				return checkRPCError(&r), nil
+				return &r, nil
 			}
 			if r.Result != nil {
-				return checkRPCError(&r), nil
+				return &r, nil
 			}
 		}
 		if first != nil {
-			return checkRPCError(first), nil
+			return first, nil
 		}
 		return nil, fmt.Errorf("mcp: empty event stream")
 	}
@@ -168,22 +168,23 @@ func decodeRPCResponse(resp *http.Response, wantID *int64) (*rpcResponse, error)
 	if err := json.Unmarshal(body, &r); err != nil {
 		return nil, fmt.Errorf("mcp: invalid response: %w", err)
 	}
-	return checkRPCError(&r), nil
+	return &r, nil
 }
-
-func checkRPCError(r *rpcResponse) *rpcResponse { return r }
 
 // ensureInitializedLocked runs the initialize handshake once.
 func (c *Client) ensureInitializedLocked(ctx context.Context) error {
 	if c.initialized {
 		return nil
 	}
-	_, err := c.callLocked(ctx, "initialize", map[string]any{
+	resp, err := c.callLocked(ctx, "initialize", map[string]any{
 		"protocolVersion": protocolVersion,
 		"capabilities":    map[string]any{},
 		"clientInfo":      map[string]any{"name": "keryx", "version": "1.0"},
 	}, false)
 	if err != nil {
+		return fmt.Errorf("mcp initialize: %w", err)
+	}
+	if err := rpcResultErr(resp); err != nil {
 		return fmt.Errorf("mcp initialize: %w", err)
 	}
 	if _, err := c.callLocked(ctx, "notifications/initialized", nil, true); err != nil {
@@ -219,22 +220,42 @@ func rpcResultErr(resp *rpcResponse) error {
 	return nil
 }
 
-// ListTools returns the server's tools.
+// ListTools returns all of the server's tools, following nextCursor
+// pagination when the server pages its catalog.
 func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
-	resp, err := c.call(ctx, "tools/list", map[string]any{})
-	if err != nil {
-		return nil, err
+	var all []Tool
+	cursor := ""
+	seenCursors := map[string]bool{}
+	for page := 0; page < 20; page++ {
+		params := map[string]any{}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		resp, err := c.call(ctx, "tools/list", params)
+		if err != nil {
+			return nil, err
+		}
+		if err := rpcResultErr(resp); err != nil {
+			return nil, err
+		}
+		var out struct {
+			Tools      []Tool `json:"tools"`
+			NextCursor string `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(resp.Result, &out); err != nil {
+			return nil, fmt.Errorf("mcp tools/list: %w", err)
+		}
+		all = append(all, out.Tools...)
+		if out.NextCursor == "" {
+			return all, nil
+		}
+		if seenCursors[out.NextCursor] {
+			return nil, fmt.Errorf("mcp tools/list: server returned a repeated nextCursor %q", out.NextCursor)
+		}
+		seenCursors[out.NextCursor] = true
+		cursor = out.NextCursor
 	}
-	if err := rpcResultErr(resp); err != nil {
-		return nil, err
-	}
-	var out struct {
-		Tools []Tool `json:"tools"`
-	}
-	if err := json.Unmarshal(resp.Result, &out); err != nil {
-		return nil, fmt.Errorf("mcp tools/list: %w", err)
-	}
-	return out.Tools, nil
+	return all, nil
 }
 
 // CallTool invokes a tool and flattens its text content. A tool-level error

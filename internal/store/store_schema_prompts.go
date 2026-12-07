@@ -13,7 +13,7 @@ func (s *Store) ensurePromptOverridesCollection() error {
 		return err
 	}
 	c := core.NewBaseCollection(PromptOverridesCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)

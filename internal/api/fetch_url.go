@@ -503,10 +503,6 @@ func renderInlineNode(c *html.Node, base *url.URL) string {
 	}
 }
 
-func renderInlineChildren(n *html.Node, base *url.URL) string {
-	return renderInline(n, base)
-}
-
 func collapseBlankLines(s string) string {
 	lines := strings.Split(s, "\n")
 	out := lines[:0]

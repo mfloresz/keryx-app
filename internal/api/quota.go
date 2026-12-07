@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 
 	"keryx-server/internal/ai"
@@ -28,7 +29,13 @@ func (s *Server) dailyQuotaExceeded(userID string) bool {
 		return false
 	}
 	used, err := s.Store.GetUserTokensToday(userID)
-	return err == nil && used >= limit
+	if err != nil {
+		// Fail-open by design (see header), but observable: a broken usage
+		// store must not silently disable the quota.
+		slog.Warn("daily quota: failed to read today's usage; treating as not exceeded", "error", err, "user", userID)
+		return false
+	}
+	return used >= limit
 }
 
 func (s *Server) recordRunUsage(userID string, usage ai.Usage) {
@@ -36,14 +43,19 @@ func (s *Server) recordRunUsage(userID string, usage ai.Usage) {
 	if total <= 0 || userID == "" {
 		return
 	}
-	_ = s.Store.AddUserUsage(userID, total)
+	if err := s.Store.AddUserUsage(userID, total); err != nil {
+		slog.Error("daily quota: failed to record run usage", "error", err, "user", userID, "tokens", total)
+	}
 }
 
 // handleGetUsageToday reports the caller's token usage today and the
 // configured quota (0 = unlimited) for display in the UI.
 func (s *Server) handleGetUsageToday(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
-	used, _ := s.Store.GetUserTokensToday(userID)
+	used, err := s.Store.GetUserTokensToday(userID)
+	if err != nil {
+		slog.Warn("daily quota: failed to read today's usage for display", "error", err, "user", userID)
+	}
 	jsonResponse(w, map[string]any{"tokens": used, "quota": s.dailyQuotaLimit()}, http.StatusOK)
 }
 

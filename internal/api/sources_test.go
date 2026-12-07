@@ -28,9 +28,9 @@ func TestAssistantMessagePersistsSources(t *testing.T) {
 		},
 	}
 
-	env.server.appendAssistantMessage(
+	env.server.appendAssistantMessageOrdered(
 		chatID, u.User.ID, "msg_1",
-		"La respuesta", "", nil, sources, nil,
+		"La respuesta", sources,
 	)
 
 	chat, err := env.store.GetChat(chatID, u.User.ID)
@@ -76,9 +76,11 @@ func TestAssistantMessageWithoutSourcesKeepsShape(t *testing.T) {
 	u := testUser(t, env, "sources-none@example.com")
 	chatID := createTestChat(t, env, u.User.ID)
 
-	env.server.appendAssistantMessage(
+	env.server.appendAssistantMessageOrdered(
 		chatID, u.User.ID, "msg_1",
-		"La respuesta", "el razonamiento", nil, nil, nil,
+		"La respuesta", []map[string]any{
+			{"type": "reasoning", "text": "el razonamiento"},
+		},
 	)
 
 	chat, err := env.store.GetChat(chatID, u.User.ID)

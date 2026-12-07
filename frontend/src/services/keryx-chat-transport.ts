@@ -228,7 +228,6 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
         model,
         preset,
         messages,
-        system: (request.system as string) ?? "",
         webSearch: Boolean(request.webSearch),
         language: request.language as string,
         username: (request.username as string) ?? "",
@@ -305,7 +304,9 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
    * - "ok": a live SSE body carrying the missed deltas.
    * - "finished": the probe says there is nothing to stream (204 / no
    *   body), i.e. the run completed server-side and was persisted.
-   * - "failed": the probe itself errored (network down) — nothing learned.
+   * - "failed": the probe itself errored (network down, or a non-OK HTTP
+   *   status such as 401/429/5xx) — nothing learned; the caller surfaces
+   *   the original stream error instead of closing as if finished.
    */
   private async replaySince(
     sinceSeq: number,
@@ -313,7 +314,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
   ): Promise<
     | { status: "ok"; body: ReadableStream<Uint8Array> }
     | { status: "finished" }
-    | { status: "failed" }
+    | { status: "failed"; httpStatus?: number }
   > {
     try {
       const response = await fetch(`${this.api}?sinceSeq=${sinceSeq}`, {
@@ -321,7 +322,10 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
         headers: mergeHeaders(await this.getHeaders()),
         signal: abortSignal,
       });
-      if (response.status === 204 || !response.ok || !response.body) {
+      if (!response.ok) {
+        return { status: "failed", httpStatus: response.status };
+      }
+      if (response.status === 204 || !response.body) {
         return { status: "finished" };
       }
       return { status: "ok", body: response.body };
@@ -625,6 +629,12 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
             finish("stop");
             return;
           } catch (err) {
+            if (abortSignal?.aborted) {
+              // The user stopped the run: close without emitFailure so an
+              // intentional stop is not persisted/shown as a network error.
+              controller.close();
+              return;
+            }
             // Stream break (reader error). Not a server `error` event and
             // not a clean finish: try to rejoin the run from the last seen
             // sequence number before giving up.

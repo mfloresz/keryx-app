@@ -106,7 +106,7 @@ func (s *Store) ensureInvitationsCollection(users *core.Collection) (*core.Colle
 		return existing, nil
 	}
 	c := core.NewBaseCollection(InvitationsCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)
@@ -309,7 +309,7 @@ func (s *Store) ensureProviderKeysCollection() error {
 	}
 	c := core.NewBaseCollection(ProviderKeysCollection)
 	// Only admins can read/write provider keys; the actual key is encrypted anyway.
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)
@@ -331,7 +331,7 @@ func (s *Store) ensureTitleGenerationPolicyCollection() error {
 		return nil
 	}
 	c := core.NewBaseCollection(TitleGenerationPolicyCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)
@@ -351,7 +351,7 @@ func (s *Store) ensureWebSearchConfigCollection() error {
 		return nil
 	}
 	c := core.NewBaseCollection(WebSearchConfigCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)
@@ -371,7 +371,7 @@ func (s *Store) ensureModelPresetsCollection() error {
 		return nil
 	}
 	c := core.NewBaseCollection(ModelPresetsCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)

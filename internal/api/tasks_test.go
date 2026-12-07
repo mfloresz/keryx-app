@@ -164,3 +164,73 @@ func TestTaskRetryAfterFailure(t *testing.T) {
 		t.Errorf("expected summary from retry, got %q", done.Summary)
 	}
 }
+
+// TestAgentThreadCreation: a bot thread is a chat bound to the agent with
+// kind=thread (it lives in the agent panel, not generic recents).
+func TestAgentThreadCreation(t *testing.T) {
+	env := newAPITestEnv(t)
+	u := testUser(t, env, "thread@example.com")
+	agentID := createTestAgent(t, env, u.User.ID, "Thread Bot")
+
+	rec := doJSONRequest(t, env.handler, "POST", "/api/agents/"+agentID+"/threads", u.Token, nil)
+	assertStatus(t, rec, http.StatusCreated)
+	var created struct {
+		ChatID string `json:"chatId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.ChatID == "" {
+		t.Fatalf("decode: %v (%s)", err, rec.Body.String())
+	}
+	chat, err := env.store.GetChat(created.ChatID, u.User.ID)
+	if err != nil {
+		t.Fatalf("get thread chat: %v", err)
+	}
+	if chat.Kind != store.ChatKindThread || chat.AgentID != agentID {
+		t.Errorf("thread kind/agent=%q/%q", chat.Kind, chat.AgentID)
+	}
+}
+
+// TestClearChatResetsConversation: clear deletes all messages and wipes
+// the rolling summary so deleted history cannot be re-injected.
+func TestClearChatResetsConversation(t *testing.T) {
+	env := newAPITestEnv(t)
+	u := testUser(t, env, "clear@example.com")
+
+	saved, err := env.store.SaveChat(&store.ChatRecord{Title: "To clear"}, u.User.ID)
+	if err != nil {
+		t.Fatalf("save chat: %v", err)
+	}
+	if _, err := env.server.persistTaskUserMessage(saved.ID, "hello"); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	// Seed a summary as if a long conversation had been compacted.
+	loaded, err := env.store.GetChat(saved.ID, u.User.ID)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	loaded.Summary = "old summary of deleted things"
+	loaded.SummaryThrough = "x"
+	if _, err := env.store.SaveChat(loaded, u.User.ID); err != nil {
+		t.Fatalf("seed summary: %v", err)
+	}
+
+	rec := doJSONRequest(t, env.handler, "POST", "/api/chats/"+saved.ID+"/clear", u.Token, nil)
+	assertStatus(t, rec, http.StatusOK)
+
+	msgs, err := env.store.ChatMessages(saved.ID)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	if len(msgs) != 0 {
+		t.Fatalf("expected 0 messages after clear, got %d", len(msgs))
+	}
+	after, err := env.store.GetChat(saved.ID, u.User.ID)
+	if err != nil {
+		t.Fatalf("reload after: %v", err)
+	}
+	if after.Summary != "" || after.SummaryThrough != "" {
+		t.Errorf("summary not reset: summary=%q through=%q", after.Summary, after.SummaryThrough)
+	}
+	if after.Title != "To clear" {
+		t.Errorf("title should survive clear, got %q", after.Title)
+	}
+}

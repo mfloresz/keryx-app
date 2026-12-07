@@ -248,7 +248,12 @@
       "editAgent": "Edit agent",
       "openPanel": "Open agent panel",
       "close": "Close panel",
-      "noOtherThreads": "No other conversations yet."
+      "noOtherThreads": "No other conversations yet.",
+      "clearConversation": "Clear conversation",
+      "clearTitle": "Clear this conversation?",
+      "clearDescription": "All messages in this conversation will be deleted and the agent will start fresh. This cannot be undone.",
+      "cleared": "Conversation cleared",
+      "clearFailed": "Failed to clear conversation"
     },
     "identity": {
       "name": "Name",

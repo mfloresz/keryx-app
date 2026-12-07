@@ -146,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/agents/{id}/tasks", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateTask)))
 	mux.HandleFunc("GET /api/agents/{id}/tasks", s.withAuth(s.handleListAgentTasks))
 	mux.HandleFunc("POST /api/agents/{id}/home-chat", s.withAuth(s.handleAgentHomeChat))
+	mux.HandleFunc("POST /api/agents/{id}/threads", s.withAuth(s.handleCreateAgentThread))
 	// Bot groups + spaces
 	mux.HandleFunc("POST /api/groups", s.withAuth(s.handleCreateBotGroup))
 	mux.HandleFunc("GET /api/groups", s.withAuth(s.handleListBotGroups))
@@ -200,6 +201,7 @@ func (s *Server) Handler() http.Handler {
 	// Cancel is deliberately NOT behind the stream limiter: stopping a
 	// stream must never be rate-limited away.
 	mux.HandleFunc("POST /api/chats/{id}/cancel", s.withAuth(s.handleCancelStream))
+	mux.HandleFunc("POST /api/chats/{id}/clear", s.withAuth(s.handleClearChat))
 	mux.HandleFunc("POST /api/chats/{id}/steer", s.withAuth(s.handleSteerChat))
 	mux.HandleFunc("PATCH /api/chats/{id}/agent", s.withAuth(s.handleUpdateChatAgent))
 	mux.HandleFunc("PATCH /api/chats/{id}/preset", s.withAuth(s.handleUpdateChatPreset))

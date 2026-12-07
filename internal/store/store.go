@@ -164,6 +164,25 @@ func (s *Store) EnsureSchema() error {
 // effectively-unlimited ceiling instead.
 const maxLongTextChars = 10_000_000
 
+// adminRule restricts a collection to authenticated admins. It is the
+// List/View/Create/Update/Delete rule for admin-only collections
+// (provider keys, singleton configs, skills, MCP servers, ...).
+const adminRule = "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+
+// latestSingletonRecord returns the most recent record of a singleton
+// config collection (at most one is ever written), or nil,nil when none
+// exists yet. Callers that upsert create a fresh record when it is nil.
+func (s *Store) latestSingletonRecord(collection string) (*core.Record, error) {
+	records, err := s.App.FindRecordsByFilter(collection, "", "-created", 1, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, nil
+	}
+	return records[0], nil
+}
+
 func (s *Store) ensureField(collection *core.Collection, field core.Field) error {
 	if existing := collection.Fields.GetByName(field.GetName()); existing != nil {
 		return nil

@@ -4,7 +4,7 @@
  * An automation runs an agent's task prompt on a schedule (or via webhook),
  * in its own chat. Follows the admin-api.ts fetch pattern.
  */
-import { getAuthAdapter } from "#/services/runtime";
+import { apiFetch, readJson } from "#/services/http";
 
 /**
  * Schedule spec: "every:15m" | "every:30m" | "every:1h" | "every:6h" |
@@ -29,38 +29,8 @@ export interface Automation {
   createdAt: string;
 }
 
-export interface AutomationRun {
-  id: string;
-  status: "success" | "error";
-  summary: string;
-  outputMessageId: string | null;
-  createdAt: string;
-}
 
-async function automationsFetch(
-  path: string,
-  init?: RequestInit,
-): Promise<Response> {
-  const auth = await getAuthAdapter();
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(await auth.getAuthorizationHeaders()),
-    ...(init?.headers as Record<string, string> | undefined),
-  };
-  return fetch(path, { ...init, headers });
-}
-
-async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(
-      typeof payload?.message === "string"
-        ? payload.message
-        : `Request failed: ${response.status}`,
-    );
-  }
-  return (await response.json()) as T;
-}
+const automationsFetch = apiFetch;
 
 export const listAutomations = () =>
   automationsFetch("/api/automations").then((r) => readJson<Automation[]>(r));
@@ -105,7 +75,3 @@ export const triggerAutomation = (id: string) =>
     method: "POST",
   }).then((r) => readJson<{ success: boolean }>(r));
 
-export const listAutomationRuns = (id: string) =>
-  automationsFetch(`/api/automations/${encodeURIComponent(id)}/runs`).then(
-    (r) => readJson<AutomationRun[]>(r),
-  );

@@ -5,7 +5,7 @@
  * adapters/api/api-attachment-repository.ts (same multipart shape: the files
  * go in the "files" field), pointed at the agent instead of the chat.
  */
-import type { AgentKnowledge } from "#/components/chat/types";
+import type { AgentKnowledge } from "#/domain/chat/types";
 import { getAuthAdapter } from "#/services/runtime";
 
 async function uploadFiles(

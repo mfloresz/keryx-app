@@ -17,12 +17,7 @@ import { ArtifactPanel } from "#/components/artifacts/artifact-panel";
 import { ChatMessageItem } from "#/components/chat/chat-message-item";
 import { ChatPromptInput } from "#/components/chat/chat-prompt-input";
 import { ThinkingIndicator } from "#/components/chat/thinking-indicator";
-import type {
-  ChatAgent,
-  ChatProject,
-  ModelPreset,
-  PendingAttachment,
-} from "#/components/chat/types";
+import type { PendingAttachment } from "#/components/chat/types";
 import { WidgetsSendProvider } from "#/components/chat/widgets-send-context";
 import { Button } from "#/components/ui/button";
 import {
@@ -45,6 +40,8 @@ import {
 } from "#/components/ui/message-scroller";
 import { Sheet, SheetContent, SheetTitle } from "#/components/ui/sheet";
 import { Spinner } from "#/components/ui/spinner";
+import type { ChatBranchState } from "#/domain/chat/types";
+import { useChatBootstrap } from "#/hooks/use-chat-bootstrap";
 import { useI18n } from "#/i18n";
 import { chatSearchSchema } from "#/routes/-search";
 import {
@@ -54,7 +51,10 @@ import {
   getChatTransportHeaders,
 } from "#/services/chat-transport";
 import { KeryxChatTransport } from "#/services/keryx-chat-transport";
-import { getChatRepository, getAuthAdapter } from "#/services/runtime";
+import {
+  getAttachmentRepository,
+  getChatRepository,
+} from "#/services/runtime";
 import { watchChatTitle } from "#/services/title-watcher";
 import { respondToToolApproval } from "#/services/tool-approval";
 import {
@@ -78,31 +78,6 @@ export const Route = createFileRoute("/chat/$id")({
   component: ChatPage,
 });
 
-function buildFallbackPresets(t: (key: string) => string): ModelPreset[] {
-  return [
-    {
-      preset: "fast",
-      label: t("chat.presetFast"),
-      description: t("chat.presetFastDesc"),
-      supportsImages: true,
-      supportsSearch: false,
-    },
-    {
-      preset: "reflect",
-      label: t("chat.presetReflect"),
-      description: t("chat.presetReflectDesc"),
-      supportsImages: false,
-      supportsSearch: false,
-    },
-    {
-      preset: "extended_context",
-      label: t("chat.presetExtended"),
-      description: t("chat.presetExtendedDesc"),
-      supportsImages: false,
-      supportsSearch: false,
-    },
-  ];
-}
 
 interface LoadedChat {
   messages: UIMessage[];
@@ -111,7 +86,7 @@ interface LoadedChat {
   projectId: string | null;
   votes: Record<string, boolean | null>;
   /** Branch snapshots for non-destructive regeneration. */
-  branches: Record<string, unknown> | undefined;
+  branches: Record<string, ChatBranchState> | undefined;
   /** True when the server has not generated a title yet. */
   titleIsEmpty: boolean;
   /** "" for quick chats, "agent_home" for a bot's main thread, "task" for a task thread. */
@@ -168,14 +143,12 @@ function ChatPage() {
 
         if (!cancelled) {
           setLoaded({
-            messages: (chat.messages ?? []) as unknown as UIMessage[],
+            messages: (chat.messages ?? []) as UIMessage[],
             preset: chat.preset ?? null,
             agentId: chat.agentId ?? null,
             projectId: chat.projectId ?? null,
             votes,
-            branches: (chat.branches ?? undefined) as
-              | Record<string, unknown>
-              | undefined,
+            branches: chat.branches ?? undefined,
             titleIsEmpty: !chat.title,
             kind: chat.kind ?? "",
           });
@@ -241,10 +214,7 @@ function ChatConversation({
   const projectsStore = useProjectsStore();
   const artifactStore = useArtifactStore();
 
-  const [presets, setPresets] = React.useState<ModelPreset[]>([]);
-  const [agents, setAgents] = React.useState<ChatAgent[]>([]);
-  const [webSearchGloballyEnabled, setWebSearchGloballyEnabled] =
-    React.useState(false);
+  const { presets, agents, webSearchGloballyEnabled } = useChatBootstrap(t);
   // The URL wins over the persisted value on a fresh navigation; the
   // watchers persist the selection whenever it differs from the stored one.
   const [selectedPreset, setSelectedPreset] = React.useState(
@@ -295,51 +265,6 @@ function ChatConversation({
 
   const chatRepository = React.useMemo(() => getChatRepository(), []);
 
-  // ---- Load presets, agents, and the web-search toggle ----
-  React.useEffect(() => {
-    let cancelled = false;
-
-    void (async () => {
-      try {
-        const res = await fetch("/api/web-search/config");
-        if (res.ok && !cancelled) {
-          const data = await res.json();
-          setWebSearchGloballyEnabled(data.enabled === true);
-        }
-      } catch {
-        // Silently ignore — the toggle simply won't appear.
-      }
-
-      try {
-        const res = await fetch("/api/agents", {
-          headers: await (await getAuthAdapter()).getAuthorizationHeaders(),
-        });
-        if (res.ok && !cancelled) {
-          setAgents((await res.json()) as ChatAgent[]);
-        }
-      } catch {
-        if (!cancelled) setAgents([]);
-      }
-
-      try {
-        const res = await fetch("/api/models/presets");
-        if (res.ok) {
-          const data = (await res.json()) as ModelPreset[];
-          if (data.length) {
-            if (!cancelled) setPresets(data);
-            return;
-          }
-        }
-      } catch {
-        // Fall through to the built-in presets.
-      }
-      if (!cancelled) setPresets(buildFallbackPresets(t));
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
 
   // The project list backs the composer's project picker. Without it the
   // picker is empty after a reload, so the attached project looks lost.
@@ -425,9 +350,7 @@ function ChatConversation({
     try {
       const repo = await chatRepository;
       const updated = await repo.getChat(chatId);
-      setBranches(
-        (updated?.branches ?? undefined) as Record<string, unknown> | undefined,
-      );
+      setBranches(updated?.branches ?? undefined);
     } catch {
       // Non-fatal: the navigator simply stays hidden.
     }
@@ -436,36 +359,21 @@ function ChatConversation({
   // Annotated messages carry the branch metadata the server persists for
   // non-destructive regeneration, so the navigator can be rendered.
   const annotatedMessages = React.useMemo<UIMessage[]>(() => {
-    const rawMessages = messages as unknown as Array<{
-      id: string;
-      parts: unknown;
-    }>;
     if (!branches) return messages;
     try {
-      const annotated = annotateBranchMetadata({
-        id: chatId,
-        title: null,
-        visibility: "private",
-        createdAt: new Date().toISOString(),
-        messages: rawMessages,
-        votes: [],
-        branches,
-      } as never);
-      return (annotated.messages ?? messages) as unknown as UIMessage[];
+      const annotated = annotateBranchMetadata({ messages, branches });
+      return annotated.messages as UIMessage[];
     } catch {
       return messages;
     }
-  }, [messages, branches, chatId]);
+  }, [messages, branches]);
 
   // Artifacts are derived from the message text and the data-artifact
   // parts, so they stay consistent with the transcript as it streams.
   React.useEffect(() => {
-    const rawMessages =
-      (annotatedMessages as unknown as Array<{ id: string; parts: unknown }>) ??
-      [];
     artifactStore.syncItems(
-      extractHtmlArtifacts(rawMessages),
-      extractModelArtifacts(rawMessages),
+      extractHtmlArtifacts(annotatedMessages),
+      extractModelArtifacts(annotatedMessages),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [annotatedMessages]);
@@ -651,10 +559,7 @@ function ChatConversation({
           let fileParts: FileUIPart[] = [];
 
           if (files.length) {
-            const attachmentRepo =
-              await import("#/adapters/api/api-attachment-repository").then(
-                (m) => m.apiAttachmentRepository,
-              );
+            const attachmentRepo = await getAttachmentRepository();
             const uploaded = await attachmentRepo.persistFiles(
               chatId,
               files.map((file) => ({
@@ -713,8 +618,12 @@ function ChatConversation({
             messageId: message.id,
             type: "regenerate",
           });
-        } catch {
-          toast.error(t("chat.failedRegenerate"));
+        } catch (err) {
+          toast.error(
+            err instanceof Error && err.message
+              ? `${t("chat.failedRegenerate")}: ${err.message}`
+              : t("chat.failedRegenerate"),
+          );
           return;
         }
         // Regenerate runs through the runtime so the replaced response is
@@ -766,8 +675,12 @@ function ChatConversation({
         messageId: editMessage.id,
         type: "edit",
       });
-    } catch {
-      toast.error(t("chat.failedEdit"));
+    } catch (err) {
+      toast.error(
+        err instanceof Error && err.message
+          ? `${t("chat.failedEdit")}: ${err.message}`
+          : t("chat.failedEdit"),
+      );
       return;
     }
 
@@ -799,13 +712,9 @@ function ChatConversation({
         try {
           const repo = await chatRepository;
           const updated = await repo.switchBranch(chatId, payload);
-          setMessages((updated.messages ?? []) as unknown as UIMessage[]);
+          setMessages((updated.messages ?? []) as UIMessage[]);
           // The active snapshot moved, so the navigator has to follow.
-          setBranches(
-            (updated?.branches ?? undefined) as
-              | Record<string, unknown>
-              | undefined,
-          );
+          setBranches(updated?.branches ?? undefined);
           await loadVotes();
         } catch {
           toast.error(t("chat.failedSwitchBranch"));
@@ -1008,7 +917,7 @@ function ChatConversation({
             agents={agents}
             agentId={selectedAgentId}
             agentLocked={loaded.kind !== ""}
-            projects={projectsStore.projects as unknown as ChatProject[]}
+            projects={projectsStore.projects}
             projectId={selectedProjectId}
             prefill={prefill}
             onSubmit={handleSubmit}
@@ -1017,8 +926,12 @@ function ChatConversation({
                 try {
                   await steerChat(chatId, text);
                   toast.success(t("chat.steerSent"));
-                } catch {
-                  toast.error(t("chat.steerFailed"));
+                } catch (err) {
+                  toast.error(
+                    err instanceof Error && err.message
+                      ? `${t("chat.steerFailed")}: ${err.message}`
+                      : t("chat.steerFailed"),
+                  );
                 }
               })();
             }}

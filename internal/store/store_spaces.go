@@ -1,6 +1,7 @@
 package store
 
 import (
+	"log/slog"
 	"strings"
 
 	"github.com/pocketbase/dbx"
@@ -83,16 +84,26 @@ func (s *Store) DeleteSpace(id, ownerID string) error {
 	if err != nil {
 		return ErrNotFound
 	}
-	if chats, err := s.App.FindRecordsByFilter(ChatsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id}); err == nil {
+	chats, err := s.App.FindRecordsByFilter(ChatsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id})
+	if err != nil {
+		slog.Warn("delete space: failed to list chats to unassign", "error", err, "space", id, "owner", ownerID)
+	} else {
 		for _, chat := range chats {
 			chat.Set("space_id", "")
-			_ = s.App.Save(chat)
+			if err := s.App.Save(chat); err != nil {
+				slog.Warn("delete space: failed to unassign chat", "error", err, "space", id, "chat", chat.Id)
+			}
 		}
 	}
-	if agents, err := s.App.FindRecordsByFilter(AgentsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id}); err == nil {
+	agents, err := s.App.FindRecordsByFilter(AgentsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id})
+	if err != nil {
+		slog.Warn("delete space: failed to list agents to unassign", "error", err, "space", id, "owner", ownerID)
+	} else {
 		for _, agent := range agents {
 			agent.Set("space_id", "")
-			_ = s.App.Save(agent)
+			if err := s.App.Save(agent); err != nil {
+				slog.Warn("delete space: failed to unassign agent", "error", err, "space", id, "agent", agent.Id)
+			}
 		}
 	}
 	return s.App.Delete(rec)

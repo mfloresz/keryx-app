@@ -292,12 +292,13 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	}
 
 	streamResult, err := p.provider.ChatStream(ctx, ai.ChatRequest{
-		Model:        p.model,
-		Messages:     p.messages,
-		System:       p.systemPrompt,
-		Temperature:  p.temperature,
-		MaxToolSteps: p.maxSteps,
-		Timeout:      p.timeout,
+		Model:              p.model,
+		Messages:           p.messages,
+		System:             p.systemPrompt,
+		Temperature:        p.temperature,
+		MaxToolSteps:       p.maxSteps,
+		Timeout:            p.timeout,
+		ContextBudgetChars: p.contextBudget,
 		SteerFunc: func() []string {
 			if p.steerDrain == nil {
 				return nil

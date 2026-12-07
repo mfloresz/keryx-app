@@ -2,7 +2,7 @@ export interface AuthUser {
   id: string;
   email: string | null;
   name: string;
-  role: "local" | "user" | "admin";
+  role: "user" | "admin";
   avatarUrl?: string | null;
 }
 

@@ -143,24 +143,29 @@ func (s *Store) GetAttachmentMarkdown(attachmentID, ownerID string, maxBytes int
 }
 
 // DeleteChatAttachments removes all attachments linked to a chat.
-// File blobs are removed by PocketBase on record deletion.
+// File blobs are removed by PocketBase on record deletion. Records are
+// deleted in batches of 500 until none remain (a chat can hold more).
 func (s *Store) DeleteChatAttachments(chatID, ownerID string) error {
-	records, err := s.App.FindRecordsByFilter(
-		AttachmentsCollection,
-		"chat = {:chat} && owner = {:owner}",
-		"",
-		500, 0,
-		dbx.Params{"chat": chatID, "owner": ownerID},
-	)
-	if err != nil {
-		return err
-	}
-	for _, r := range records {
-		if err := s.App.Delete(r); err != nil {
+	for {
+		records, err := s.App.FindRecordsByFilter(
+			AttachmentsCollection,
+			"chat = {:chat} && owner = {:owner}",
+			"",
+			500, 0,
+			dbx.Params{"chat": chatID, "owner": ownerID},
+		)
+		if err != nil {
 			return err
 		}
+		if len(records) == 0 {
+			return nil
+		}
+		for _, r := range records {
+			if err := s.App.Delete(r); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
 }
 
 func (s *Store) findOwnedAttachment(attachmentID, ownerID string) (*core.Record, error) {

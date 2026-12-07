@@ -353,7 +353,7 @@ func TestAgentKnowledgeMetadata(t *testing.T) {
 	// The knowledge list endpoint returns the file for the form.
 	rec = doJSONRequest(t, env.handler, "GET", "/api/agents/"+agentID+"/knowledge", owner.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
-	var meta []knowledgeMeta
+	var meta []store.AttachmentInfo
 	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
 		t.Fatalf("decode knowledge list: %v", err)
 	}

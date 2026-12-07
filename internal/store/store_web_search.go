@@ -7,20 +7,13 @@ import (
 // GetWebSearchConfig retrieves the web search config (Brave API key + enabled flag).
 // Returns nil config if no record exists.
 func (s *Store) GetWebSearchConfig() (*WebSearchConfig, error) {
-	records, err := s.App.FindRecordsByFilter(
-		WebSearchConfigCollection,
-		"",
-		"-created",
-		1, 0,
-	)
+	record, err := s.latestSingletonRecord(WebSearchConfigCollection)
 	if err != nil {
 		return nil, err
 	}
-	if len(records) == 0 {
+	if record == nil {
 		return nil, nil
 	}
-
-	record := records[0]
 	encrypted := record.GetString("api_key_encrypted")
 
 	var apiKey string
@@ -42,20 +35,12 @@ func (s *Store) GetWebSearchConfig() (*WebSearchConfig, error) {
 // It encrypts the API key before storing. Updates the first existing record or
 // creates a new one.
 func (s *Store) UpsertWebSearchConfig(cfg *WebSearchConfig) error {
-	records, err := s.App.FindRecordsByFilter(
-		WebSearchConfigCollection,
-		"",
-		"-created",
-		1, 0,
-	)
+	record, err := s.latestSingletonRecord(WebSearchConfigCollection)
 	if err != nil {
 		return err
 	}
 
-	var record *core.Record
-	if len(records) > 0 {
-		record = records[0]
-	} else {
+	if record == nil {
 		collection, err := s.App.FindCollectionByNameOrId(WebSearchConfigCollection)
 		if err != nil {
 			return err

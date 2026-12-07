@@ -2,7 +2,7 @@
  * Bot groups + personal spaces API client, and the active-space helper
  * (persisted in localStorage; "" means the default unscoped bucket).
  */
-import { getAuthAdapter } from "#/services/runtime";
+import { apiFetch, readJson } from "#/services/http";
 
 export interface BotGroup {
   id: string;
@@ -38,27 +38,7 @@ export function setActiveSpaceId(id: string): void {
   }
 }
 
-async function wsFetch(path: string, init?: RequestInit): Promise<Response> {
-  const auth = await getAuthAdapter();
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(await auth.getAuthorizationHeaders()),
-    ...(init?.headers as Record<string, string> | undefined),
-  };
-  return fetch(path, { ...init, headers });
-}
-
-async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(
-      typeof payload?.message === "string"
-        ? payload.message
-        : `Request failed: ${response.status}`,
-    );
-  }
-  return (await response.json()) as T;
-}
+const wsFetch = apiFetch;
 
 export const listBotGroups = () =>
   wsFetch("/api/groups").then((r) => readJson<BotGroup[]>(r));

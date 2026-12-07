@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"keryx-server/internal/ai"
@@ -48,6 +49,19 @@ func (s *Server) enqueueTask(taskID string) {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("task run panicked", "task", taskID, "panic", r)
+				// A panic must not leave the task in queued/running forever:
+				// mark it failed unless it already reached a terminal state
+				// (the panic may have happened after the final status write).
+				if task, gErr := s.Store.GetTaskByIDOnly(taskID); gErr != nil {
+					slog.Error("task run panicked: failed to load task to mark failed", "task", taskID, "error", gErr)
+				} else if task.Status == store.TaskStatusQueued || task.Status == store.TaskStatusRunning {
+					if uErr := s.Store.UpdateTaskStatus(taskID, store.TaskStatusFailed, func(t *store.AgentTask) {
+						t.Summary = truncateRunes("task run panicked", 2000)
+						t.LastError = truncateRunes("task run panicked", 1000)
+					}); uErr != nil {
+						slog.Error("task run panicked: failed to mark task failed", "task", taskID, "error", uErr)
+					}
+				}
 			}
 		}()
 		sem := s.taskSemChan()
@@ -55,12 +69,13 @@ func (s *Server) enqueueTask(taskID string) {
 		defer func() { <-sem }()
 		task, err := s.Store.GetTaskByIDOnly(taskID)
 		if err != nil {
+			slog.Error("task run: failed to load task", "task", taskID, "error", err)
 			return
 		}
 		if task.Status == store.TaskStatusCancelled {
 			return
 		}
-		s.runTaskExecution(*task, nil, time.Time{})
+		s.runTaskExecution(*task, nil, time.Time{}, nil)
 	}()
 }
 
@@ -83,21 +98,24 @@ func (s *Server) RecoverTasks() {
 
 // runTaskExecution executes one task end to end and records its lifecycle.
 // auto/nextRun are set for scheduled tasks (automation bookkeeping);
-// manual tasks pass auto=nil.
-func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, nextRun time.Time) {
+// manual tasks pass auto=nil. outcomeRecorded guards the automation
+// outcome against double-recording; nil disables the guard.
+func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, nextRun time.Time, outcomeRecorded *atomic.Bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s.registerTaskCancel(task.ID, cancel)
 	defer s.unregisterTaskCancel(task.ID)
 
 	fail := func(summary string, tokens int64) {
-		_ = s.Store.UpdateTaskStatus(task.ID, store.TaskStatusFailed, func(t *store.AgentTask) {
+		if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusFailed, func(t *store.AgentTask) {
 			t.Tokens = tokens
 			t.Summary = truncateRunes(summary, 2000)
 			t.LastError = truncateRunes(summary, 1000)
-		})
+		}); err != nil {
+			slog.Error("task: failed to mark task failed", "task", task.ID, "error", err)
+		}
 		if auto != nil {
-			s.recordAutomationOutcome(*auto, false, truncateRunes(summary, 500), "", int(tokens), nextRun)
+			s.recordAutomationOutcomeOnce(outcomeRecorded, *auto, false, truncateRunes(summary, 500), "", int(tokens), nextRun)
 		}
 	}
 
@@ -116,7 +134,9 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		return
 	}
 
-	_ = s.Store.UpdateTaskStatus(task.ID, store.TaskStatusRunning, nil)
+	if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusRunning, nil); err != nil {
+		slog.Error("task: failed to mark task running", "task", task.ID, "error", err)
+	}
 	messages, lastUserID := s.chatHistoryMessages(task.ChatID)
 	if len(messages) == 0 {
 		messages = []ai.ChatMessage{{Role: "user", Content: task.TaskPrompt}}
@@ -144,7 +164,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		status = store.TaskStatusFailed
 	}
 	tokens := int64(result.Usage.InputTokens + result.Usage.OutputTokens)
-	_ = s.Store.UpdateTaskStatus(task.ID, status, func(t *store.AgentTask) {
+	if err := s.Store.UpdateTaskStatus(task.ID, status, func(t *store.AgentTask) {
 		t.Tokens = tokens
 		t.Summary = truncateRunes(summary, 2000)
 		if runErr != nil {
@@ -152,7 +172,9 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		} else {
 			t.LastError = ""
 		}
-	})
+	}); err != nil {
+		slog.Error("task: failed to persist final task status", "task", task.ID, "status", status, "error", err)
+	}
 
 	// Delegated results land back in the parent conversation.
 	if task.ParentChatID != "" {
@@ -167,7 +189,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 	}
 
 	if auto != nil {
-		s.recordAutomationOutcome(*auto, runErr == nil && ctx.Err() == nil, truncateRunes(summary, 500), assistantID, result.Usage.OutputTokens, nextRun)
+		s.recordAutomationOutcomeOnce(outcomeRecorded, *auto, runErr == nil && ctx.Err() == nil, truncateRunes(summary, 500), assistantID, result.Usage.OutputTokens, nextRun)
 		ws := store.AutomationRunStatusSuccess
 		if runErr != nil || ctx.Err() != nil {
 			ws = store.AutomationRunStatusError
@@ -299,7 +321,9 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		cancel()
 	} else if task.Status == store.TaskStatusQueued {
-		_ = s.Store.UpdateTaskStatus(task.ID, store.TaskStatusCancelled, nil)
+		if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusCancelled, nil); err != nil {
+			slog.Error("task cancel: failed to mark task cancelled", "task", task.ID, "error", err)
+		}
 	} else {
 		errorResponse(w, "Task is not cancellable in its current state", http.StatusConflict)
 		return
@@ -422,4 +446,27 @@ func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
 		out = append(out, *byServer[name])
 	}
 	jsonResponse(w, out, http.StatusOK)
+}
+
+// handleCreateAgentThread starts a new bot conversation thread: a fresh
+// chat bound to the agent (kind=thread), living in the agent panel's
+// conversation list rather than the generic recent-chats list.
+func (s *Server) handleCreateAgentThread(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	ag, err := s.Store.GetAgentForStream(r.PathValue("id"), userID)
+	if err != nil {
+		errorResponse(w, "Agent not found or not visible", http.StatusNotFound)
+		return
+	}
+	saved, cErr := s.Store.SaveChat(&store.ChatRecord{
+		Title:   "",
+		AgentID: ag.ID,
+		Kind:    store.ChatKindThread,
+	}, userID)
+	if cErr != nil {
+		internalError(w, r, "Failed to create thread", cErr)
+		return
+	}
+	auditLog(r, "agent.thread.create", ag.ID, "chat", saved.ID)
+	jsonResponse(w, map[string]any{"chatId": saved.ID}, http.StatusCreated)
 }

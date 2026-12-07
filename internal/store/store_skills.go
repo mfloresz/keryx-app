@@ -14,7 +14,7 @@ func (s *Store) ensureSkillsCollection() (*core.Collection, error) {
 		return s.migrateSkillsCollection(existing)
 	}
 	c := core.NewBaseCollection(SkillsCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)

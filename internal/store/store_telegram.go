@@ -27,7 +27,7 @@ func (s *Store) ensureTelegramConfigCollection() error {
 		return nil
 	}
 	c := core.NewBaseCollection(TelegramConfigCollection)
-	adminOnly := "@request.auth.id != '' && @collection.users.id = @request.auth.id && @collection.users.role = 'admin'"
+	adminOnly := adminRule
 	c.ListRule = new(adminOnly)
 	c.ViewRule = new(adminOnly)
 	c.CreateRule = new(adminOnly)
@@ -45,14 +45,13 @@ func (s *Store) ensureTelegramConfigCollection() error {
 }
 
 func (s *Store) GetTelegramConfig() (*TelegramConfig, error) {
-	records, err := s.App.FindRecordsByFilter(TelegramConfigCollection, "", "-created", 1, 0)
+	r, err := s.latestSingletonRecord(TelegramConfigCollection)
 	if err != nil {
 		return nil, err
 	}
-	if len(records) == 0 {
+	if r == nil {
 		return &TelegramConfig{}, nil
 	}
-	r := records[0]
 	cfg := &TelegramConfig{
 		Enabled:      r.GetBool("enabled"),
 		MainAgentID:  r.GetString("main_agent_id"),
@@ -77,14 +76,11 @@ func (s *Store) GetTelegramConfig() (*TelegramConfig, error) {
 // UpsertTelegramConfig saves the config. An empty BotToken keeps the
 // stored one (like provider keys / web search config).
 func (s *Store) UpsertTelegramConfig(cfg *TelegramConfig) error {
-	records, err := s.App.FindRecordsByFilter(TelegramConfigCollection, "", "-created", 1, 0)
+	record, err := s.latestSingletonRecord(TelegramConfigCollection)
 	if err != nil {
 		return err
 	}
-	var record *core.Record
-	if len(records) > 0 {
-		record = records[0]
-	} else {
+	if record == nil {
 		collection, err := s.App.FindCollectionByNameOrId(TelegramConfigCollection)
 		if err != nil {
 			return err

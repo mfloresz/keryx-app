@@ -32,6 +32,7 @@ import {
   type GallerySkill,
   type PluginServer,
   type SkillFileInfo,
+  type SkillSummary,
 } from "#/services/capabilities";
 import { cn } from "cn";
 
@@ -87,12 +88,16 @@ export function CapabilitiesPage() {
   );
 }
 
+/** Admin list entries carry instructions/enabled; the user gallery list
+ * (GET /api/skills) only carries the summary shape. */
+type SkillListItem = GallerySkill | SkillSummary;
+
 function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
   const { t } = useI18n();
-  const [skills, setSkills] = React.useState<GallerySkill[] | null>(null);
+  const [skills, setSkills] = React.useState<SkillListItem[] | null>(null);
   const [query, setQuery] = React.useState("");
-  const [detail, setDetail] = React.useState<GallerySkill | null>(null);
-  const [toDelete, setToDelete] = React.useState<GallerySkill | null>(null);
+  const [detail, setDetail] = React.useState<SkillListItem | null>(null);
+  const [toDelete, setToDelete] = React.useState<SkillListItem | null>(null);
   const [isDeleting, setIsDeleting] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -115,14 +120,16 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
       (skill.description ?? "").toLowerCase().includes(q)
     );
   });
-  const enabledCount = (skills ?? []).filter((s) => s.enabled !== false).length;
+  const enabledCount = (skills ?? []).filter(
+    (s) => !("enabled" in s) || s.enabled !== false,
+  ).length;
 
-  async function handleToggle(skill: GallerySkill, next: boolean) {
+  async function handleToggle(skill: SkillListItem, next: boolean) {
     try {
       const updated = await updateAdminSkill(skill.id, {
         name: skill.name,
         description: skill.description,
-        instructions: skill.instructions ?? "",
+        instructions: "instructions" in skill ? (skill.instructions ?? "") : "",
         allowedTools: skill.allowedTools ?? [],
         enabled: next,
       });
@@ -207,7 +214,7 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
                 {isAdmin ? (
                   <span className="flex shrink-0 items-center gap-1">
                     <Switch
-                      checked={skill.enabled !== false}
+                      checked={!("enabled" in skill) || skill.enabled !== false}
                       onCheckedChange={(next) =>
                         void handleToggle(skill, next)
                       }
@@ -424,11 +431,13 @@ function SkillDetailDialog({
   isAdmin,
   onClose,
 }: {
-  skill: GallerySkill;
+  skill: SkillListItem;
   isAdmin: boolean;
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const instructions =
+    "instructions" in skill ? skill.instructions : undefined;
   const [files, setFiles] = React.useState<SkillFileInfo[] | null>(null);
   const [filePath, setFilePath] = React.useState("");
   const [fileContent, setFileContent] = React.useState("");
@@ -496,9 +505,9 @@ function SkillDetailDialog({
         ) : null}
         <div className="space-y-1.5">
           <Label>{t("capabilities.instructions")}</Label>
-          {skill.instructions ? (
+          {instructions ? (
             <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/40 p-3 text-xs">
-              {skill.instructions}
+              {instructions}
             </pre>
           ) : (
             <p className="text-xs text-muted-foreground">

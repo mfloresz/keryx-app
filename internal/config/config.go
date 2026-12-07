@@ -3,6 +3,7 @@ package config
 import (
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -108,7 +109,6 @@ func Load() (*Config, error) {
 
 	cfg.AppEncryptionPath = filepath.Join(cfg.DataDir, "app.key")
 	cfg.AppEncryptionKey = strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY"))
-	cfg.AppEncryptionKey = strings.TrimSpace(os.Getenv("APP_ENCRYPTION_KEY"))
 
 	cfg.OpenCodeGoAPIKey = strings.TrimSpace(os.Getenv("OPENCODEGO_API_KEY"))
 	cfg.ChutesAPIKey = strings.TrimSpace(os.Getenv("CHUTES_API_KEY"))
@@ -119,6 +119,8 @@ func Load() (*Config, error) {
 	if raw := strings.TrimSpace(os.Getenv("DAILY_TOKEN_QUOTA")); raw != "" {
 		if n, perr := strconv.ParseInt(raw, 10, 64); perr == nil && n >= 0 {
 			cfg.DailyTokenQuota = n
+		} else {
+			slog.Warn("invalid DAILY_TOKEN_QUOTA; ignoring it (quota unlimited)", "value", raw)
 		}
 	}
 
@@ -137,7 +139,9 @@ func loadPrompt(envName, defaultPrompt string) string {
 	}
 	if path := strings.TrimSpace(os.Getenv(envName + "_PATH")); path != "" {
 		data, err := os.ReadFile(path)
-		if err == nil && len(data) > 0 {
+		if err != nil {
+			slog.Warn("failed to read prompt file; using default prompt", "path", path, "error", err)
+		} else if len(data) > 0 {
 			return string(data)
 		}
 	}

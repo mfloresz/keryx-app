@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -67,7 +68,7 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 		systemPrompt += s.buildFetchSystemPrompt()
 	}
 	if chat.Summary != "" {
-		systemPrompt += "\n\n---\n\n### Conversation Summary (earlier messages)\n" + chat.Summary
+		systemPrompt += "\n\n---\n\n### Conversation Summary (earlier messages)\n" + ai.TruncateText(chat.Summary, 20000)
 	}
 	var project *store.Project
 	if chat.ProjectID != "" {
@@ -236,10 +237,13 @@ func (s *Server) persistTaskUserMessage(chatID, text string) (string, error) {
 func (s *Server) linkChatTask(chatID, ownerID, taskID string) {
 	chat, err := s.Store.GetChat(chatID, ownerID)
 	if err != nil {
+		slog.Warn("link chat task: failed to load chat", "error", err, "chat", chatID, "task", taskID)
 		return
 	}
 	chat.TaskID = taskID
-	_, _ = s.Store.SaveChat(chat, ownerID)
+	if _, err := s.Store.SaveChat(chat, ownerID); err != nil {
+		slog.Warn("link chat task: failed to save chat", "error", err, "chat", chatID, "task", taskID)
+	}
 }
 
 // firstLineOf collapses text to a single line capped at max runes.

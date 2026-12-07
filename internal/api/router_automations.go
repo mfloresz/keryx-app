@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"keryx-server/internal/ai"
@@ -49,12 +50,19 @@ func (s *Server) schedulerTick() {
 }
 
 func (s *Server) runAutomationSafely(auto store.Automation) {
+	recorded := &atomic.Bool{}
 	defer func() {
 		if r := recover(); r != nil {
 			slog.Error("automation run panicked", "automation", auto.ID, "panic", r)
+			// Record the failed run and advance the schedule so a panicking
+			// automation is not retried on every scheduler tick. If the
+			// run already recorded its outcome before panicking, the
+			// once-guard makes this a no-op (a second record would both
+			// duplicate the run and re-advance the schedule).
+			s.recordAutomationOutcomeOnce(recorded, auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
 		}
 	}()
-	s.runAutomationOnce(auto, "schedule")
+	s.runAutomationOnce(auto, "schedule", recorded)
 }
 
 // automationJSON is the API representation of an automation, enriched with
@@ -237,12 +245,14 @@ func (s *Server) handleTriggerAutomation(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	go func() {
+		recorded := &atomic.Bool{}
 		defer func() {
 			if p := recover(); p != nil {
 				slog.Error("manual automation run panicked", "automation", auto.ID, "panic", p)
+				s.recordAutomationOutcomeOnce(recorded, *auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
 			}
 		}()
-		s.runAutomationOnce(*auto, "manual")
+		s.runAutomationOnce(*auto, "manual", recorded)
 	}()
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
@@ -337,17 +347,20 @@ func truncateRunes(s string, max int) string {
 // durable task: each run gets a fresh chat (its isolated execution
 // thread) and a task row, then runs synchronously through the shared
 // task runner so the serial scheduler keeps its deterministic behavior.
-func (s *Server) runAutomationOnce(auto store.Automation, trigger string) {
+// runAutomationOnce executes one run. outcomeRecorded guards the run
+// outcome against double-recording (normal path + panic handler); nil
+// disables the guard.
+func (s *Server) runAutomationOnce(auto store.Automation, trigger string, outcomeRecorded *atomic.Bool) {
 	started := time.Now()
 	next := nextRunAfter(auto.Schedule, started)
 
 	ag, err := s.Store.GetAgentForStream(auto.AgentID, auto.OwnerID)
 	if err != nil {
-		s.recordAutomationOutcome(auto, false, "agent unavailable", "", 0, next)
+		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "agent unavailable", "", 0, next)
 		return
 	}
 	if s.dailyQuotaExceeded(auto.OwnerID) {
-		s.recordAutomationOutcome(auto, false, "daily token quota exceeded", "", 0, next)
+		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "daily token quota exceeded", "", 0, next)
 		return
 	}
 
@@ -368,7 +381,7 @@ func (s *Server) runAutomationOnce(auto store.Automation, trigger string) {
 	}, auto.OwnerID)
 	if cErr != nil {
 		slog.Error("automation: failed to create chat", "automation", auto.ID, "error", cErr)
-		s.recordAutomationOutcome(auto, false, "failed to create chat", "", 0, next)
+		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to create chat", "", 0, next)
 		return
 	}
 	chatID := saved.ID
@@ -377,7 +390,7 @@ func (s *Server) runAutomationOnce(auto store.Automation, trigger string) {
 	}
 	if _, pErr := s.persistTaskUserMessage(chatID, rendered); pErr != nil {
 		slog.Error("automation: failed to persist task prompt", "automation", auto.ID, "error", pErr)
-		s.recordAutomationOutcome(auto, false, "failed to persist task prompt", "", 0, next)
+		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to persist task prompt", "", 0, next)
 		return
 	}
 	task, tErr := s.Store.CreateTask(&store.AgentTask{
@@ -394,13 +407,24 @@ func (s *Server) runAutomationOnce(auto store.Automation, trigger string) {
 	}, auto.OwnerID)
 	if tErr != nil {
 		slog.Error("automation: failed to create task", "automation", auto.ID, "error", tErr)
-		s.recordAutomationOutcome(auto, false, "failed to create task", "", 0, next)
+		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to create task", "", 0, next)
 		return
 	}
 	s.linkChatTask(chatID, auto.OwnerID, task.ID)
-	s.runTaskExecution(*task, &auto, next)
+	s.runTaskExecution(*task, &auto, next, outcomeRecorded)
 	slog.Info("automation run finished", "automation", auto.ID, "trigger", trigger,
 		"chat", chatID, "elapsed", time.Since(started).Round(time.Millisecond))
+}
+
+// recordAutomationOutcomeOnce is recordAutomationOutcome guarded so a
+// single run records its outcome at most once: the normal completion
+// path and a panic handler racing it must not both append a run record
+// (and re-advance the schedule). A nil guard disables the check.
+func (s *Server) recordAutomationOutcomeOnce(recorded *atomic.Bool, auto store.Automation, success bool, summary, outputMessageID string, tokens int, next time.Time) {
+	if recorded != nil && !recorded.CompareAndSwap(false, true) {
+		return
+	}
+	s.recordAutomationOutcome(auto, success, summary, outputMessageID, tokens, next)
 }
 
 // recordAutomationOutcome persists the run record and advances the schedule.

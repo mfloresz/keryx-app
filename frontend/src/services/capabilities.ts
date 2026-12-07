@@ -2,7 +2,10 @@
  * Capabilities API client: the skills gallery (user view + admin
  * management, SKILL.md import) and the plugins (MCP) catalog.
  */
-import { getAuthAdapter } from "#/services/runtime";
+import { apiFetch, readJson } from "#/services/http";
+import type { SkillSummary } from "#/services/skills";
+
+export type { SkillSummary };
 
 export interface GallerySkill {
   id: string;
@@ -32,31 +35,12 @@ export interface SkillFileInfo {
   content?: string;
 }
 
-async function capFetch(path: string, init?: RequestInit): Promise<Response> {
-  const auth = await getAuthAdapter();
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(await auth.getAuthorizationHeaders()),
-    ...(init?.headers as Record<string, string> | undefined),
-  };
-  return fetch(path, { ...init, headers });
-}
+const capFetch = apiFetch;
 
-async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(
-      typeof payload?.message === "string"
-        ? payload.message
-        : `Request failed: ${response.status}`,
-    );
-  }
-  return (await response.json()) as T;
-}
-
-/** Enabled skills visible to any signed-in user (gallery + pinning). */
+/** Enabled skills visible to any signed-in user (gallery + pinning).
+ * Wire shape: SkillSummary (no instructions/enabled — admin only). */
 export const listGallerySkills = () =>
-  capFetch("/api/skills").then((r) => readJson<GallerySkill[]>(r));
+  capFetch("/api/skills").then((r) => readJson<SkillSummary[]>(r));
 
 /** All skills incl. disabled + instructions (admin). */
 export const listAdminSkills = () =>

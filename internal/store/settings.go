@@ -3,7 +3,7 @@ package store
 import (
 	"encoding/json"
 
-	"keryx-server/internal/ai"
+	"keryx-server/internal/modelcatalog"
 )
 
 // Collection names
@@ -41,9 +41,10 @@ const (
 
 // Chat kinds: "" (plain quick chat), agent home thread, or a task thread.
 const (
-	ChatKindHome  = "agent_home"
-	ChatKindTask  = "task"
-	ChatKindGroup = "group"
+	ChatKindHome   = "agent_home"
+	ChatKindTask   = "task"
+	ChatKindThread = "thread"
+	ChatKindGroup  = "group"
 )
 
 // User roles
@@ -169,17 +170,6 @@ type AllowedModel struct {
 	SupportsSearch bool   `json:"supportsSearch"`
 }
 
-type AttachmentRecord struct {
-	ID        string `json:"id"`
-	OwnerID   string `json:"ownerId"`
-	ChatID    string `json:"chatId"`
-	Filename  string `json:"filename"`
-	MediaType string `json:"mediaType"`
-	Size      int64  `json:"size"`
-	File      string `json:"file"`
-	CreatedAt string `json:"createdAt"`
-}
-
 // ModelPreset defines which model is used for a user-facing preset mode (fast, reflect, extended_context).
 type ModelPreset struct {
 	PresetID string `json:"presetId"`
@@ -205,9 +195,9 @@ type ModelInfo struct {
 }
 
 // GetCatalogModels returns the model catalog, derived from the single source
-// of truth in the ai package registry (same pattern as Yara's seedProviders).
+// of truth in the modelcatalog package (same pattern as Yara's seedProviders).
 func GetCatalogModels() []ModelInfo {
-	catalog := ai.ModelCatalog()
+	catalog := modelcatalog.ModelCatalog()
 	out := make([]ModelInfo, 0, len(catalog))
 	for _, m := range catalog {
 		out = append(out, ModelInfo{

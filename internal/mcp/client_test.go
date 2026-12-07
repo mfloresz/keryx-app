@@ -80,3 +80,90 @@ func TestMcpClientListAndCall(t *testing.T) {
 		}
 	}
 }
+
+func TestMcpClientListToolsRepeatedCursorFails(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in rpcIn
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			t.Errorf("decode rpc: %v", err)
+		}
+		w.Header().Set("Mcp-Session-Id", "sess-1")
+		id := int64(0)
+		if in.ID != nil {
+			id = *in.ID
+		}
+		switch in.Method {
+		case "initialize":
+			w.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(id) + `,"result":{"protocolVersion":"2025-03-26","capabilities":{},"serverInfo":{"name":"fake","version":"1"}}}`))
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			// Always promises the same next page: the client must not
+			// loop appending duplicates.
+			w.Write([]byte(`{"jsonrpc":"2.0","id":` + itoa(id) + `,"result":{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}],"nextCursor":"same-page"}}`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	client := NewClient(srv.URL, nil)
+	tools, err := client.ListTools(context.Background())
+	if err == nil {
+		t.Fatalf("expected repeated-cursor error, got tools=%v", tools)
+	}
+	if !strings.Contains(err.Error(), "repeated nextCursor") {
+		t.Fatalf("error = %v, want repeated nextCursor", err)
+	}
+	if tools != nil {
+		t.Fatalf("tools = %v, want nil on cursor cycle", tools)
+	}
+}
+
+func TestMcpClientInitializeRPCErrorFails(t *testing.T) {
+	for _, sse := range []bool{false, true} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var in rpcIn
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				t.Errorf("decode rpc: %v", err)
+			}
+			w.Header().Set("Mcp-Session-Id", "sess-1")
+			write := func(payload string) {
+				if sse {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.Write([]byte("event: message\ndata: " + payload + "\n\n"))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(payload))
+			}
+			id := int64(0)
+			if in.ID != nil {
+				id = *in.ID
+			}
+			switch in.Method {
+			case "initialize":
+				write(`{"jsonrpc":"2.0","id":` + itoa(id) + `,"error":{"code":-32603,"message":"boom"}}`)
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		})
+		srv := httptest.NewServer(handler)
+		defer srv.Close()
+
+		client := NewClient(srv.URL, nil)
+		_, err := client.ListTools(context.Background())
+		if err == nil {
+			t.Fatalf("sse=%v ListTools: expected initialize error, got nil", sse)
+		}
+		if !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("sse=%v ListTools error = %v, want it to contain %q", sse, err, "boom")
+		}
+		if client.initialized {
+			t.Fatalf("sse=%v client marked initialized after RPC error on initialize", sse)
+		}
+	}
+}

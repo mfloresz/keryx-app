@@ -14,9 +14,13 @@ import { useI18n } from "#/i18n";
 import { useAgentsStore } from "#/stores/agents";
 import { useChatStore } from "#/stores/chat";
 import {
+  createAgentThread,
   listAgentTasks,
   type AgentTask,
 } from "#/services/tasks";
+import { clearChatMessages } from "#/services/chat-transport";
+import { ConfirmDialog } from "#/components/ui/confirm-dialog";
+import { toast } from "sonner";
 import { cn } from "cn";
 
 /**
@@ -40,6 +44,8 @@ export function AgentPanelBody({
   const { all: allAgents, getAgent } = useAgentsStore();
   const { chats, fetchChats } = useChatStore();
   const [tasks, setTasks] = React.useState<AgentTask[]>([]);
+  const [clearOpen, setClearOpen] = React.useState(false);
+  const [isClearing, setIsClearing] = React.useState(false);
 
   React.useEffect(() => {
     void fetchChats();
@@ -208,7 +214,21 @@ export function AgentPanelBody({
                 variant="outline"
                 size="sm"
                 onClick={() =>
-                  void navigate({ to: "/", search: { agentId: agent.id } })
+                  void (async () => {
+                    try {
+                      const { chatId } = await createAgentThread(agent.id);
+                      void fetchChats();
+                      void navigate({
+                        to: "/chat/$id",
+                        params: { id: chatId },
+                      });
+                    } catch {
+                      void navigate({
+                        to: "/",
+                        search: { agentId: agent.id },
+                      });
+                    }
+                  })()
                 }
               >
                 <PlusIcon className="size-3.5" />
@@ -253,18 +273,54 @@ export function AgentPanelBody({
         </div>
       </ScrollArea>
 
-      <div className="border-t p-3">
-        <Button
-          type="button"
-          variant="outline"
-          className="w-full"
-          onClick={() =>
-            void navigate({ to: "/agents/$id", params: { id: agent.id } })
-          }
-        >
-          {t("agents.panel.editAgent")}
-        </Button>
+      <div className="space-y-2 border-t p-3">
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className="flex-1 text-destructive hover:text-destructive"
+            onClick={() => setClearOpen(true)}
+          >
+            {t("agents.panel.clearConversation")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="flex-1"
+            onClick={() =>
+              void navigate({ to: "/agents/$id", params: { id: agent.id } })
+            }
+          >
+            {t("agents.panel.editAgent")}
+          </Button>
+        </div>
       </div>
+
+      <ConfirmDialog
+        open={clearOpen}
+        onOpenChange={(open) => {
+          if (!open && !isClearing) setClearOpen(false);
+        }}
+        title={t("agents.panel.clearTitle")}
+        description={t("agents.panel.clearDescription")}
+        confirmLabel={isClearing ? t("app.loading") : t("agents.panel.clearConversation")}
+        cancelLabel={t("app.cancel")}
+        destructive
+        onConfirm={() => {
+          setIsClearing(true);
+          void (async () => {
+            try {
+              await clearChatMessages(currentChatId);
+              toast.success(t("agents.panel.cleared"));
+              window.location.reload();
+            } catch {
+              toast.error(t("agents.panel.clearFailed"));
+              setIsClearing(false);
+              setClearOpen(false);
+            }
+          })();
+        }}
+      />
     </div>
   );
 }

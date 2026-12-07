@@ -2,7 +2,7 @@
  * Agent tasks API client: durable work units owned by an agent. Each task
  * has its own chat, lifecycle status, and can be cancelled/retried.
  */
-import { getAuthAdapter } from "#/services/runtime";
+import { apiFetch, readJson } from "#/services/http";
 
 export type TaskStatus =
   | "queued"
@@ -17,7 +17,7 @@ export interface AgentTask {
   agentId: string;
   chatId?: string;
   automationId?: string;
-  kind: "manual" | "scheduled";
+  kind: "manual" | "scheduled" | "delegated";
   title: string;
   taskPrompt: string;
   status: TaskStatus;
@@ -32,30 +32,7 @@ export interface AgentTask {
   createdAt?: string;
 }
 
-async function tasksFetch(
-  path: string,
-  init?: RequestInit,
-): Promise<Response> {
-  const auth = await getAuthAdapter();
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    ...(await auth.getAuthorizationHeaders()),
-    ...(init?.headers as Record<string, string> | undefined),
-  };
-  return fetch(path, { ...init, headers });
-}
-
-async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    throw new Error(
-      typeof payload?.message === "string"
-        ? payload.message
-        : `Request failed: ${response.status}`,
-    );
-  }
-  return (await response.json()) as T;
-}
+const tasksFetch = apiFetch;
 
 export const listAllTasks = () =>
   tasksFetch("/api/tasks").then((r) => readJson<AgentTask[]>(r));
@@ -88,6 +65,12 @@ export const retryAgentTask = (taskId: string) =>
   tasksFetch(`/api/tasks/${encodeURIComponent(taskId)}/retry`, {
     method: "POST",
   }).then((r) => readJson<AgentTask>(r));
+
+/** Starts a new bot conversation thread (chat bound to the agent). */
+export const createAgentThread = (agentId: string) =>
+  tasksFetch(`/api/agents/${encodeURIComponent(agentId)}/threads`, {
+    method: "POST",
+  }).then((r) => readJson<{ chatId: string }>(r));
 
 /** Opens (creating on first use) the agent's main conversation. */
 export const openAgentHomeChat = (agentId: string) =>

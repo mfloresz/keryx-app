@@ -453,18 +453,34 @@ func (s *Server) handleInvitationAccept(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Set the role chosen at invitation time (defaults to member).
+	// Set the role chosen at invitation time (defaults to member). These
+	// steps are part of accepting the invitation: failing any of them is
+	// reported as an error instead of silently succeeding with the wrong
+	// role, missing model access, or a still-reusable invitation. The
+	// user row already exists at this point, so an admin can repair it.
 	if invitation.Role != "" {
-		_ = s.Store.UpdateUserRole(result.User.ID, invitation.Role)
+		if err := s.Store.UpdateUserRole(result.User.ID, invitation.Role); err != nil {
+			slog.Error("invitation accept: failed to set user role", "error", err, "user", result.User.ID, "role", invitation.Role, "invitation", invitation.ID)
+			internalError(w, r, "Failed to set user role", err)
+			return
+		}
 	}
 
 	// Set initial model access if configured
 	if len(invitation.InitialModelAccess) > 0 {
-		_ = s.Store.SetUserModelAccess(result.User.ID, invitation.InitialModelAccess)
+		if err := s.Store.SetUserModelAccess(result.User.ID, invitation.InitialModelAccess); err != nil {
+			slog.Error("invitation accept: failed to set user model access", "error", err, "user", result.User.ID, "invitation", invitation.ID)
+			internalError(w, r, "Failed to set user model access", err)
+			return
+		}
 	}
 
 	// Mark invitation as used (with the actual time, not the creation date).
-	_ = s.Store.MarkInvitationUsed(invitation.ID, time.Now().UTC().Format("2006-01-02 15:04:05.000Z"))
+	if err := s.Store.MarkInvitationUsed(invitation.ID, time.Now().UTC().Format("2006-01-02 15:04:05.000Z")); err != nil {
+		slog.Error("invitation accept: failed to mark invitation used", "error", err, "user", result.User.ID, "invitation", invitation.ID)
+		internalError(w, r, "Failed to mark invitation as used", err)
+		return
+	}
 
 	jsonResponse(w, map[string]any{
 		"success": true,

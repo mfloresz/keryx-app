@@ -1,20 +1,9 @@
 import * as React from "react";
 
-import type { ChatIndexEntry } from "#/domain/chat/types";
+import type { ChatIndexEntry, ChatListItem } from "#/domain/chat/types";
 import { getChatRepository } from "#/services/runtime";
 
-export interface ChatListItem {
-  id: string;
-  label: string;
-  to: string;
-  createdAt: string;
-  /** Sharing state; undefined is treated as private. */
-  visibility?: "public" | "private";
-  kind?: string;
-  agentId?: string;
-  groupId?: string;
-  spaceId?: string;
-}
+export type { ChatListItem };
 
 export interface ChatGroup {
   id: string;
