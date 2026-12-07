@@ -12,10 +12,14 @@ import (
 // ---- Admin MCP server routes (/api/admin/mcp-servers) ----
 
 type mcpServerRequest struct {
-	Name    string            `json:"name"`
-	URL     string            `json:"url"`
-	Enabled bool              `json:"enabled"`
-	Headers map[string]string `json:"headers"`
+	Name      string            `json:"name"`
+	Transport string            `json:"transport"`
+	URL       string            `json:"url"`
+	Command   string            `json:"command"`
+	Args      []string          `json:"args"`
+	Env       map[string]string `json:"env"`
+	Enabled   bool              `json:"enabled"`
+	Headers   map[string]string `json:"headers"`
 }
 
 func mcpErrorResponse(w http.ResponseWriter, err error, fallback string) {
@@ -24,7 +28,7 @@ func mcpErrorResponse(w http.ResponseWriter, err error, fallback string) {
 		return
 	}
 	if err == store.ErrInvalid {
-		errorResponse(w, "Invalid MCP server (name and http(s) URL required, name unique)", http.StatusBadRequest)
+		errorResponse(w, "Invalid MCP server (name unique; http needs an http(s) URL, stdio needs a command)", http.StatusBadRequest)
 		return
 	}
 	errorResponse(w, fallback, http.StatusInternalServerError)
@@ -50,7 +54,9 @@ func (s *Server) handleAdminCreateMcpServer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	srv, err := s.Store.CreateMcpServer(&store.McpServer{
-		Name: req.Name, URL: req.URL, Enabled: req.Enabled, Headers: req.Headers,
+		Name: req.Name, Transport: req.Transport, URL: req.URL,
+		Command: req.Command, Args: req.Args, Env: req.Env,
+		Enabled: req.Enabled, Headers: req.Headers,
 	})
 	if err != nil {
 		mcpErrorResponse(w, err, "Failed to create MCP server")
@@ -69,7 +75,9 @@ func (s *Server) handleAdminUpdateMcpServer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	srv, err := s.Store.UpdateMcpServer(id, &store.McpServer{
-		Name: req.Name, URL: req.URL, Enabled: req.Enabled, Headers: req.Headers,
+		Name: req.Name, Transport: req.Transport, URL: req.URL,
+		Command: req.Command, Args: req.Args, Env: req.Env,
+		Enabled: req.Enabled, Headers: req.Headers,
 	})
 	if err != nil {
 		mcpErrorResponse(w, err, "Failed to update MCP server")
@@ -110,7 +118,8 @@ func (s *Server) handleAdminTestMcpServer(w http.ResponseWriter, r *http.Request
 		errorResponse(w, "MCP server not found", http.StatusNotFound)
 		return
 	}
-	client := mcp.NewClient(target.URL, target.Headers)
+	client := mcp.NewClientFromConfig(mcpClientConfig(*target))
+	defer client.Close()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	tools, err := client.ListTools(ctx)
