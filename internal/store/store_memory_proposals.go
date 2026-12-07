@@ -26,6 +26,9 @@ type MemoryProposal struct {
 
 func (s *Store) ensureMemoryProposalsCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(MemoryProposalsCollection); err == nil {
+		if err := s.ensureIndex(existing, "idx_memory_proposals_owner_status", false, "owner, status", ""); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	c := core.NewBaseCollection(MemoryProposalsCollection)
@@ -41,7 +44,7 @@ func (s *Store) ensureMemoryProposalsCollection(users *core.Collection) (*core.C
 	c.Fields.Add(&core.TextField{Name: "chat_id", Max: 30})
 	c.Fields.Add(&core.TextField{Name: "status", Max: 20})
 	addSystemDateFields(c)
-	c.AddIndex("idx_memory_proposals_owner_status", false, "owner", "status")
+	c.AddIndex("idx_memory_proposals_owner_status", false, "owner, status", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}

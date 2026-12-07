@@ -21,6 +21,7 @@ type Space struct {
 
 func (s *Store) ensureSpacesCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(SpacesCollection); err == nil {
+		s.ensureIndexBestEffort(existing, "idx_spaces_owner_name", true, "owner, name", "")
 		return existing, nil
 	}
 	c := core.NewBaseCollection(SpacesCollection)
@@ -33,7 +34,7 @@ func (s *Store) ensureSpacesCollection(users *core.Collection) (*core.Collection
 	c.Fields.Add(&core.RelationField{Name: "owner", Required: true, CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true})
 	c.Fields.Add(&core.TextField{Name: "name", Required: true, Max: 80})
 	addSystemDateFields(c)
-	c.AddIndex("idx_spaces_owner_name", true, "owner", "name")
+	c.AddIndex("idx_spaces_owner_name", true, "owner, name", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}

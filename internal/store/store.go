@@ -3,6 +3,8 @@ package store
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 
 	"github.com/pocketbase/pocketbase/core"
 	"keryx-server/internal/secure"
@@ -205,6 +207,53 @@ func (s *Store) ensureFieldMax(collection *core.Collection, name string, max int
 	}
 	field.Max = max
 	return s.App.Save(collection)
+}
+
+// indexSQL renders the CREATE INDEX statement exactly as
+// core.Collection.AddIndex builds it, so ensureIndex can compare against
+// the definitions already persisted in the collection.
+func indexSQL(collection, name string, unique bool, columnsExpr, whereExpr string) string {
+	stmt := "CREATE "
+	if unique {
+		stmt += "UNIQUE "
+	}
+	stmt += "INDEX `" + name + "` ON `" + collection + "` (" + columnsExpr + ")"
+	if whereExpr != "" {
+		stmt += " WHERE " + whereExpr
+	}
+	return stmt
+}
+
+// ensureIndex reconciles one index definition on an existing collection.
+// AddIndex calls at creation time never re-run for collections that already
+// exist (the ensure* functions return them as-is), so a wrong definition
+// persisted by an older binary would stick forever without this. No-op when
+// the expected definition is already present. On Save failure the previous
+// index list is restored so callers never see a mutated-but-unsaved schema.
+func (s *Store) ensureIndex(c *core.Collection, name string, unique bool, columnsExpr, whereExpr string) error {
+	expected := indexSQL(c.Name, name, unique, columnsExpr, whereExpr)
+	for _, idx := range c.Indexes {
+		if idx == expected {
+			return nil
+		}
+	}
+	prev := slices.Clone(c.Indexes)
+	c.AddIndex(name, unique, columnsExpr, whereExpr)
+	if err := s.App.Save(c); err != nil {
+		c.Indexes = prev
+		return err
+	}
+	return nil
+}
+
+// ensureIndexBestEffort is ensureIndex for unique indexes whose creation can
+// fail on pre-existing duplicate rows (the constraint was never enforced
+// before). A failure keeps the old index and logs instead of blocking
+// startup; dedupe the rows and restart to apply it.
+func (s *Store) ensureIndexBestEffort(c *core.Collection, name string, unique bool, columnsExpr, whereExpr string) {
+	if err := s.ensureIndex(c, name, unique, columnsExpr, whereExpr); err != nil {
+		slog.Warn("failed to migrate collection index; keeping existing definition", "collection", c.Name, "index", name, "error", err)
+	}
 }
 
 func addSystemDateFields(c *core.Collection) {

@@ -20,6 +20,7 @@ type SkillFile struct {
 
 func (s *Store) ensureSkillFilesCollection() (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(SkillFilesCollection); err == nil {
+		s.ensureIndexBestEffort(existing, "idx_skill_files_unique", true, "skill, path", "")
 		return existing, nil
 	}
 	skills, err := s.App.FindCollectionByNameOrId(SkillsCollection)
@@ -37,7 +38,7 @@ func (s *Store) ensureSkillFilesCollection() (*core.Collection, error) {
 	c.Fields.Add(&core.TextField{Name: "path", Required: true, Max: 300})
 	c.Fields.Add(&core.TextField{Name: "content", Max: maxLongTextChars})
 	addSystemDateFields(c)
-	c.AddIndex("idx_skill_files_unique", true, "skill", "path")
+	c.AddIndex("idx_skill_files_unique", true, "skill, path", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}

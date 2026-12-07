@@ -32,6 +32,9 @@ func (s *Store) ensureUserMemoriesCollection(users *core.Collection) (*core.Coll
 		if err := s.ensureField(existing, &core.TextField{Name: "scope_agent_id", Max: 80}); err != nil {
 			return nil, err
 		}
+		if err := s.ensureIndex(existing, "idx_user_memories_owner_created", false, "owner, created", ""); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	c := core.NewBaseCollection(UserMemoriesCollection)
@@ -46,7 +49,7 @@ func (s *Store) ensureUserMemoriesCollection(users *core.Collection) (*core.Coll
 	c.Fields.Add(&core.TextField{Name: "chat_id", Max: 30})
 	c.Fields.Add(&core.TextField{Name: "scope_agent_id", Max: 80})
 	addSystemDateFields(c)
-	c.AddIndex("idx_user_memories_owner_created", false, "owner", "created")
+	c.AddIndex("idx_user_memories_owner_created", false, "owner, created", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}

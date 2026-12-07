@@ -6,6 +6,11 @@ import (
 
 func (s *Store) ensureAgentsCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(AgentsCollection); err == nil {
+		// Best-effort: these uniques were never enforced (see below), so
+		// existing duplicates would make the migration fail; keep the old
+		// definition and warn instead of blocking startup.
+		s.ensureIndexBestEffort(existing, "idx_agents_owner_builtin_unique", true, "owner, builtin_id", "builtin_id != ''")
+		s.ensureIndexBestEffort(existing, "idx_agents_owner_name_unique", true, "owner, name", "")
 		return existing, nil
 	}
 	c := core.NewBaseCollection(AgentsCollection)
@@ -36,10 +41,14 @@ func (s *Store) ensureAgentsCollection(users *core.Collection) (*core.Collection
 	c.Fields.Add(&core.TextField{Name: "space_id", Max: 30})
 	addSystemDateFields(c)
 
-	// One override per builtin per owner; unique name per owner. SQLite partial
-	// index semantics: NULL owner rows still dedupe among themselves.
-	c.AddIndex("idx_agents_owner_builtin_unique", true, "owner", "builtin_id")
-	c.AddIndex("idx_agents_owner_name_unique", true, "owner", "name")
+	// One override per builtin per owner; unique name per owner. The builtin
+	// index is partial (builtin_id != '') because custom agents carry
+	// builtin_id = '' and a user may own many of those. NOTE: AddIndex's
+	// 3rd argument is the column list and the 4th is an optional WHERE
+	// expression — passing a second column name there silently creates a
+	// single-column partial index instead of a composite one.
+	c.AddIndex("idx_agents_owner_builtin_unique", true, "owner, builtin_id", "builtin_id != ''")
+	c.AddIndex("idx_agents_owner_name_unique", true, "owner, name", "")
 
 	if err := s.App.Save(c); err != nil {
 		return nil, err

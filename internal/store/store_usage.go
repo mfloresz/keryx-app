@@ -17,6 +17,12 @@ func usageDay(t time.Time) string { return t.UTC().Format("2006-01-02") }
 
 func (s *Store) ensureUsageDailyCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(UsageDailyCollection); err == nil {
+		// Older binaries persisted this as UNIQUE(owner) WHERE day (the
+		// columns/where arguments were swapped), which rejects the first
+		// row of every new UTC day. Reconcile it in place.
+		if err := s.ensureIndex(existing, "idx_usage_daily_owner_day", true, "owner, day", ""); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	c := core.NewBaseCollection(UsageDailyCollection)
@@ -31,7 +37,7 @@ func (s *Store) ensureUsageDailyCollection(users *core.Collection) (*core.Collec
 	c.Fields.Add(&core.NumberField{Name: "tokens", OnlyInt: true})
 	c.Fields.Add(&core.NumberField{Name: "requests", OnlyInt: true})
 	addSystemDateFields(c)
-	c.AddIndex("idx_usage_daily_owner_day", true, "owner", "day")
+	c.AddIndex("idx_usage_daily_owner_day", true, "owner, day", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}

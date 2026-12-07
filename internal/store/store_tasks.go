@@ -96,7 +96,7 @@ func (s *Store) ensureAgentTasksCollection(users *core.Collection) (*core.Collec
 	c.Fields.Add(&core.TextField{Name: "finished_at", Max: 40})
 	addSystemDateFields(c)
 	c.AddIndex("idx_agent_tasks_owner", false, "owner", "")
-	c.AddIndex("idx_agent_tasks_owner_status", false, "owner", "status")
+	c.AddIndex("idx_agent_tasks_owner_status", false, "owner, status", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}
@@ -107,7 +107,10 @@ func (s *Store) migrateAgentTasksCollection(c *core.Collection) error {
 	if err := s.ensureField(c, &core.TextField{Name: "parent_chat_id", Max: 30}); err != nil {
 		return err
 	}
-	return s.ensureField(c, &core.NumberField{Name: "depth", OnlyInt: true})
+	if err := s.ensureField(c, &core.NumberField{Name: "depth", OnlyInt: true}); err != nil {
+		return err
+	}
+	return s.ensureIndex(c, "idx_agent_tasks_owner_status", false, "owner, status", "")
 }
 
 func taskFromRecord(r *core.Record) *AgentTask {
