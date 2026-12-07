@@ -31,6 +31,7 @@ import {
 } from "#/components/ui/select";
 import { Switch } from "#/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
+import { Textarea } from "#/components/ui/textarea";
 import { useI18n } from "#/i18n";
 import {
   createAdminAgent,
@@ -73,6 +74,7 @@ import {
   type DailyQuota,
   type TelegramConfig,
   type McpServerInfo,
+  type McpServerPayload,
   type GlobalAgent,
   type ModelPreset,
   type PromptOverride,
@@ -366,7 +368,6 @@ function InvitationsCard({
   const [error, setError] = React.useState("");
   const [isCreating, setIsCreating] = React.useState(false);
   const [createdLink, setCreatedLink] = React.useState<string | null>(null);
-  const [createdToken, setCreatedToken] = React.useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
 
   async function handleCreate() {
@@ -425,7 +426,6 @@ function InvitationsCard({
             setRole("user");
             setError("");
             setCreatedLink(null);
-            setCreatedToken(null);
             setOpen(true);
           }}
         >
@@ -1484,6 +1484,43 @@ function McpServersCard({
   const [oauthPending, setOAuthPending] = React.useState<
     Record<string, boolean>
   >({});
+  const [instructionsText, setInstructionsText] = React.useState("");
+  const [expandedTools, setExpandedTools] = React.useState<
+    Record<string, boolean>
+  >({});
+  const [toolsByServer, setToolsByServer] = React.useState<
+    Record<string, { name: string; description: string }[]>
+  >({});
+  const [toolsLoading, setToolsLoading] = React.useState<
+    Record<string, boolean>
+  >({});
+  const [toolsErrors, setToolsErrors] = React.useState<Record<string, string>>(
+    {},
+  );
+  const [instructionsDraft, setInstructionsDraft] = React.useState<
+    Record<string, string>
+  >({});
+
+  // Full update payload carrying the server's current fields, so partial
+  // edits (enabled toggle, tool opt-out, instructions) never clobber the
+  // transport/auth/headers/env configuration. Instructions are only sent
+  // when explicitly edited (the backend preserves them otherwise).
+  function preservePayload(
+    server: McpServerInfo,
+    extra?: Partial<McpServerPayload>,
+  ): McpServerPayload {
+    return {
+      name: server.name,
+      transport: server.transport ?? "http",
+      auth: server.auth ?? "none",
+      url: server.url ?? "",
+      command: server.command ?? "",
+      args: server.args,
+      enabled: server.enabled,
+      ...(server.disabledTools ? { disabledTools: server.disabledTools } : {}),
+      ...extra,
+    };
+  }
 
   function parseJsonStringMap(text: string): Record<string, string> {
     const value = JSON.parse(text) as Record<string, unknown>;
@@ -1545,6 +1582,7 @@ function McpServersCard({
               args: parsedArgs,
               env: parsedEnv,
               enabled,
+              instructions: instructionsText.trim(),
             }
           : {
               name: name.trim(),
@@ -1553,6 +1591,7 @@ function McpServersCard({
               url: url.trim(),
               enabled,
               headers: parsedHeaders,
+              instructions: instructionsText.trim(),
             },
       );
       toast.success(t("admin.mcp.addSuccess"));
@@ -1562,6 +1601,7 @@ function McpServersCard({
       setCommand("");
       setArgsText("");
       setEnvText("");
+      setInstructionsText("");
       setAuth("none");
       await onChanged();
     } catch (err) {
@@ -1575,19 +1615,81 @@ function McpServersCard({
 
   async function handleToggle(server: McpServerInfo, next: boolean) {
     try {
-      await updateMcpServer(server.id, {
-        name: server.name,
-        transport: server.transport ?? "http",
-        auth: server.auth ?? "none",
-        url: server.url ?? "",
-        command: server.command ?? "",
-        args: server.args,
-        enabled: next,
-      });
+      await updateMcpServer(
+        server.id,
+        preservePayload(server, { enabled: next }),
+      );
       await onChanged();
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : t("admin.mcp.updateFailed"),
+      );
+    }
+  }
+
+  async function handleToggleToolsPanel(server: McpServerInfo) {
+    const opening = !expandedTools[server.id];
+    setExpandedTools((current) => ({ ...current, [server.id]: opening }));
+    if (!opening) return;
+    setInstructionsDraft((current) =>
+      current[server.id] !== undefined
+        ? current
+        : { ...current, [server.id]: server.instructions ?? "" },
+    );
+    if (toolsByServer[server.id]) return;
+    setToolsLoading((current) => ({ ...current, [server.id]: true }));
+    try {
+      const { tools } = await testMcpServer(server.id);
+      setToolsByServer((current) => ({ ...current, [server.id]: tools }));
+      setToolsErrors((current) => ({ ...current, [server.id]: "" }));
+    } catch (err) {
+      setToolsErrors((current) => ({
+        ...current,
+        [server.id]:
+          err instanceof Error ? err.message : t("admin.mcp.testFailed"),
+      }));
+    } finally {
+      setToolsLoading((current) => ({ ...current, [server.id]: false }));
+    }
+  }
+
+  async function handleToolToggle(
+    server: McpServerInfo,
+    toolName: string,
+    enabledNext: boolean,
+  ) {
+    const disabled = new Set(server.disabledTools ?? []);
+    if (enabledNext) {
+      disabled.delete(toolName);
+    } else {
+      disabled.add(toolName);
+    }
+    try {
+      await updateMcpServer(
+        server.id,
+        preservePayload(server, { disabledTools: [...disabled] }),
+      );
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.mcp.toolUpdateFailed"),
+      );
+    }
+  }
+
+  async function handleSaveInstructions(server: McpServerInfo) {
+    try {
+      await updateMcpServer(
+        server.id,
+        preservePayload(server, {
+          instructions: instructionsDraft[server.id] ?? "",
+        }),
+      );
+      toast.success(t("admin.mcp.instructionsSaved"));
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.mcp.instructionsFailed"),
       );
     }
   }
@@ -1717,79 +1819,160 @@ function McpServersCard({
       ) : (
         <div className="divide-y rounded-lg border">
           {servers.map((server) => (
-            <div
-              key={server.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{server.name}</p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {server.transport === "stdio"
-                    ? `${server.command ?? ""} ${(server.args ?? []).join(" ")}`.trim()
-                    : server.url}
-                  {server.headerNames?.length
-                    ? ` · ${server.headerNames.join(", ")}`
-                    : ""}
-                  {server.envNames?.length
-                    ? ` · ${server.envNames.join(", ")}`
-                    : ""}
-                  {server.auth === "oauth"
-                    ? ` · OAuth (${server.oauthConnected ? t("admin.mcp.oauthConnected") : t("admin.mcp.oauthNotConnected")})`
-                    : ""}
-                </p>
-                {testResults[server.id] ? (
-                  <p className="mt-1 text-xs">{testResults[server.id]}</p>
-                ) : null}
+            <div key={server.id} className="px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">{server.name}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {server.transport === "stdio"
+                      ? `${server.command ?? ""} ${(server.args ?? []).join(" ")}`.trim()
+                      : server.url}
+                    {server.headerNames?.length
+                      ? ` · ${server.headerNames.join(", ")}`
+                      : ""}
+                    {server.envNames?.length
+                      ? ` · ${server.envNames.join(", ")}`
+                      : ""}
+                    {server.auth === "oauth"
+                      ? ` · OAuth (${server.oauthConnected ? t("admin.mcp.oauthConnected") : t("admin.mcp.oauthNotConnected")})`
+                      : ""}
+                  </p>
+                  {testResults[server.id] ? (
+                    <p className="mt-1 text-xs">{testResults[server.id]}</p>
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-2">
+                  <Switch
+                    checked={server.enabled}
+                    onCheckedChange={(next) => void handleToggle(server, next)}
+                    aria-label={t("admin.mcp.enabled")}
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void handleTest(server)}
+                  >
+                    {t("admin.mcp.test")}
+                  </Button>
+                  {server.auth === "oauth" &&
+                    (server.oauthConnected ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!!oauthPending[server.id]}
+                        onClick={() => void handleOAuthDisconnect(server)}
+                      >
+                        {t("admin.mcp.oauthDisconnect")}
+                      </Button>
+                    ) : (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={!!oauthPending[server.id]}
+                        onClick={() => void handleOAuthLogin(server)}
+                      >
+                        {oauthPending[server.id]
+                          ? t("admin.mcp.oauthConnecting")
+                          : t("admin.mcp.oauthConnect")}
+                      </Button>
+                    ))}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    aria-expanded={!!expandedTools[server.id]}
+                    onClick={() => void handleToggleToolsPanel(server)}
+                  >
+                    {t("admin.mcp.tools")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t("app.delete")}
+                    className="text-destructive"
+                    onClick={() => void handleDelete(server)}
+                  >
+                    <Trash2Icon className="size-4" />
+                  </Button>
+                </div>
               </div>
-              <div className="flex items-center gap-2">
-                <Switch
-                  checked={server.enabled}
-                  onCheckedChange={(next) => void handleToggle(server, next)}
-                  aria-label={t("admin.mcp.enabled")}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleTest(server)}
-                >
-                  {t("admin.mcp.test")}
-                </Button>
-                {server.auth === "oauth" &&
-                  (server.oauthConnected ? (
+              {expandedTools[server.id] ? (
+                <div className="mt-3 space-y-3 border-t pt-3">
+                  {toolsLoading[server.id] ? (
+                    <p className="text-xs text-muted-foreground">
+                      {t("admin.mcp.toolsLoading")}
+                    </p>
+                  ) : toolsErrors[server.id] ? (
+                    <p className="text-xs text-destructive">
+                      {toolsErrors[server.id]}
+                    </p>
+                  ) : toolsByServer[server.id] ? (
+                    toolsByServer[server.id].length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {t("admin.mcp.toolsEmpty")}
+                      </p>
+                    ) : (
+                      <div className="divide-y rounded-lg border">
+                        {toolsByServer[server.id].map((tool) => (
+                          <div
+                            key={tool.name}
+                            className="flex items-center justify-between gap-3 px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-mono text-sm">
+                                {tool.name}
+                              </p>
+                              <p className="truncate text-xs text-muted-foreground">
+                                {tool.description}
+                              </p>
+                            </div>
+                            <Switch
+                              checked={
+                                !(server.disabledTools ?? []).includes(
+                                  tool.name,
+                                )
+                              }
+                              onCheckedChange={(next) =>
+                                void handleToolToggle(server, tool.name, next)
+                              }
+                              aria-label={t("admin.mcp.toolEnable")}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )
+                  ) : null}
+                  <div className="space-y-1.5">
+                    <Label htmlFor={`mcp-instructions-${server.id}`}>
+                      {t("admin.mcp.instructionsLabel")}
+                    </Label>
+                    <Textarea
+                      id={`mcp-instructions-${server.id}`}
+                      rows={3}
+                      value={instructionsDraft[server.id] ?? ""}
+                      onChange={(event) =>
+                        setInstructionsDraft((current) => ({
+                          ...current,
+                          [server.id]: event.target.value,
+                        }))
+                      }
+                      placeholder={t("admin.mcp.instructionsPlaceholder")}
+                    />
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
-                      disabled={!!oauthPending[server.id]}
-                      onClick={() => void handleOAuthDisconnect(server)}
+                      onClick={() => void handleSaveInstructions(server)}
                     >
-                      {t("admin.mcp.oauthDisconnect")}
+                      {t("admin.mcp.instructionsSave")}
                     </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={!!oauthPending[server.id]}
-                      onClick={() => void handleOAuthLogin(server)}
-                    >
-                      {oauthPending[server.id]
-                        ? t("admin.mcp.oauthConnecting")
-                        : t("admin.mcp.oauthConnect")}
-                    </Button>
-                  ))}
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={t("app.delete")}
-                  className="text-destructive"
-                  onClick={() => void handleDelete(server)}
-                >
-                  <Trash2Icon className="size-4" />
-                </Button>
-              </div>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
@@ -1909,6 +2092,18 @@ function McpServersCard({
             </div>
           </>
         )}
+        <div className="space-y-1.5 sm:col-span-2">
+          <Label htmlFor="mcp-instructions-new">
+            {t("admin.mcp.instructionsLabel")}
+          </Label>
+          <Textarea
+            id="mcp-instructions-new"
+            rows={3}
+            value={instructionsText}
+            onChange={(event) => setInstructionsText(event.target.value)}
+            placeholder={t("admin.mcp.instructionsPlaceholder")}
+          />
+        </div>
       </div>
 
       <div className="flex items-center gap-3">

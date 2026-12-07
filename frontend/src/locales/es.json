@@ -743,6 +743,16 @@
       "oauthFailed": "No se pudo completar el login OAuth",
       "oauthDisconnectSuccess": "Conexión OAuth desconectada",
       "oauthDisconnectFailed": "No se pudo desconectar",
+      "tools": "Herramientas",
+      "toolsLoading": "Cargando herramientas…",
+      "toolsEmpty": "El servidor no reportó herramientas.",
+      "toolEnable": "Entregar esta herramienta al modelo",
+      "toolUpdateFailed": "No se pudo actualizar la herramienta",
+      "instructionsLabel": "Instrucciones del servidor",
+      "instructionsPlaceholder": "Instrucciones para el modelo cuando las herramientas de este servidor están activas (p. ej. cómo esperar resultados asíncronos)…",
+      "instructionsSave": "Guardar instrucciones",
+      "instructionsSaved": "Instrucciones guardadas",
+      "instructionsFailed": "No se pudieron guardar las instrucciones",
       "empty": "Todavía no hay servidores MCP."
     },
     "dailyQuota": {

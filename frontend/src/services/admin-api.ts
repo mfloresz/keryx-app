@@ -243,6 +243,8 @@ export interface McpServerInfo {
   headerNames?: string[];
   envNames?: string[];
   oauthConnected?: boolean;
+  instructions?: string;
+  disabledTools?: string[];
 }
 
 export interface McpServerPayload {
@@ -255,6 +257,8 @@ export interface McpServerPayload {
   env?: Record<string, string>;
   enabled: boolean;
   headers?: Record<string, string>;
+  instructions?: string;
+  disabledTools?: string[];
 }
 
 export interface McpOAuthLoginResponse {

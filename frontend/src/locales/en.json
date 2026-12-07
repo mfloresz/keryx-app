@@ -743,6 +743,16 @@
       "oauthFailed": "OAuth login could not be completed",
       "oauthDisconnectSuccess": "OAuth connection disconnected",
       "oauthDisconnectFailed": "Failed to disconnect",
+      "tools": "Tools",
+      "toolsLoading": "Loading tools…",
+      "toolsEmpty": "The server reported no tools.",
+      "toolEnable": "Offer this tool to the model",
+      "toolUpdateFailed": "Failed to update tool",
+      "instructionsLabel": "Server instructions",
+      "instructionsPlaceholder": "Instructions for the model while this server's tools are active (e. how to wait for asynchronous results)…",
+      "instructionsSave": "Save instructions",
+      "instructionsSaved": "Instructions saved",
+      "instructionsFailed": "Failed to save instructions",
       "empty": "No MCP servers yet."
     },
     "dailyQuota": {
