@@ -95,22 +95,22 @@ export const listAdminInvitations = () =>
     readJson<AdminInvitation[]>(r),
   );
 
+export interface CreateInvitationResponse {
+  invitation: AdminInvitation;
+  invitationUrl: string;
+  token: string;
+}
+
 export const createAdminInvitation = (email: string, role: string) =>
   adminFetch("/api/admin/invitations", {
     method: "POST",
     body: JSON.stringify({ email, role }),
-  }).then((r) => readJson<{ token?: string; url?: string }>(r));
+  }).then((r) => readJson<CreateInvitationResponse>(r));
 
 export const deleteAdminInvitation = (id: string) =>
   adminFetch(`/api/admin/invitations/${id}`, { method: "DELETE" }).then((r) =>
     readJson<Record<string, unknown>>(r),
   );
-
-export const sendAdminInvitation = (email: string, token: string) =>
-  adminFetch("/api/admin/invitations/send", {
-    method: "POST",
-    body: JSON.stringify({ email, token }),
-  }).then((r) => readJson<Record<string, unknown>>(r));
 
 // ---- Provider keys ----
 export const listProviderKeys = () =>

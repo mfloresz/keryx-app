@@ -26,9 +26,9 @@ When asked "create release vX.Y.Z", the agent should:
    #### 5a. Frontend
    ```bash
    cd frontend
-   npm install
-   npm audit --audit-level=high
-   npm run build
+   bun install --frozen-lockfile
+   bun audit --audit-level=high
+   bun run build
    cd ..
    ```
 
@@ -66,7 +66,7 @@ When asked "create release vX.Y.Z", the agent should:
    ```
 
    #### 5e. Fix guidance
-   - If `npm audit` reports high-severity issues, run `npm audit fix` in the `frontend/` directory and re-run the checks. Commit the resulting `package-lock.json` changes.
+   - If `bun audit` reports high-severity issues, upgrade the affected package in the `frontend/` directory (`bun update <package>` or `bun add <package>@<version>`) and re-run the checks. Commit the resulting `bun.lock` changes.
    - If `govulncheck` reports a vulnerability, upgrade the affected module with `go get module@version` and re-run the checks.
    - Fix all failures before proceeding to step 6. If a fix requires a new commit, commit with a descriptive message and re-tag (delete & recreate).
 

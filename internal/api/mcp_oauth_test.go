@@ -230,6 +230,12 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	callbackRec := httptest.NewRecorder()
 	env.handler.ServeHTTP(callbackRec, callbackReq)
 	assertStatus(t, callbackRec, http.StatusOK)
+	if ct := callbackRec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+		t.Fatalf("callback Content-Type = %q, want text/html", ct)
+	}
+	if body := callbackRec.Body.String(); !strings.Contains(body, "You can close this tab and return to Keryx.") || !strings.Contains(body, "Close this tab") {
+		t.Fatalf("callback page missing success copy: %s", body)
+	}
 
 	// Poll status until the exchange persisted the tokens.
 	type statusResp struct {
@@ -297,5 +303,65 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	assertStatus(t, rec, http.StatusOK)
 	if st, _ := env.store.GetMcpOAuthState(id); st != nil {
 		t.Fatalf("disconnect must clear oauth state, got %+v", st)
+	}
+}
+
+// TestWriteMcpOAuthCallbackPage checks the standalone callback page: the
+// copy follows Accept-Language (es/en), dynamic text is escaped, success
+// auto-closes the popup while failure leaves the tab open to read.
+func TestWriteMcpOAuthCallbackPage(t *testing.T) {
+	render := func(acceptLanguage string, success bool, title, message string) *httptest.ResponseRecorder {
+		pageCopy := mcpOAuthCallbackCopyEN
+		if strings.HasPrefix(acceptLanguage, "es") {
+			pageCopy = mcpOAuthCallbackCopyES
+		}
+		rec := httptest.NewRecorder()
+		writeMcpOAuthCallbackPage(rec, http.StatusOK, success, pageCopy, title, message)
+		return rec
+	}
+
+	en := render("en-US,en;q=0.9", true, mcpOAuthCallbackCopyEN.successTitle, mcpOAuthCallbackCopyEN.successMessage)
+	assertStatus(t, en, http.StatusOK)
+	body := en.Body.String()
+	for _, want := range []string{
+		`<html lang="en">`, "<title>Connected. — Keryx</title>",
+		"You can close this tab and return to Keryx.", "Close this tab",
+		"This tab will close automatically.", "prefers-color-scheme: dark",
+		`setTimeout(tryClose, 2500)`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("EN success page missing %q:\n%s", want, body)
+		}
+	}
+
+	es := render("es-ES,es;q=0.9", false, mcpOAuthCallbackCopyES.errorTitle, mcpOAuthCallbackCopyES.noPending)
+	body = es.Body.String()
+	for _, want := range []string{
+		`<html lang="es">`, "No se pudo completar el inicio de sesión",
+		"No hay un inicio de sesión OAuth pendiente", "Cerrar esta pestaña",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("ES error page missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "setTimeout(tryClose") {
+		t.Fatalf("error page must not auto-close:\n%s", body)
+	}
+
+	// Dynamic title/message must be escaped, never injected raw.
+	evil := render("", false, "<script>alert(1)</script>", "<img src=x onerror=alert(1)>")
+	if strings.Contains(evil.Body.String(), "<script>alert(1)</script>") || strings.Contains(evil.Body.String(), "<img src=x") {
+		t.Fatalf("callback page did not escape dynamic text:\n%s", evil.Body.String())
+	}
+
+	// Language resolution: a non-es preference falls back to English.
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Header.Set("Accept-Language", "fr-FR,es;q=0.8")
+	if got := mcpOAuthCallbackCopyForRequest(req); got.lang != "en" {
+		t.Fatalf("fr preference resolved to lang %q, want en", got.lang)
+	}
+	req.Header.Set("Accept-Language", "es-MX,es;q=0.9")
+	if got := mcpOAuthCallbackCopyForRequest(req); got.lang != "es" {
+		t.Fatalf("es preference resolved to lang %q, want es", got.lang)
 	}
 }

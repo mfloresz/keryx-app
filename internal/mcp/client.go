@@ -8,7 +8,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -255,38 +257,64 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 	return all, nil
 }
 
+// neverSent reports whether err proves the request never left this host
+// (DNS resolution or TCP dial failed), so the server cannot have seen —
+// let alone executed — the call and a retry cannot duplicate it.
+func neverSent(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
 // CallTool invokes a tool and flattens its text content. A tool-level error
 // (result.isError) is returned as text with a nil error so the model can
 // course-correct, mirroring Keryx's other tools. Transport errors are NOT
 // retried: the call may already have executed server-side; the session is
-// reset so the next call reconnects fresh.
+// reset so the next call reconnects fresh. The single exception is a
+// failure that proves the request never left this host (neverSent: DNS or
+// dial errors, e.g. a transient resolver timeout) — those cannot have
+// executed anything, so they are retried once after reconnecting.
 func (c *Client) CallTool(ctx context.Context, name string, arguments json.RawMessage) (string, error) {
 	if len(arguments) == 0 {
 		arguments = json.RawMessage("{}")
 	}
-	sess, err := c.ensureSession(ctx)
-	if err != nil {
-		return "", err
-	}
-	res, err := sess.CallTool(ctx, &sdkmcp.CallToolParams{Name: name, Arguments: arguments})
-	if err != nil {
-		c.resetSession()
-		return "", err
-	}
-	var parts []string
-	for _, content := range res.Content {
-		if tc, ok := content.(*sdkmcp.TextContent); ok && tc.Text != "" {
-			parts = append(parts, tc.Text)
+	// attempts is bounded by the explicit returns below (initial try plus
+	// at most one neverSent retry).
+	for attempt := 0; ; attempt++ {
+		sess, err := c.ensureSession(ctx)
+		if err != nil {
+			if attempt == 0 && ctx.Err() == nil && neverSent(err) {
+				c.resetSession()
+				continue
+			}
+			return "", err
 		}
-	}
-	text := strings.Join(parts, "\n")
-	if text == "" && res.StructuredContent != nil {
-		if raw, mErr := json.Marshal(res.StructuredContent); mErr == nil {
-			text = string(raw)
+		res, err := sess.CallTool(ctx, &sdkmcp.CallToolParams{Name: name, Arguments: arguments})
+		if err != nil {
+			c.resetSession()
+			if attempt == 0 && ctx.Err() == nil && neverSent(err) {
+				continue
+			}
+			return "", err
 		}
+		var parts []string
+		for _, content := range res.Content {
+			if tc, ok := content.(*sdkmcp.TextContent); ok && tc.Text != "" {
+				parts = append(parts, tc.Text)
+			}
+		}
+		text := strings.Join(parts, "\n")
+		if text == "" && res.StructuredContent != nil {
+			if raw, mErr := json.Marshal(res.StructuredContent); mErr == nil {
+				text = string(raw)
+			}
+		}
+		if res.IsError {
+			return fmt.Sprintf("MCP tool %s failed: %s", name, text), nil
+		}
+		return text, nil
 	}
-	if res.IsError {
-		return fmt.Sprintf("MCP tool %s failed: %s", name, text), nil
-	}
-	return text, nil
 }

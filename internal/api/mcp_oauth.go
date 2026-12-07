@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -442,6 +444,275 @@ func (s *Server) handleMcpOAuthDisconnect(w http.ResponseWriter, r *http.Request
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
 
+// --- Callback page ---
+//
+// The callback is the page the browser lands on after the authorization
+// server redirects back, usually in the popup the admin UI opened for the
+// sign-in. It is served standalone (no frontend assets on this API route),
+// so it carries its own inline CSS/JS mirroring the app's "Quiet Shelf"
+// palette (frontend/src/styles.css) for both colour schemes. Copy follows
+// the browser's preferred language (es/en), matching the admin locales.
+
+type mcpOAuthCallbackCopy struct {
+	lang             string
+	successTitle     string
+	successMessage   string
+	errorTitle       string
+	noPending        string
+	stateMismatch    string
+	cancelled        string
+	missingCode      string
+	alreadyCompleted string
+	closeTab         string
+	closeManually    string
+	autoClose        string
+}
+
+var mcpOAuthCallbackCopyEN = mcpOAuthCallbackCopy{
+	lang:             "en",
+	successTitle:     "Connected.",
+	successMessage:   "You can close this tab and return to Keryx.",
+	errorTitle:       "Sign-in didn't complete",
+	noPending:        "No pending OAuth login for this server. Start the connection from Admin → MCP servers again.",
+	stateMismatch:    "OAuth state mismatch. Start the connection from Admin again.",
+	cancelled:        "Sign-in was cancelled or denied. You can close this tab and retry from Admin.",
+	missingCode:      "Missing authorization code.",
+	alreadyCompleted: "This sign-in was already completed. You can close this tab.",
+	closeTab:         "Close this tab",
+	closeManually:    "If this tab is still open, close it manually and return to Keryx.",
+	autoClose:        "This tab will close automatically.",
+}
+
+var mcpOAuthCallbackCopyES = mcpOAuthCallbackCopy{
+	lang:             "es",
+	successTitle:     "Conectado.",
+	successMessage:   "Puedes cerrar esta pestaña y volver a Keryx.",
+	errorTitle:       "No se pudo completar el inicio de sesión",
+	noPending:        "No hay un inicio de sesión OAuth pendiente para este servidor. Inicia la conexión desde Admin → Servidores MCP nuevamente.",
+	stateMismatch:    "El estado de OAuth no coincide. Inicia la conexión desde Admin nuevamente.",
+	cancelled:        "El inicio de sesión fue cancelado o denegado. Puedes cerrar esta pestaña y reintentarlo desde Admin.",
+	missingCode:      "Falta el código de autorización.",
+	alreadyCompleted: "Este inicio de sesión ya fue completado. Puedes cerrar esta pestaña.",
+	closeTab:         "Cerrar esta pestaña",
+	closeManually:    "Si la pestaña sigue abierta, ciérrala manualmente y vuelve a Keryx.",
+	autoClose:        "Esta pestaña se cerrará automáticamente.",
+}
+
+func mcpOAuthCallbackCopyForRequest(r *http.Request) mcpOAuthCallbackCopy {
+	for _, part := range strings.Split(r.Header.Get("Accept-Language"), ",") {
+		lang := strings.ToLower(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]))
+		if lang == "" {
+			continue
+		}
+		if lang == "es" || strings.HasPrefix(lang, "es-") {
+			return mcpOAuthCallbackCopyES
+		}
+		break // The preferred language has no copy; fall back to English.
+	}
+	return mcpOAuthCallbackCopyEN
+}
+
+const mcpOAuthCallbackCSS = `
+:root {
+  color-scheme: light dark;
+  --bg: #fafaf9;
+  --card: #ffffff;
+  --fg: #141413;
+  --muted: color-mix(in oklab, #141413 66%, transparent);
+  --border: color-mix(in oklab, #141413 14%, transparent);
+  --primary: #1c1917;
+  --primary-fg: #fafaf9;
+  --ring: #57544c;
+  --icon-bg: #f5f4f2;
+  --danger: #dc2626;
+  --danger-bg: color-mix(in oklab, #dc2626 10%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161514;
+    --card: #1c1b19;
+    --fg: #f5f4f2;
+    --muted: color-mix(in oklab, #f5f4f2 62%, transparent);
+    --border: color-mix(in oklab, #f5f4f2 16%, transparent);
+    --primary: #fafaf9;
+    --primary-fg: #121110;
+    --ring: #c4c0b9;
+    --icon-bg: #23211f;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+.card {
+  width: 100%;
+  max-width: 24rem;
+  padding: 2rem 1.75rem;
+  text-align: center;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  box-shadow: 0 1px 2px rgb(20 20 19 / 0.04), 0 16px 40px -24px rgb(20 20 19 / 0.25);
+  animation: enter 0.35s ease-out both;
+}
+@keyframes enter {
+  from { opacity: 0; transform: translateY(6px); }
+}
+.brand {
+  margin: 0 0 1.375rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.icon {
+  width: 3.25rem;
+  height: 3.25rem;
+  margin: 0 auto 1.125rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--icon-bg);
+  color: var(--fg);
+}
+.icon.is-error {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.icon svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.375rem;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+.message {
+  margin: 0;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.button {
+  margin-top: 1.5rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.625rem 1rem;
+  border: 0;
+  border-radius: 0.625rem;
+  background: var(--primary);
+  color: var(--primary-fg);
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+.button:hover { opacity: 0.88; }
+.button:active { opacity: 0.75; }
+.button:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.auto-note, .hint {
+  margin: 1rem 0 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.hint { display: none; }
+.hint.is-visible { display: block; }
+@media (prefers-reduced-motion: reduce) {
+  .card { animation: none; }
+  .button { transition: none; }
+}
+`
+
+const mcpOAuthSuccessIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`
+
+const mcpOAuthErrorIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>`
+
+const mcpOAuthCallbackJS = `
+var button = document.getElementById("close-button");
+var hint = document.getElementById("close-hint");
+var timer = null;
+function tryClose() {
+  if (window.opener) {
+    try { window.opener.focus(); } catch (e) {}
+  }
+  window.close();
+  window.setTimeout(function () {
+    if (!window.closed) { hint.classList.add("is-visible"); }
+  }, 400);
+}
+button.addEventListener("click", function () {
+  if (timer !== null) { window.clearTimeout(timer); timer = null; }
+  tryClose();
+});
+`
+
+// writeMcpOAuthCallbackPage renders the standalone post-OAuth page. On
+// success the popup the admin UI opened is closed automatically after a
+// short beat (window.close only works for script-opened windows, hence the
+// button and the manual-close hint as fallbacks); on failure the tab stays
+// open so the reason can be read.
+func writeMcpOAuthCallbackPage(w http.ResponseWriter, status int, success bool, pageCopy mcpOAuthCallbackCopy, title, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+	w.WriteHeader(status)
+
+	icon := mcpOAuthErrorIcon
+	iconClass := "icon is-error"
+	autoCloseScript := ""
+	autoCloseNote := ""
+	if success {
+		icon = mcpOAuthSuccessIcon
+		iconClass = "icon"
+		autoCloseScript = "timer = window.setTimeout(tryClose, 2500);\n"
+		autoCloseNote = "<p class=\"auto-note\">" + html.EscapeString(pageCopy.autoClose) + "</p>\n"
+	}
+
+	_, _ = io.WriteString(w, "<!doctype html>\n<html lang=\""+pageCopy.lang+"\">\n<head>\n"+
+		"<meta charset=\"utf-8\">\n"+
+		"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"+
+		"<meta name=\"color-scheme\" content=\"light dark\">\n"+
+		"<meta name=\"robots\" content=\"noindex\">\n"+
+		"<title>"+html.EscapeString(title)+" — Keryx</title>\n"+
+		"<style>\n"+mcpOAuthCallbackCSS+"\n</style>\n</head>\n<body>\n")
+	_, _ = fmt.Fprintf(w, "<main class=\"card\">\n"+
+		"<p class=\"brand\">Keryx</p>\n"+
+		"<div class=\"%s\" aria-hidden=\"true\">%s</div>\n"+
+		"<h1>%s</h1>\n"+
+		"<p class=\"message\">%s</p>\n"+
+		"<button class=\"button\" id=\"close-button\" type=\"button\" autofocus>%s</button>\n"+
+		"%s"+
+		"<p class=\"hint\" id=\"close-hint\">%s</p>\n"+
+		"</main>\n",
+		iconClass, icon, html.EscapeString(title), html.EscapeString(message),
+		html.EscapeString(pageCopy.closeTab), autoCloseNote, html.EscapeString(pageCopy.closeManually))
+	_, _ = io.WriteString(w, "<script>\n"+mcpOAuthCallbackJS+autoCloseScript+"</script>\n</body>\n</html>\n")
+}
+
 // handleMcpOAuthCallback is the public redirect target registered with the
 // authorization server. The SDK-generated state parameter is the credential
 // here (unguessable, single-use, short-lived), so the route deliberately
@@ -449,24 +720,25 @@ func (s *Server) handleMcpOAuthDisconnect(w http.ResponseWriter, r *http.Request
 func (s *Server) handleMcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	serverID := r.PathValue("id")
 	q := r.URL.Query()
+	pageCopy := mcpOAuthCallbackCopyForRequest(r)
 	flow := s.oauthFlows.pending(serverID)
 	if flow == nil {
-		http.Error(w, "Keryx: no pending OAuth login for this server. Start the connection from Admin → MCP servers again.", http.StatusConflict)
+		writeMcpOAuthCallbackPage(w, http.StatusConflict, false, pageCopy, pageCopy.errorTitle, pageCopy.noPending)
 		return
 	}
 	_, expectedState, _, _ := flow.snapshot()
 	if expectedState != "" && q.Get("state") != expectedState {
-		http.Error(w, "Keryx: OAuth state mismatch. Start the connection from Admin again.", http.StatusBadRequest)
+		writeMcpOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.stateMismatch)
 		return
 	}
 	if errParam := q.Get("error"); errParam != "" {
 		flow.deliver(oauthFlowOutcome{err: fmt.Errorf("authorization server returned error: %s", errParam)})
-		http.Error(w, "Keryx: sign-in was cancelled or denied. You can close this tab and retry from Admin.", http.StatusBadRequest)
+		writeMcpOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.cancelled)
 		return
 	}
 	code := q.Get("code")
 	if code == "" {
-		http.Error(w, "Keryx: missing authorization code.", http.StatusBadRequest)
+		writeMcpOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.missingCode)
 		return
 	}
 	if !flow.deliver(oauthFlowOutcome{result: &sdkauth.AuthorizationResult{
@@ -474,9 +746,8 @@ func (s *Server) handleMcpOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		State: q.Get("state"),
 		Iss:   q.Get("iss"),
 	}}) {
-		http.Error(w, "Keryx: this sign-in was already completed. You can close this tab.", http.StatusConflict)
+		writeMcpOAuthCallbackPage(w, http.StatusConflict, false, pageCopy, pageCopy.errorTitle, pageCopy.alreadyCompleted)
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte("<!doctype html><html><body style=\"font-family:system-ui;padding:2rem\"><h1>Keryx</h1><p>Connected. You can close this tab and return to Keryx.</p></body></html>"))
+	writeMcpOAuthCallbackPage(w, http.StatusOK, true, pageCopy, pageCopy.successTitle, pageCopy.successMessage)
 }

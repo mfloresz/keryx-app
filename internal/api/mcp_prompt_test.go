@@ -17,6 +17,8 @@ func TestBuildMcpSystemPromptAsyncJobs(t *testing.T) {
 		"terminal state",
 		"never a final answer",
 		"Markdown image",
+		"/api/attachments/{id}",
+		"embed them exactly as returned",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt missing %q:\n%s", want, prompt)

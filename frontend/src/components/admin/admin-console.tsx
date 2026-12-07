@@ -56,7 +56,6 @@ import {
   listAdminUsers,
   listMcpServers,
   listProviderKeys,
-  sendAdminInvitation,
   setModelPreset,
   setPromptOverride,
   setTitleGenerationPolicy,
@@ -384,10 +383,10 @@ function InvitationsCard({
     setError("");
     try {
       const result = await createAdminInvitation(trimmed, role);
-      const link =
-        result.url ?? `${window.location.origin}/invite/${result.token ?? ""}`;
-      setCreatedLink(link);
-      setCreatedToken(result.token ?? null);
+      if (!result.invitationUrl) {
+        throw new Error(t("admin.invitations.createError"));
+      }
+      setCreatedLink(result.invitationUrl);
       await onChanged();
       toast.success(t("admin.invitations.createSuccess"));
     } catch (err) {
@@ -396,18 +395,6 @@ function InvitationsCard({
       );
     } finally {
       setIsCreating(false);
-    }
-  }
-
-  async function handleSend() {
-    if (!createdToken) return;
-    try {
-      await sendAdminInvitation(email.trim(), createdToken);
-      toast.success(t("admin.invitations.sendSuccess"));
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("admin.invitations.sendError"),
-      );
     }
   }
 
@@ -532,13 +519,6 @@ function InvitationsCard({
                     {t("admin.invitations.copyLink")}
                   </Button>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handleSend()}
-                >
-                  {t("admin.invitations.sendButton")}
-                </Button>
               </div>
             ) : null}
           </div>

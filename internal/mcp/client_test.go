@@ -1,10 +1,16 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -88,6 +94,77 @@ func TestMcpClientListAndCall(t *testing.T) {
 		if !strings.Contains(out, "echoed: hello") {
 			t.Fatalf("json=%v output = %q", jsonResp, out)
 		}
+	}
+}
+
+// flakyDialTransport fails the first tools/call POST with the shape a
+// transient DNS timeout produces (dial error wrapping a DNSError, as
+// net/http surfaces it) and delegates everything else.
+type flakyDialTransport struct {
+	mu           sync.Mutex
+	callAttempts int
+}
+
+func (f *flakyDialTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		data, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		req.Body = io.NopCloser(bytes.NewReader(data))
+		if strings.Contains(string(data), `"tools/call"`) {
+			f.mu.Lock()
+			f.callAttempts++
+			attempt := f.callAttempts
+			f.mu.Unlock()
+			if attempt == 1 {
+				return nil, &url.Error{Op: "Post", URL: req.URL.String(), Err: &net.OpError{Op: "dial", Err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}}}
+			}
+		}
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+// A DNS/dial failure proves the request never reached the server (seen in
+// production as a resolver timeout against a remote MCP server), so
+// CallTool retries it once instead of failing the model's turn.
+func TestMcpClientCallToolRetriesNeverSent(t *testing.T) {
+	ts := testSdkHttpServer(t, true)
+	flaky := &flakyDialTransport{}
+	client := NewClient(ts.URL, nil)
+	client.HTTP = &http.Client{Transport: flaky}
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := client.CallTool(ctx, "echo", json.RawMessage(`{"text":"hello"}`))
+	if err != nil {
+		t.Fatalf("CallTool with transient DNS failure: %v", err)
+	}
+	if !strings.Contains(out, "echoed: hello") {
+		t.Fatalf("output = %q", out)
+	}
+	flaky.mu.Lock()
+	attempts := flaky.callAttempts
+	flaky.mu.Unlock()
+	if attempts != 2 {
+		t.Fatalf("tools/call attempts = %d, want 2 (initial + one retry)", attempts)
+	}
+}
+
+func TestNeverSentClassification(t *testing.T) {
+	dnsErr := fmt.Errorf("sending: %w", &url.Error{Op: "Post", URL: "https://mcp.example/mcp", Err: &net.OpError{Op: "dial", Err: &net.DNSError{Err: "i/o timeout", IsTimeout: true}}})
+	if !neverSent(dnsErr) {
+		t.Fatal("DNS timeout chain must classify as never sent")
+	}
+	if !neverSent(&net.OpError{Op: "dial", Err: errors.New("connection refused")}) {
+		t.Fatal("dial failure must classify as never sent")
+	}
+	if neverSent(errors.New("server exploded")) {
+		t.Fatal("generic errors must not classify as never sent")
+	}
+	if neverSent(&net.OpError{Op: "read", Err: errors.New("connection reset")}) {
+		t.Fatal("read failures may have executed server-side and must not classify as never sent")
 	}
 }
 

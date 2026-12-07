@@ -24,14 +24,14 @@ cookie stays first-party.
 ## Commands
 
 ```bash
-npm install
-npm run dev        # Vite dev server on :5173, proxies /api to :5176
-npm run build      # typecheck + production build to dist/
-npm run preview    # serve the production build
-npm run test       # vitest
-npm run typecheck  # tsc --noEmit
-npm run lint       # oxlint
-npm run format     # oxfmt
+bun install
+bun run dev        # Vite dev server on :5173, proxies /api to :5176
+bun run build      # typecheck + production build to dist/
+bun run preview    # serve the production build
+bun run test       # vitest
+bun run typecheck  # tsc --noEmit
+bun run lint       # oxlint
+bun run format     # oxfmt
 ```
 
 ## Architecture
@@ -70,7 +70,7 @@ The registry CLI is not a dependency (it pulls an advisory with no upstream
 fix). Run it on demand:
 
 ```bash
-npx shadcn@latest add <component>
+bunx shadcn@latest add <component>
 ```
 
 Components are copied into `src/components/ui/`, so the app does not depend
