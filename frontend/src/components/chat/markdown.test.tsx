@@ -45,6 +45,9 @@ describe("Markdown", () => {
     fireEvent.click(img);
     const dialog = screen.getByRole("dialog");
     expect(dialog).toBeTruthy();
+    // Portaled to <body> so transformed ancestors cannot confine the
+    // fixed overlay to the chat column.
+    expect(dialog.parentElement).toBe(document.body);
     expect(screen.getByRole("button", { name: /cerrar|close/i })).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
