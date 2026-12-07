@@ -11,14 +11,28 @@ import {
   Share2Icon,
   SparklesIcon,
   StarIcon,
-   Trash2Icon,
+  Trash2Icon,
   ZapIcon,
 } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 
+import {
+  AGENT_ICON_MAP,
+  getAgentHeaderColor,
+} from "#/components/agents/agent-card";
 import { CommandPalette } from "#/components/layout/command-palette";
+import {
+  getSidebarViewDestination,
+  resolveInitialSidebarView,
+  storeSidebarView,
+  type SidebarView,
+} from "#/components/layout/sidebar-view";
+import { SidebarViewToggle } from "#/components/layout/sidebar-view-toggle";
 import { UserMenu } from "#/components/layout/user-menu";
+import { SettingsDialog } from "#/components/settings/settings-dialog";
+import { Button } from "#/components/ui/button";
+import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -26,26 +40,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "#/components/ui/dialog";
-import { Input } from "#/components/ui/input";
-import { Label } from "#/components/ui/label";
-import {
-  createSpace,
-  deleteSpace,
-  getActiveSpaceId,
-  listSpaces,
-  setActiveSpaceId,
-  type Space,
-} from "#/services/workspaces";
-import { SettingsDialog } from "#/components/settings/settings-dialog";
-import { Button } from "#/components/ui/button";
-import { ConfirmDialog } from "#/components/ui/confirm-dialog";
-import { ScrollArea } from "#/components/ui/scroll-area";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
+import { Input } from "#/components/ui/input";
+import { Label } from "#/components/ui/label";
+import { ScrollArea } from "#/components/ui/scroll-area";
 import {
   Sidebar,
   SidebarContent,
@@ -57,21 +60,26 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  useSidebar,
 } from "#/components/ui/sidebar";
 import { useI18n } from "#/i18n";
 import { getChatRepository } from "#/services/runtime";
-import { useAuth } from "#/stores/auth";
-import { useChatStore, type ChatListItem } from "#/stores/chat";
-import { useAgentsStore } from "#/stores/agents";
-import {
-  AGENT_ICON_MAP,
-  getAgentHeaderColor,
-} from "#/components/agents/agent-card";
 import {
   listAllTasks,
   openAgentHomeChat,
   type AgentTask,
 } from "#/services/tasks";
+import {
+  createSpace,
+  deleteSpace,
+  getActiveSpaceId,
+  listSpaces,
+  setActiveSpaceId,
+  type Space,
+} from "#/services/workspaces";
+import { useAgentsStore } from "#/stores/agents";
+import { useAuth } from "#/stores/auth";
+import { useChatStore, type ChatListItem } from "#/stores/chat";
 
 export function AppSidebar() {
   const { t } = useI18n();
@@ -92,6 +100,21 @@ export function AppSidebar() {
   const navigate = useNavigate();
   const routerState = useRouterState();
   const pathname = routerState.location.pathname;
+  const { state: sidebarState, isMobile } = useSidebar();
+  const [sidebarView, setSidebarView] = React.useState<SidebarView>(() =>
+    resolveInitialSidebarView(pathname),
+  );
+
+  function changeSidebarView(view: SidebarView) {
+    const destination = getSidebarViewDestination(sidebarView, view);
+    // Re-selecting the active segment does nothing; switching modes also
+    // moves the main view (fresh chat, or the agents page) so the content
+    // never stays showing the other mode.
+    if (!destination) return;
+    setSidebarView(view);
+    storeSidebarView(view);
+    void navigate({ to: destination });
+  }
 
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -228,6 +251,14 @@ export function AppSidebar() {
     return map;
   }, [allAgents]);
 
+  const visibleAgents = React.useMemo(
+    () =>
+      allAgents.filter(
+        (agent) => !agent.spaceId || agent.spaceId === activeSpaceId,
+      ),
+    [allAgents, activeSpaceId],
+  );
+
   async function openAgentHome(agentId: string) {
     try {
       const { chatId, created } = await openAgentHomeChat(agentId);
@@ -315,342 +346,377 @@ export function AppSidebar() {
     label?: string;
   }) => (group.labelKey ? t(group.labelKey) : (group.label ?? group.id));
 
+  // The active space filters both chats and agents, so the switcher is
+  // shared by the two sidebar views.
+  const spaceMenuItem = (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        onClick={() => setSpaceDialogOpen(true)}
+        tooltip={t("sidebar.activeSpace")}
+      >
+        <FolderIcon className="size-4 opacity-70" />
+        <span className="min-w-0 flex-1 truncate">
+          {activeSpace ? activeSpace.name : t("sidebar.noSpace")}
+        </span>
+        <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              size="lg"
-              onClick={() => void navigate({ to: "/" })}
-              tooltip={t("sidebar.newChat")}
-            >
-              <PlusIcon className="size-4" />
-              <span className="font-medium">{t("sidebar.newChat")}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              onClick={() => setSearchOpen(true)}
-              tooltip={t("sidebar.search")}
-            >
-              <SearchIcon className="size-4" />
-              <span>{t("sidebar.search")}</span>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-        </SidebarMenu>
+        <SidebarViewToggle
+          value={sidebarView}
+          onValueChange={changeSidebarView}
+          chatLabel={t("sidebar.chats")}
+          agentsLabel={t("sidebar.agents")}
+          groupLabel={t("sidebar.viewLabel")}
+          collapsed={sidebarState === "collapsed" && !isMobile}
+        />
+        {sidebarView === "chat" ? (
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                size="lg"
+                onClick={() => void navigate({ to: "/" })}
+                tooltip={t("sidebar.newChat")}
+              >
+                <PlusIcon className="size-4" />
+                <span className="font-medium">{t("sidebar.newChat")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                onClick={() => setSearchOpen(true)}
+                tooltip={t("sidebar.search")}
+              >
+                <SearchIcon className="size-4" />
+                <span>{t("sidebar.search")}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        ) : null}
       </SidebarHeader>
 
       <SidebarContent className="overflow-hidden">
-        <SidebarGroup>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  onClick={() => setSpaceDialogOpen(true)}
-                  tooltip={t("sidebar.activeSpace")}
-                >
-                  <FolderIcon className="size-4 opacity-70" />
-                  <span className="min-w-0 flex-1 truncate">
-                    {activeSpace ? activeSpace.name : t("sidebar.noSpace")}
-                  </span>
-                  <ChevronDownIcon className="size-3.5 shrink-0 opacity-70" />
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={pathname.startsWith("/agents")}
-                  onClick={() => void navigate({ to: "/agents" })}
-                  tooltip={t("sidebar.agents")}
-                >
-                  <BotIcon className="size-4 opacity-70" />
-                  <span>{t("sidebar.agents")}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={pathname.startsWith("/skills")}
-                  onClick={() => void navigate({ to: "/skills" })}
-                  tooltip={t("sidebar.skillsPlugins")}
-                >
-                  <SparklesIcon className="size-4 opacity-70" />
-                  <span>{t("sidebar.skillsPlugins")}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={pathname.startsWith("/projects")}
-                  onClick={() => void navigate({ to: "/projects" })}
-                  tooltip={t("sidebar.projects")}
-                >
-                  <FolderIcon className="size-4 opacity-70" />
-                  <span>{t("sidebar.projects")}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  isActive={pathname.startsWith("/favorites")}
-                  onClick={() => void navigate({ to: "/favorites" })}
-                  tooltip={t("sidebar.favorites")}
-                >
-                  <StarIcon className="size-4 opacity-70" />
-                  <span>{t("sidebar.favorites")}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
-
-        {allAgents.length > 0 ? (
+        {sidebarView === "chat" ? (
           <SidebarGroup>
-            <SidebarGroupLabel>{t("sidebar.myAgents")}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {allAgents
-                  .filter(
-                    (agent) =>
-                      !agent.spaceId || agent.spaceId === activeSpaceId,
-                  )
-                  .slice(0, 12)
-                  .map((agent) => {
-                  const Icon =
-                    AGENT_ICON_MAP[
-                      (agent.icon ?? "").toLowerCase().trim()
-                    ] ?? BotIcon;
-                  const running = runningByAgent.get(agent.id) ?? 0;
-                  const expanded = expandedAgents.has(agent.id);
-                  const agentTaskChats = chats.filter(
-                    (item) =>
-                      item.kind === "task" && item.agentId === agent.id,
-                  );
-                  return (
-                    <SidebarMenuItem key={agent.id}>
-                      <div className="flex items-center">
-                        <SidebarMenuButton
-                          isActive={currentAgentId === agent.id}
-                          onClick={() => void openAgentHome(agent.id)}
-                          tooltip={agent.name}
-                          className="min-w-0 flex-1"
-                        >
-                          <span
-                            className="flex size-6 shrink-0 items-center justify-center rounded-full"
-                            style={{
-                              backgroundColor: getAgentHeaderColor(
-                                agent.id,
-                                agent.source,
-                              ),
-                            }}
-                          >
-                            <Icon className="size-3.5" />
-                          </span>
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="truncate">{agent.name}</span>
-                            {running > 0 ? (
-                              <span className="text-[11px] text-amber-600">
-                                {t("agents.tasks.statusRunning")}
-                              </span>
-                            ) : null}
-                          </span>
-                          {running > 0 ? (
-                            <span
-                              className="size-2 shrink-0 animate-pulse rounded-full bg-amber-500"
-                              title={t("agents.tasks.statusRunning")}
-                            />
-                          ) : null}
-                        </SidebarMenuButton>
-                        {agentTaskChats.length > 0 ? (
-                          <button
-                            type="button"
-                            aria-label={agent.name}
-                            aria-expanded={expanded}
-                            onClick={() => toggleAgentExpanded(agent.id)}
-                            className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-sidebar-accent"
-                          >
-                            {expanded ? (
-                              <ChevronDownIcon className="size-3.5" />
-                            ) : (
-                              <ChevronRightIcon className="size-3.5" />
-                            )}
-                          </button>
-                        ) : null}
-                      </div>
-                      {expanded && agentTaskChats.length > 0 ? (
-                        <div className="ml-9 space-y-0.5 py-1">
-                          {agentTaskChats.slice(0, 5).map((item) => (
-                            <Link
-                              key={item.id}
-                              to="/chat/$id"
-                              params={{ id: item.id }}
-                              activeProps={{
-                                className:
-                                  "bg-accent font-medium text-sidebar-accent-foreground",
-                              }}
-                              className="flex items-center gap-1.5 truncate rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
-                            >
-                              <ZapIcon className="size-3 shrink-0" />
-                              <span className="truncate">{item.label}</span>
-                              {taskStatusByChat.get(item.id) === "running" ? (
-                                <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />
-                              ) : null}
-                            </Link>
-                          ))}
-                        </div>
-                      ) : null}
-                    </SidebarMenuItem>
-                  );
-                })}
+                {spaceMenuItem}
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={pathname.startsWith("/skills")}
+                    onClick={() => void navigate({ to: "/skills" })}
+                    tooltip={t("sidebar.skillsPlugins")}
+                  >
+                    <SparklesIcon className="size-4 opacity-70" />
+                    <span>{t("sidebar.skillsPlugins")}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={pathname.startsWith("/projects")}
+                    onClick={() => void navigate({ to: "/projects" })}
+                    tooltip={t("sidebar.projects")}
+                  >
+                    <FolderIcon className="size-4 opacity-70" />
+                    <span>{t("sidebar.projects")}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={pathname.startsWith("/favorites")}
+                    onClick={() => void navigate({ to: "/favorites" })}
+                    tooltip={t("sidebar.favorites")}
+                  >
+                    <StarIcon className="size-4 opacity-70" />
+                    <span>{t("sidebar.favorites")}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
-        ) : null}
-
-        {agentTasks.length > 0 ? (
+        ) : (
           <SidebarGroup>
-            <SidebarGroupLabel>
-              <button
-                type="button"
-                className="text-left hover:text-sidebar-foreground"
-                onClick={() => void navigate({ to: "/activity" })}
-              >
-                {t("sidebar.activity")}
-              </button>
-            </SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {agentTasks.slice(0, 8).map((task) => (
-                  <SidebarMenuItem key={task.id}>
-                    <SidebarMenuButton
-                      isActive={task.chatId === currentChatId}
-                      tooltip={task.title}
-                      onClick={() => {
-                        if (task.chatId) {
-                          void navigate({
-                            to: "/chat/$id",
-                            params: { id: task.chatId },
-                          });
-                        }
-                      }}
-                    >
-                      <span
-                        className={
-                          task.status === "running" || task.status === "queued"
-                            ? "size-2 shrink-0 animate-pulse rounded-full bg-amber-500"
-                            : task.status === "succeeded"
-                              ? "size-2 shrink-0 rounded-full bg-emerald-500"
-                              : task.status === "failed"
-                                ? "size-2 shrink-0 rounded-full bg-destructive"
-                                : "size-2 shrink-0 rounded-full bg-muted-foreground"
-                        }
-                      />
-                      <span className="min-w-0 flex-1 truncate">
-                        {agentNameById.get(task.agentId) ?? task.agentId} ·{" "}
-                        {task.title}
-                      </span>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
+                {spaceMenuItem}
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={pathname.startsWith("/agents")}
+                    onClick={() => void navigate({ to: "/agents" })}
+                    tooltip={t("sidebar.manageAgents")}
+                  >
+                    <BotIcon className="size-4 opacity-70" />
+                    <span>{t("sidebar.manageAgents")}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
-        ) : null}
+        )}
 
-        <SidebarGroup className="min-h-0 flex-1">
-          <SidebarGroupLabel>{t("sidebar.recentChats")}</SidebarGroupLabel>
-          <SidebarGroupContent className="min-h-0 flex-1">
-            <ScrollArea className="h-full">
-              {isLoading && !chats.length ? (
-              <p className="px-2 py-4 text-center text-sm text-muted-foreground">
-                {t("app.loading")}
-              </p>
-            ) : !chats.length ? (
-              <p className="px-2 py-4 text-center text-sm text-muted-foreground">
-                {t("sidebar.noChats")}
-              </p>
-            ) : (
-              <div className="space-y-4">
-                {visibleGroups.map((group) => (
-                  <div key={group.id}>
-                    <div className="px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-widest text-muted-foreground/60 uppercase">
-                      {groupLabel(group)}
-                    </div>
-                    <div className="space-y-0.5">
-                      {group.items.map((item) => (
-                        <div key={item.id} className="group/item relative">
-                          <Link
-                            to="/chat/$id"
-                            params={{ id: item.id }}
-                            className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
-                            activeProps={{
-                              className:
-                                "bg-foreground font-medium text-background shadow-sm hover:bg-foreground hover:text-background",
-                            }}
-                          >
-                            {item.kind === "task" ? (
-                              <ZapIcon
-                                className={
-                                  taskStatusByChat.get(item.id) === "running"
-                                    ? "size-3.5 shrink-0 animate-pulse text-amber-500"
-                                    : "size-3.5 shrink-0 opacity-70"
-                                }
-                              />
-                            ) : item.kind === "agent_home" ? (
-                              <BotIcon className="size-3.5 shrink-0 opacity-70" />
-                            ) : null}
-                            <span className="truncate">{item.label}</span>
-                          </Link>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              render={
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  aria-label={t("sidebar.actions")}
-                                  className="absolute top-1/2 right-1 size-6 -translate-y-1/2 opacity-0 transition-opacity group-hover/item:opacity-100 data-[popup-open]:opacity-100"
-                                />
-                              }
+        {sidebarView === "agents" ? (
+          <ScrollArea className="min-h-0 flex-1">
+            {visibleAgents.length > 0 ? (
+              <SidebarGroup>
+                <SidebarGroupLabel>{t("sidebar.myAgents")}</SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    {visibleAgents.slice(0, 12).map((agent) => {
+                      const Icon =
+                        AGENT_ICON_MAP[
+                          (agent.icon ?? "").toLowerCase().trim()
+                        ] ?? BotIcon;
+                      const running = runningByAgent.get(agent.id) ?? 0;
+                      const expanded = expandedAgents.has(agent.id);
+                      const agentTaskChats = chats.filter(
+                        (item) =>
+                          item.kind === "task" && item.agentId === agent.id,
+                      );
+                      return (
+                        <SidebarMenuItem key={agent.id}>
+                          <div className="flex items-center">
+                            <SidebarMenuButton
+                              isActive={currentAgentId === agent.id}
+                              onClick={() => void openAgentHome(agent.id)}
+                              tooltip={agent.name}
+                              className="min-w-0 flex-1"
                             >
-                              <MoreHorizontalIcon className="size-3" />
-                              <span className="sr-only">Actions</span>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  setChatToRename(item.id);
-                                  setRenameValue(
-                                    item.label === "Untitled" ? "" : item.label,
-                                  );
+                              <span
+                                className="flex size-6 shrink-0 items-center justify-center rounded-full"
+                                style={{
+                                  backgroundColor: getAgentHeaderColor(
+                                    agent.id,
+                                    agent.source,
+                                  ),
                                 }}
                               >
-                                <PencilIcon className="mr-2 size-3.5" />
-                                {t("sidebar.rename")}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => void toggleShare(item)}
+                                <Icon className="size-3.5" />
+                              </span>
+                              <span className="flex min-w-0 flex-1 flex-col">
+                                <span className="truncate">{agent.name}</span>
+                                {running > 0 ? (
+                                  <span className="text-[11px] text-amber-600">
+                                    {t("agents.tasks.statusRunning")}
+                                  </span>
+                                ) : null}
+                              </span>
+                              {running > 0 ? (
+                                <span
+                                  className="size-2 shrink-0 animate-pulse rounded-full bg-amber-500"
+                                  title={t("agents.tasks.statusRunning")}
+                                />
+                              ) : null}
+                            </SidebarMenuButton>
+                            {agentTaskChats.length > 0 ? (
+                              <button
+                                type="button"
+                                aria-label={agent.name}
+                                aria-expanded={expanded}
+                                onClick={() => toggleAgentExpanded(agent.id)}
+                                className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-sidebar-accent"
                               >
-                                <Share2Icon className="mr-2 size-3.5" />
-                                {item.visibility === "public"
-                                  ? t("chat.unshare")
-                                  : t("chat.share")}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                className="text-destructive focus:text-destructive"
-                                onClick={() => setChatToDelete(item.id)}
-                              >
-                                <Trash2Icon className="mr-2 size-3.5" />
-                                {t("sidebar.delete")}
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                                {expanded ? (
+                                  <ChevronDownIcon className="size-3.5" />
+                                ) : (
+                                  <ChevronRightIcon className="size-3.5" />
+                                )}
+                              </button>
+                            ) : null}
+                          </div>
+                          {expanded && agentTaskChats.length > 0 ? (
+                            <div className="ml-9 space-y-0.5 py-1">
+                              {agentTaskChats.slice(0, 5).map((item) => (
+                                <Link
+                                  key={item.id}
+                                  to="/chat/$id"
+                                  params={{ id: item.id }}
+                                  activeProps={{
+                                    className:
+                                      "bg-accent font-medium text-sidebar-accent-foreground",
+                                  }}
+                                  className="flex items-center gap-1.5 truncate rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                                >
+                                  <ZapIcon className="size-3 shrink-0" />
+                                  <span className="truncate">{item.label}</span>
+                                  {taskStatusByChat.get(item.id) ===
+                                  "running" ? (
+                                    <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />
+                                  ) : null}
+                                </Link>
+                              ))}
+                            </div>
+                          ) : null}
+                        </SidebarMenuItem>
+                      );
+                    })}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            ) : (
+              <p className="px-2 py-4 text-center text-sm text-muted-foreground">
+                {t("sidebar.noAgents")}
+              </p>
             )}
-            </ScrollArea>
-          </SidebarGroupContent>
-        </SidebarGroup>
+
+            {agentTasks.length > 0 ? (
+              <SidebarGroup>
+                <SidebarGroupLabel>
+                  <button
+                    type="button"
+                    className="text-left hover:text-sidebar-foreground"
+                    onClick={() => void navigate({ to: "/activity" })}
+                  >
+                    {t("sidebar.activity")}
+                  </button>
+                </SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarMenu>
+                    {agentTasks.slice(0, 8).map((task) => (
+                      <SidebarMenuItem key={task.id}>
+                        <SidebarMenuButton
+                          isActive={task.chatId === currentChatId}
+                          tooltip={task.title}
+                          onClick={() => {
+                            if (task.chatId) {
+                              void navigate({
+                                to: "/chat/$id",
+                                params: { id: task.chatId },
+                              });
+                            }
+                          }}
+                        >
+                          <span
+                            className={
+                              task.status === "running" ||
+                              task.status === "queued"
+                                ? "size-2 shrink-0 animate-pulse rounded-full bg-amber-500"
+                                : task.status === "succeeded"
+                                  ? "size-2 shrink-0 rounded-full bg-emerald-500"
+                                  : task.status === "failed"
+                                    ? "size-2 shrink-0 rounded-full bg-destructive"
+                                    : "size-2 shrink-0 rounded-full bg-muted-foreground"
+                            }
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            {agentNameById.get(task.agentId) ?? task.agentId} ·{" "}
+                            {task.title}
+                          </span>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    ))}
+                  </SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            ) : null}
+          </ScrollArea>
+        ) : null}
+
+        {sidebarView === "chat" ? (
+          <SidebarGroup className="min-h-0 flex-1">
+            <SidebarGroupLabel>{t("sidebar.recentChats")}</SidebarGroupLabel>
+            <SidebarGroupContent className="min-h-0 flex-1">
+              <ScrollArea className="h-full">
+                {isLoading && !chats.length ? (
+                  <p className="px-2 py-4 text-center text-sm text-muted-foreground">
+                    {t("app.loading")}
+                  </p>
+                ) : !chats.length ? (
+                  <p className="px-2 py-4 text-center text-sm text-muted-foreground">
+                    {t("sidebar.noChats")}
+                  </p>
+                ) : (
+                  <div className="space-y-4">
+                    {visibleGroups.map((group) => (
+                      <div key={group.id}>
+                        <div className="px-2 pt-3 pb-1.5 text-[11px] font-semibold tracking-widest text-muted-foreground/60 uppercase">
+                          {groupLabel(group)}
+                        </div>
+                        <div className="space-y-0.5">
+                          {group.items.map((item) => (
+                            <div key={item.id} className="group/item relative">
+                              <Link
+                                to="/chat/$id"
+                                params={{ id: item.id }}
+                                className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                                activeProps={{
+                                  className:
+                                    "bg-foreground font-medium text-background shadow-sm hover:bg-foreground hover:text-background",
+                                }}
+                              >
+                                {item.kind === "task" ? (
+                                  <ZapIcon
+                                    className={
+                                      taskStatusByChat.get(item.id) ===
+                                      "running"
+                                        ? "size-3.5 shrink-0 animate-pulse text-amber-500"
+                                        : "size-3.5 shrink-0 opacity-70"
+                                    }
+                                  />
+                                ) : item.kind === "agent_home" ? (
+                                  <BotIcon className="size-3.5 shrink-0 opacity-70" />
+                                ) : null}
+                                <span className="truncate">{item.label}</span>
+                              </Link>
+                              <DropdownMenu>
+                                <DropdownMenuTrigger
+                                  render={
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      aria-label={t("sidebar.actions")}
+                                      className="absolute top-1/2 right-1 size-6 -translate-y-1/2 opacity-0 transition-opacity group-hover/item:opacity-100 data-[popup-open]:opacity-100"
+                                    />
+                                  }
+                                >
+                                  <MoreHorizontalIcon className="size-3" />
+                                  <span className="sr-only">Actions</span>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end">
+                                  <DropdownMenuItem
+                                    onClick={() => {
+                                      setChatToRename(item.id);
+                                      setRenameValue(
+                                        item.label === "Untitled"
+                                          ? ""
+                                          : item.label,
+                                      );
+                                    }}
+                                  >
+                                    <PencilIcon className="mr-2 size-3.5" />
+                                    {t("sidebar.rename")}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    onClick={() => void toggleShare(item)}
+                                  >
+                                    <Share2Icon className="mr-2 size-3.5" />
+                                    {item.visibility === "public"
+                                      ? t("chat.unshare")
+                                      : t("chat.share")}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    className="text-destructive focus:text-destructive"
+                                    onClick={() => setChatToDelete(item.id)}
+                                  >
+                                    <Trash2Icon className="mr-2 size-3.5" />
+                                    {t("sidebar.delete")}
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </ScrollArea>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ) : null}
       </SidebarContent>
 
       <SidebarFooter>
@@ -665,7 +731,7 @@ export function AppSidebar() {
       <CommandPalette open={searchOpen} onOpenChange={setSearchOpen} />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
 
-            <Dialog open={spaceDialogOpen} onOpenChange={setSpaceDialogOpen}>
+      <Dialog open={spaceDialogOpen} onOpenChange={setSpaceDialogOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("sidebar.activeSpace")}</DialogTitle>
