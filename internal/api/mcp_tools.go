@@ -115,7 +115,14 @@ func (s *Server) mcpToolSet(ctx context.Context, includeDestructive bool) ([]ai.
 		if terr != nil {
 			continue // one dead server must not break the chat
 		}
+		disabled := make(map[string]bool, len(srv.DisabledTools))
+		for _, name := range srv.DisabledTools {
+			disabled[name] = true
+		}
 		for _, t := range tools {
+			if disabled[t.Name] {
+				continue // admin opted this tool out: the model never sees it
+			}
 			name := sanitizeMcpToolName(srv.Name, t.Name)
 			base := name
 			for i := 2; used[name]; i++ {
@@ -233,6 +240,38 @@ func buildMcpSystemPrompt() string {
 		"- Only reply to the user once you have the terminal result. If it is an image, show it in the reply as Markdown image syntax (![short alt](url)) using the URL the tool returned — do not merely announce that generation has started or finished, and do not paste a bare URL when you can embed the image.\n" +
 		"- If many polls pass and the job is still not terminal, say so honestly, include the job id and its current status, and tell the user you can check again on their next message. Never claim completion (or show an image) before the job reports it.\n" +
 		"- Synchronous MCP tools (immediate results) need no polling; just use their result normally.\n"
+}
+
+// mcpServerInstructionsSection renders the per-server custom instructions
+// for the servers whose tools are present in this run. Instructions live on
+// the server config (not the global prompt), so they only cost context when
+// that server's tools are actually offered to the model.
+func (s *Server) mcpServerInstructionsSection(refs map[string]mcpToolRef) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	used := make(map[string]bool)
+	for _, ref := range refs {
+		used[ref.serverName] = true
+	}
+	servers, err := s.Store.ListEnabledMcpServers()
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	wrote := false
+	for _, srv := range servers {
+		instructions := strings.TrimSpace(srv.Instructions)
+		if !used[srv.Name] || instructions == "" {
+			continue
+		}
+		if !wrote {
+			b.WriteString("\n\n### MCP server instructions\nThe instructions below come from the connected MCP servers themselves. Follow them for tasks that use their tools:\n")
+			wrote = true
+		}
+		fmt.Fprintf(&b, "\n#### %s\n%s\n", srv.Name, instructions)
+	}
+	return b.String()
 }
 
 // execMcpTool calls the remote MCP tool behind an exposed name.

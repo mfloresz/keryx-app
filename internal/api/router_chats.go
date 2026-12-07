@@ -941,6 +941,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), chatMode != "auto")
 	if len(mcpDefs) > 0 {
 		systemPrompt += buildMcpSystemPrompt()
+		systemPrompt += s.mcpServerInstructionsSection(mcpRefs)
 	}
 	extraUsage := &ai.Usage{}
 	params := chatRunParams{

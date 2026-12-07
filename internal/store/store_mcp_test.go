@@ -176,6 +176,50 @@ func TestMcpServerOAuthState(t *testing.T) {
 	}
 }
 
+func TestMcpServerInstructionsAndDisabledTools(t *testing.T) {
+	s := newSingletonTestStore(t)
+
+	srv, err := s.CreateMcpServer(&McpServer{
+		Name: "krea", URL: "https://api.krea.ai/mcp", Enabled: true,
+		Instructions:  "Always poll async jobs until completed",
+		DisabledTools: []string{"echo", "echo", " other "},
+	})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if !reflect.DeepEqual(srv.DisabledTools, []string{"echo", "other"}) {
+		t.Fatalf("disabled tools not normalized: %v", srv.DisabledTools)
+	}
+	info := srv.Info()
+	if info.Instructions != "Always poll async jobs until completed" ||
+		!reflect.DeepEqual(info.DisabledTools, []string{"echo", "other"}) {
+		t.Fatalf("info = %+v", info)
+	}
+
+	// A toggle-style update (no InstructionsSet, nil DisabledTools) keeps both.
+	if _, err := s.UpdateMcpServer(srv.ID, &McpServer{
+		Name: "krea", URL: "https://api.krea.ai/mcp", Enabled: false,
+	}); err != nil {
+		t.Fatalf("preserve update: %v", err)
+	}
+	all, _ := s.ListMcpServers()
+	if len(all) != 1 || all[0].Instructions == "" || len(all[0].DisabledTools) != 2 {
+		t.Fatalf("preserve failed: %+v", all)
+	}
+
+	// Explicit instructions (InstructionsSet) and an empty disabled list replace.
+	if _, err := s.UpdateMcpServer(srv.ID, &McpServer{
+		Name: "krea", URL: "https://api.krea.ai/mcp", Enabled: true,
+		Instructions: "", InstructionsSet: true, DisabledTools: []string{},
+	}); err != nil {
+		t.Fatalf("clear update: %v", err)
+	}
+	all, _ = s.ListMcpServers()
+	if all[0].Instructions != "" || len(all[0].DisabledTools) != 0 {
+		t.Fatalf("clear failed: %+v", all[0])
+	}
+}
+
 func TestMcpServerValidation(t *testing.T) {
 	s := newSingletonTestStore(t)
 

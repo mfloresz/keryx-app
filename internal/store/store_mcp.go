@@ -48,6 +48,16 @@ type McpServer struct {
 	Enabled   bool              `json:"enabled"`
 	Headers   map[string]string `json:"-"` // decrypted, internal use only
 	Env       map[string]string `json:"-"` // decrypted, internal use only
+	// Instructions are extra system-prompt guidance attached to this
+	// server's tools only (injected into a run's prompt when at least one
+	// of its tools is present), instead of bloating the global prompt.
+	Instructions string `json:"instructions,omitempty"`
+	// InstructionsSet distinguishes "update did not mention instructions"
+	// (keep stored) from an explicit empty value (clear), at update time.
+	InstructionsSet bool `json:"-"`
+	// DisabledTools lists remote tool names the model must never receive
+	// (tool-level opt-out to keep chat context free of unwanted tools).
+	DisabledTools []string `json:"disabled_tools,omitempty"`
 	// OAuthConnected reports whether an OAuth state blob is stored (the
 	// tokens themselves are only available via GetMcpOAuthState).
 	OAuthConnected bool `json:"-"`
@@ -65,6 +75,8 @@ type McpServerInfo struct {
 	HeaderNames    []string `json:"headerNames,omitempty"`
 	EnvNames       []string `json:"envNames,omitempty"`
 	OAuthConnected bool     `json:"oauthConnected"`
+	Instructions   string   `json:"instructions,omitempty"`
+	DisabledTools  []string `json:"disabledTools,omitempty"`
 }
 
 // McpOAuthState is the encrypted per-server OAuth client+token state. It is
@@ -116,6 +128,8 @@ func (s *Store) ensureMcpServersCollection() (*core.Collection, error) {
 	c.Fields.Add(&core.BoolField{Name: "enabled"})
 	c.Fields.Add(&core.TextField{Name: "headers_encrypted", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "env_encrypted", Max: maxLongTextChars})
+	c.Fields.Add(&core.TextField{Name: "instructions", Max: maxLongTextChars})
+	c.Fields.Add(&core.TextField{Name: "disabled_tools", Max: maxLongTextChars})
 	addSystemDateFields(c)
 	c.AddIndex("idx_mcp_servers_name_unique", true, "name", "")
 	if err := s.App.Save(c); err != nil {
@@ -145,6 +159,12 @@ func (s *Store) migrateMcpServersCollection(c *core.Collection) error {
 		return err
 	}
 	if err := s.ensureField(c, &core.TextField{Name: "env_encrypted", Max: maxLongTextChars}); err != nil {
+		return err
+	}
+	if err := s.ensureField(c, &core.TextField{Name: "instructions", Max: maxLongTextChars}); err != nil {
+		return err
+	}
+	if err := s.ensureField(c, &core.TextField{Name: "disabled_tools", Max: maxLongTextChars}); err != nil {
 		return err
 	}
 	if field, ok := c.Fields.GetByName("url").(*core.TextField); ok && field.Required {
@@ -184,6 +204,8 @@ func mcpFromRecord(s *Store, r *core.Record) *McpServer {
 		Command:        r.GetString("command"),
 		Args:           recordStringSlice(r, "args"),
 		Enabled:        r.GetBool("enabled"),
+		Instructions:   r.GetString("instructions"),
+		DisabledTools:  recordStringSlice(r, "disabled_tools"),
 		Headers:        s.mcpHeadersDecrypted(r),
 		Env:            s.mcpMapDecrypted(r, "env_encrypted"),
 		OAuthConnected: r.GetString("oauth_encrypted") != "",
@@ -208,13 +230,18 @@ func (m *McpServer) Info() McpServerInfo {
 		info.Command = m.Command
 		info.Args = m.Args
 	}
+	info.Instructions = m.Instructions
+	info.DisabledTools = m.DisabledTools
 	return info
 }
 
 const (
-	maxMcpStdioArgs   = 32
-	maxMcpStdioArgLen = 500
-	maxMcpEnvEntries  = 32
+	maxMcpStdioArgs       = 32
+	maxMcpStdioArgLen     = 500
+	maxMcpEnvEntries      = 32
+	maxMcpInstructions    = 8000
+	maxMcpDisabledTools   = 200
+	maxMcpDisabledToolLen = 200
 )
 
 func validateMcpServer(srv *McpServer) error {
@@ -225,6 +252,28 @@ func validateMcpServer(srv *McpServer) error {
 	srv.Auth = McpAuthOf(srv.Auth)
 	if srv.Name == "" || len(srv.Name) > 80 {
 		return ErrInvalid
+	}
+	if len(srv.Instructions) > maxMcpInstructions {
+		return ErrInvalid
+	}
+	// Normalize the disabled-tool list: trimmed, non-empty, deduplicated.
+	if len(srv.DisabledTools) > 0 {
+		seen := make(map[string]bool, len(srv.DisabledTools))
+		normalized := make([]string, 0, len(srv.DisabledTools))
+		for _, tool := range srv.DisabledTools {
+			tool = strings.TrimSpace(tool)
+			if tool == "" || len(tool) > maxMcpDisabledToolLen {
+				return ErrInvalid
+			}
+			if !seen[tool] {
+				seen[tool] = true
+				normalized = append(normalized, tool)
+			}
+		}
+		if len(normalized) > maxMcpDisabledTools {
+			return ErrInvalid
+		}
+		srv.DisabledTools = normalized
 	}
 	// OAuth is an HTTP-transport concept (browser redirect flow); stdio
 	// servers authenticate through their environment instead.
@@ -306,6 +355,13 @@ func setMcpServerFields(record *core.Record, srv *McpServer) error {
 		record.Set("command", "")
 		record.Set("args", "")
 	}
+	record.Set("instructions", srv.Instructions)
+	var disabledRaw string
+	if len(srv.DisabledTools) > 0 {
+		raw, _ := json.Marshal(srv.DisabledTools)
+		disabledRaw = string(raw)
+	}
+	record.Set("disabled_tools", disabledRaw)
 	return nil
 }
 
@@ -385,6 +441,15 @@ func (s *Store) UpdateMcpServer(id string, srv *McpServer) (*McpServer, error) {
 	}
 	if srv.Auth == "" {
 		srv.Auth = McpAuthOf(record.GetString("auth"))
+	}
+	// Instructions keep the stored value unless the caller explicitly set
+	// them (InstructionsSet, e.g. an admin deliberately clearing them);
+	// a nil DisabledTools likewise keeps the stored opt-out list.
+	if !srv.InstructionsSet {
+		srv.Instructions = record.GetString("instructions")
+	}
+	if srv.DisabledTools == nil {
+		srv.DisabledTools = recordStringSlice(record, "disabled_tools")
 	}
 	if err := validateMcpServer(srv); err != nil {
 		return nil, err

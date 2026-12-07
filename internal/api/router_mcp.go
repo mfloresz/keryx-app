@@ -12,15 +12,17 @@ import (
 // ---- Admin MCP server routes (/api/admin/mcp-servers) ----
 
 type mcpServerRequest struct {
-	Name      string            `json:"name"`
-	Transport string            `json:"transport"`
-	Auth      string            `json:"auth"`
-	URL       string            `json:"url"`
-	Command   string            `json:"command"`
-	Args      []string          `json:"args"`
-	Env       map[string]string `json:"env"`
-	Enabled   bool              `json:"enabled"`
-	Headers   map[string]string `json:"headers"`
+	Name          string            `json:"name"`
+	Transport     string            `json:"transport"`
+	Auth          string            `json:"auth"`
+	Instructions  *string           `json:"instructions"`
+	DisabledTools []string          `json:"disabledTools"`
+	URL           string            `json:"url"`
+	Command       string            `json:"command"`
+	Args          []string          `json:"args"`
+	Env           map[string]string `json:"env"`
+	Enabled       bool              `json:"enabled"`
+	Headers       map[string]string `json:"headers"`
 }
 
 func mcpErrorResponse(w http.ResponseWriter, err error, fallback string) {
@@ -48,17 +50,29 @@ func (s *Server) handleAdminListMcpServers(w http.ResponseWriter, r *http.Reques
 	jsonResponse(w, out, http.StatusOK)
 }
 
+// mcpServerFromRequest maps the wire shape onto the store shape. A present
+// instructions field (even empty) marks InstructionsSet so updates can
+// distinguish "clear instructions" from "leave them alone".
+func mcpServerFromRequest(req *mcpServerRequest) *store.McpServer {
+	srv := &store.McpServer{
+		Name: req.Name, Transport: req.Transport, Auth: req.Auth, URL: req.URL,
+		Command: req.Command, Args: req.Args, Env: req.Env,
+		Enabled: req.Enabled, Headers: req.Headers, DisabledTools: req.DisabledTools,
+	}
+	if req.Instructions != nil {
+		srv.Instructions = *req.Instructions
+		srv.InstructionsSet = true
+	}
+	return srv
+}
+
 func (s *Server) handleAdminCreateMcpServer(w http.ResponseWriter, r *http.Request) {
 	var req mcpServerRequest
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	srv, err := s.Store.CreateMcpServer(&store.McpServer{
-		Name: req.Name, Transport: req.Transport, Auth: req.Auth, URL: req.URL,
-		Command: req.Command, Args: req.Args, Env: req.Env,
-		Enabled: req.Enabled, Headers: req.Headers,
-	})
+	srv, err := s.Store.CreateMcpServer(mcpServerFromRequest(&req))
 	if err != nil {
 		mcpErrorResponse(w, err, "Failed to create MCP server")
 		return
@@ -75,11 +89,7 @@ func (s *Server) handleAdminUpdateMcpServer(w http.ResponseWriter, r *http.Reque
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	srv, err := s.Store.UpdateMcpServer(id, &store.McpServer{
-		Name: req.Name, Transport: req.Transport, Auth: req.Auth, URL: req.URL,
-		Command: req.Command, Args: req.Args, Env: req.Env,
-		Enabled: req.Enabled, Headers: req.Headers,
-	})
+	srv, err := s.Store.UpdateMcpServer(id, mcpServerFromRequest(&req))
 	if err != nil {
 		mcpErrorResponse(w, err, "Failed to update MCP server")
 		return
