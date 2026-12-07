@@ -81,6 +81,9 @@ type Server struct {
 	mcpDefs    []ai.ToolDefinition
 	mcpRefs    map[string]mcpToolRef
 	mcpExpiry  time.Time
+	// oauthFlows tracks in-flight MCP OAuth login flows (see mcp_oauth.go).
+	// Zero-value usable; maps initialize lazily.
+	oauthFlows oauthFlowRegistry
 }
 
 func New(st *store.Store, cfg *config.Config) *Server {
@@ -267,6 +270,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/admin/mcp-servers/{id}", s.adminRoute(s.handleAdminUpdateMcpServer))
 	mux.HandleFunc("DELETE /api/admin/mcp-servers/{id}", s.adminRoute(s.handleAdminDeleteMcpServer))
 	mux.HandleFunc("POST /api/admin/mcp-servers/{id}/test", s.adminRoute(s.handleAdminTestMcpServer))
+	// MCP OAuth browser login flow (see mcp_oauth.go). The callback is
+	// deliberately public (browser redirect, no bearer available there); it
+	// is gated by the unguessable per-flow state parameter instead.
+	mux.HandleFunc("POST /api/admin/mcp-servers/{id}/oauth/login", s.adminRoute(s.handleMcpOAuthLogin))
+	mux.HandleFunc("GET /api/admin/mcp-servers/{id}/oauth/status", s.adminRoute(s.handleMcpOAuthStatus))
+	mux.HandleFunc("POST /api/admin/mcp-servers/{id}/oauth/disconnect", s.adminRoute(s.handleMcpOAuthDisconnect))
+	mux.HandleFunc("GET /api/admin/mcp-servers/{id}/oauth/callback", s.handleMcpOAuthCallback)
 
 	// User memories (owner-scoped management UI)
 	mux.HandleFunc("GET /api/memories", s.withAuth(s.handleListMemories))

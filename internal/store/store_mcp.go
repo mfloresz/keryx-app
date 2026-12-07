@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -19,28 +20,65 @@ const (
 	McpTransportStdio = "stdio"
 )
 
+// Auth modes for HTTP MCP servers. OAuth servers obtain/refresh access
+// tokens through the authorization-code flow (DCR + PKCE) instead of static
+// headers; the resulting state lives encrypted in McpOAuthState.
+const (
+	McpAuthNone  = "none"
+	McpAuthOAuth = "oauth"
+)
+
+// McpAuthOf normalizes a requested auth mode: anything other than "oauth"
+// is the default static-header authentication.
+func McpAuthOf(auth string) string {
+	if auth == McpAuthOAuth {
+		return McpAuthOAuth
+	}
+	return McpAuthNone
+}
+
 type McpServer struct {
 	ID        string            `json:"id"`
 	Name      string            `json:"name"`
 	Transport string            `json:"transport"` // "http" (default) | "stdio"
+	Auth      string            `json:"auth"`      // "none" (default) | "oauth"
 	URL       string            `json:"url"`
 	Command   string            `json:"command,omitempty"`
 	Args      []string          `json:"args,omitempty"`
 	Enabled   bool              `json:"enabled"`
 	Headers   map[string]string `json:"-"` // decrypted, internal use only
 	Env       map[string]string `json:"-"` // decrypted, internal use only
+	// OAuthConnected reports whether an OAuth state blob is stored (the
+	// tokens themselves are only available via GetMcpOAuthState).
+	OAuthConnected bool `json:"-"`
 }
 
 type McpServerInfo struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Transport   string   `json:"transport"`
-	URL         string   `json:"url,omitempty"`
-	Command     string   `json:"command,omitempty"`
-	Args        []string `json:"args,omitempty"`
-	Enabled     bool     `json:"enabled"`
-	HeaderNames []string `json:"headerNames,omitempty"`
-	EnvNames    []string `json:"envNames,omitempty"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Transport      string   `json:"transport"`
+	Auth           string   `json:"auth"`
+	URL            string   `json:"url,omitempty"`
+	Command        string   `json:"command,omitempty"`
+	Args           []string `json:"args,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	HeaderNames    []string `json:"headerNames,omitempty"`
+	EnvNames       []string `json:"envNames,omitempty"`
+	OAuthConnected bool     `json:"oauthConnected"`
+}
+
+// McpOAuthState is the encrypted per-server OAuth client+token state. It is
+// never part of McpServerInfo; only OAuthConnected leaks its existence.
+type McpOAuthState struct {
+	ClientID     string    `json:"client_id"`
+	ClientSecret string    `json:"client_secret,omitempty"`
+	AuthURL      string    `json:"auth_url,omitempty"`
+	TokenURL     string    `json:"token_url,omitempty"`
+	AuthStyle    int       `json:"auth_style,omitempty"`
+	RedirectURL  string    `json:"redirect_url,omitempty"`
+	AccessToken  string    `json:"access_token"`
+	RefreshToken string    `json:"refresh_token,omitempty"`
+	Expiry       time.Time `json:"expiry,omitempty"`
 }
 
 // McpTransportOf normalizes a stored/requested transport value: anything
@@ -71,6 +109,8 @@ func (s *Store) ensureMcpServersCollection() (*core.Collection, error) {
 	// per-transport requirement is enforced by validateMcpServer.
 	c.Fields.Add(&core.TextField{Name: "url", Max: 1000})
 	c.Fields.Add(&core.TextField{Name: "transport", Max: 20})
+	c.Fields.Add(&core.TextField{Name: "auth", Max: 20})
+	c.Fields.Add(&core.TextField{Name: "oauth_encrypted", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "command", Max: 1000})
 	c.Fields.Add(&core.TextField{Name: "args", Max: maxLongTextChars})
 	c.Fields.Add(&core.BoolField{Name: "enabled"})
@@ -90,6 +130,12 @@ func (s *Store) ensureMcpServersCollection() (*core.Collection, error) {
 // validateMcpServer.
 func (s *Store) migrateMcpServersCollection(c *core.Collection) error {
 	if err := s.ensureField(c, &core.TextField{Name: "transport", Max: 20}); err != nil {
+		return err
+	}
+	if err := s.ensureField(c, &core.TextField{Name: "auth", Max: 20}); err != nil {
+		return err
+	}
+	if err := s.ensureField(c, &core.TextField{Name: "oauth_encrypted", Max: maxLongTextChars}); err != nil {
 		return err
 	}
 	if err := s.ensureField(c, &core.TextField{Name: "command", Max: 1000}); err != nil {
@@ -130,15 +176,17 @@ func (s *Store) mcpHeadersDecrypted(r *core.Record) map[string]string {
 
 func mcpFromRecord(s *Store, r *core.Record) *McpServer {
 	return &McpServer{
-		ID:        r.Id,
-		Name:      r.GetString("name"),
-		Transport: McpTransportOf(r.GetString("transport")),
-		URL:       r.GetString("url"),
-		Command:   r.GetString("command"),
-		Args:      recordStringSlice(r, "args"),
-		Enabled:   r.GetBool("enabled"),
-		Headers:   s.mcpHeadersDecrypted(r),
-		Env:       s.mcpMapDecrypted(r, "env_encrypted"),
+		ID:             r.Id,
+		Name:           r.GetString("name"),
+		Transport:      McpTransportOf(r.GetString("transport")),
+		Auth:           McpAuthOf(r.GetString("auth")),
+		URL:            r.GetString("url"),
+		Command:        r.GetString("command"),
+		Args:           recordStringSlice(r, "args"),
+		Enabled:        r.GetBool("enabled"),
+		Headers:        s.mcpHeadersDecrypted(r),
+		Env:            s.mcpMapDecrypted(r, "env_encrypted"),
+		OAuthConnected: r.GetString("oauth_encrypted") != "",
 	}
 }
 
@@ -152,8 +200,9 @@ func (m *McpServer) Info() McpServerInfo {
 		envNames = append(envNames, k)
 	}
 	info := McpServerInfo{
-		ID: m.ID, Name: m.Name, Transport: McpTransportOf(m.Transport),
+		ID: m.ID, Name: m.Name, Transport: McpTransportOf(m.Transport), Auth: McpAuthOf(m.Auth),
 		URL: m.URL, Enabled: m.Enabled, HeaderNames: names, EnvNames: envNames,
+		OAuthConnected: m.OAuthConnected,
 	}
 	if info.Transport == McpTransportStdio {
 		info.Command = m.Command
@@ -173,7 +222,13 @@ func validateMcpServer(srv *McpServer) error {
 	srv.URL = strings.TrimSpace(srv.URL)
 	srv.Command = strings.TrimSpace(srv.Command)
 	srv.Transport = McpTransportOf(srv.Transport)
+	srv.Auth = McpAuthOf(srv.Auth)
 	if srv.Name == "" || len(srv.Name) > 80 {
+		return ErrInvalid
+	}
+	// OAuth is an HTTP-transport concept (browser redirect flow); stdio
+	// servers authenticate through their environment instead.
+	if srv.Auth == McpAuthOAuth && srv.Transport == McpTransportStdio {
 		return ErrInvalid
 	}
 	if srv.Transport == McpTransportStdio {
@@ -236,6 +291,7 @@ func (s *Store) setMcpHeaders(record *core.Record, headers map[string]string) er
 // servers carry no URL.
 func setMcpServerFields(record *core.Record, srv *McpServer) error {
 	record.Set("transport", McpTransportOf(srv.Transport))
+	record.Set("auth", McpAuthOf(srv.Auth))
 	if McpTransportOf(srv.Transport) == McpTransportStdio {
 		record.Set("url", "")
 		record.Set("command", srv.Command)
@@ -316,7 +372,8 @@ func (s *Store) UpdateMcpServer(id string, srv *McpServer) (*McpServer, error) {
 	}
 	// An empty transport keeps the stored one (older clients that only send
 	// url/enabled must not clobber a stdio server into an HTTP one), along
-	// with its command/args when the update does not provide them.
+	// with its command/args when the update does not provide them. Same for
+	// an empty auth mode.
 	if srv.Transport == "" {
 		srv.Transport = McpTransportOf(record.GetString("transport"))
 		if srv.Transport == McpTransportStdio && srv.Command == "" {
@@ -325,6 +382,9 @@ func (s *Store) UpdateMcpServer(id string, srv *McpServer) (*McpServer, error) {
 				srv.Args = recordStringSlice(record, "args")
 			}
 		}
+	}
+	if srv.Auth == "" {
+		srv.Auth = McpAuthOf(record.GetString("auth"))
 	}
 	if err := validateMcpServer(srv); err != nil {
 		return nil, err
@@ -352,10 +412,64 @@ func (s *Store) UpdateMcpServer(id string, srv *McpServer) (*McpServer, error) {
 	} else if err := s.setMcpMap(record, "env_encrypted", nil); err != nil {
 		return nil, err
 	}
+	// Switching auth off ("none" explicitly requested) discards any stored
+	// OAuth state so stale tokens do not linger.
+	if McpAuthOf(srv.Auth) != McpAuthOAuth {
+		record.Set("oauth_encrypted", "")
+	}
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}
 	return mcpFromRecord(s, record), nil
+}
+
+// GetMcpOAuthState returns the decrypted OAuth state for a server, or
+// (nil, nil) when the server has never completed an OAuth login (or was
+// disconnected).
+func (s *Store) GetMcpOAuthState(serverID string) (*McpOAuthState, error) {
+	record, err := s.App.FindRecordById(McpServersCollection, serverID)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	enc := record.GetString("oauth_encrypted")
+	if enc == "" || s.Encryptor == nil {
+		return nil, nil
+	}
+	plain, err := s.Encryptor.Decrypt(enc)
+	if err != nil || plain == "" {
+		return nil, nil
+	}
+	var state McpOAuthState
+	if err := json.Unmarshal([]byte(plain), &state); err != nil {
+		return nil, nil
+	}
+	return &state, nil
+}
+
+// SetMcpOAuthState replaces the encrypted OAuth state for a server. A nil
+// state clears it (disconnect).
+func (s *Store) SetMcpOAuthState(serverID string, state *McpOAuthState) error {
+	record, err := s.App.FindRecordById(McpServersCollection, serverID)
+	if err != nil {
+		return ErrNotFound
+	}
+	if state == nil {
+		record.Set("oauth_encrypted", "")
+		return s.App.Save(record)
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if s.Encryptor == nil {
+		return fmt.Errorf("encryptor unavailable")
+	}
+	enc, err := s.Encryptor.Encrypt(string(raw))
+	if err != nil {
+		return fmt.Errorf("encrypt mcp oauth state: %w", err)
+	}
+	record.Set("oauth_encrypted", enc)
+	return s.App.Save(record)
 }
 
 func (s *Store) DeleteMcpServer(id string) error {

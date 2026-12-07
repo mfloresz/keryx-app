@@ -42,12 +42,17 @@ func sanitizeMcpToolName(server, tool string) string {
 }
 
 // mcpClientConfig builds the transport config for a registered server:
-// streamable HTTP (URL + headers) or a local stdio command.
-func mcpClientConfig(srv store.McpServer) mcp.Config {
+// streamable HTTP (URL + headers, plus the OAuth handler when the server
+// uses OAuth auth) or a local stdio command.
+func (s *Server) mcpClientConfig(srv store.McpServer) mcp.Config {
 	if store.McpTransportOf(srv.Transport) == store.McpTransportStdio {
 		return mcp.Config{Command: srv.Command, Args: srv.Args, Env: srv.Env}
 	}
-	return mcp.Config{URL: srv.URL, Headers: srv.Headers}
+	cfg := mcp.Config{URL: srv.URL, Headers: srv.Headers}
+	if store.McpAuthOf(srv.Auth) == store.McpAuthOAuth {
+		cfg.OAuthHandler = s.mcpOAuthHandler(srv, s.mcpOAuthRedirectURLFor(srv))
+	}
+	return cfg
 }
 
 // mcpClientFor returns the cached client for a server (created on miss).
@@ -60,7 +65,7 @@ func (s *Server) mcpClientFor(srv store.McpServer) *mcp.Client {
 	if c, ok := s.mcpClients[srv.ID]; ok {
 		return c
 	}
-	c := mcp.NewClientFromConfig(mcpClientConfig(srv))
+	c := mcp.NewClientFromConfig(s.mcpClientConfig(srv))
 	s.mcpClients[srv.ID] = c
 	return c
 }

@@ -1,0 +1,482 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+	"golang.org/x/oauth2"
+
+	"keryx-server/internal/mcp"
+	"keryx-server/internal/store"
+)
+
+// MCP OAuth (authorization-code flow with dynamic client registration, as
+// required e.g. by Krea): the MCP SDK's AuthorizationCodeHandler owns
+// discovery (protected-resource + authorization-server metadata), DCR, PKCE
+// and token exchange. Keryx owns persistence — client registration and
+// tokens (including refresh rotations) are stored encrypted per server —
+// and the browser leg: a login flow started by an admin parks the SDK's
+// fetcher until the authorization server redirects the browser to the
+// public callback endpoint, which validates the SDK-generated state and
+// hands the code to the parked fetcher.
+
+// --- Pending flow registry ---
+
+const oauthFlowTTL = 15 * time.Minute
+
+type oauthFlowOutcome struct {
+	result *sdkauth.AuthorizationResult
+	err    error
+}
+
+type oauthFlow struct {
+	serverID  string
+	createdAt time.Time
+
+	done chan oauthFlowOutcome
+
+	mu        sync.Mutex
+	authURL   string
+	state     string
+	delivered bool
+	finished  bool
+	errMsg    string
+}
+
+func (f *oauthFlow) alive() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.finished && time.Since(f.createdAt) < oauthFlowTTL
+}
+
+func (f *oauthFlow) setURL(u string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.authURL = u
+	if parsed, err := url.Parse(u); err == nil {
+		f.state = parsed.Query().Get("state")
+	}
+}
+
+func (f *oauthFlow) snapshot() (authURL, state, errMsg string, finished bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.authURL, f.state, f.errMsg, f.finished
+}
+
+// deliver hands the callback outcome to the parked fetcher exactly once.
+func (f *oauthFlow) deliver(out oauthFlowOutcome) bool {
+	f.mu.Lock()
+	if f.delivered || f.finished {
+		f.mu.Unlock()
+		return false
+	}
+	f.delivered = true
+	f.mu.Unlock()
+	select {
+	case f.done <- out:
+		return true
+	default:
+		return false
+	}
+}
+
+type oauthFlowRegistry struct {
+	mu    sync.Mutex
+	flows map[string]*oauthFlow
+}
+
+func (r *oauthFlowRegistry) begin(serverID string) (*oauthFlow, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.flows == nil {
+		r.flows = make(map[string]*oauthFlow)
+	}
+	if existing := r.flows[serverID]; existing != nil && existing.alive() {
+		return existing, false
+	}
+	f := &oauthFlow{
+		serverID:  serverID,
+		createdAt: time.Now(),
+		done:      make(chan oauthFlowOutcome, 1),
+	}
+	r.flows[serverID] = f
+	return f, true
+}
+
+func (r *oauthFlowRegistry) pending(serverID string) *oauthFlow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f := r.flows[serverID]
+	if f == nil || !f.alive() {
+		return nil
+	}
+	return f
+}
+
+// last returns the most recent flow for a server, finished or not, so the
+// status endpoint can surface the outcome of the last attempt. Finished
+// flows stay in the map (bounded by server count) until begin replaces them.
+func (r *oauthFlowRegistry) last(serverID string) *oauthFlow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.flows[serverID]
+}
+
+// finish marks a flow completed (success err==nil or failure) and removes
+// it from the pending map if it is still the current flow for the server.
+func (r *oauthFlowRegistry) finish(f *oauthFlow, err error) {
+	f.mu.Lock()
+	f.finished = true
+	if err != nil {
+		f.errMsg = err.Error()
+	}
+	f.mu.Unlock()
+	r.mu.Lock()
+	if r.flows[f.serverID] == f {
+		delete(r.flows, f.serverID)
+	}
+	r.mu.Unlock()
+}
+
+// mcpOAuthFetcher is the SDK fetcher for one server: it only parks when an
+// admin explicitly started a login flow. Unattended connects (chat runs)
+// have no pending flow, so they fail fast with a login hint instead of
+// blocking a model run waiting for a browser that will never come.
+func (s *Server) mcpOAuthFetcher(serverID string) sdkauth.AuthorizationCodeFetcher {
+	return func(ctx context.Context, args *sdkauth.AuthorizationArgs) (*sdkauth.AuthorizationResult, error) {
+		flow := s.oauthFlows.pending(serverID)
+		if flow == nil {
+			return nil, fmt.Errorf("mcp oauth login required: an admin must complete the sign-in flow for this server first")
+		}
+		flow.setURL(args.URL)
+		select {
+		case out := <-flow.done:
+			return out.result, out.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// --- Token persistence ---
+
+// persistingTokenSource wraps an oauth2.TokenSource and saves the token
+// (including refresh rotations) whenever it changes.
+type persistingTokenSource struct {
+	mu          sync.Mutex
+	underlying  oauth2.TokenSource
+	save        func(*oauth2.Token) error
+	lastAccess  string
+	lastRefresh string
+}
+
+func (p *persistingTokenSource) Token() (*oauth2.Token, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	tok, err := p.underlying.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok.AccessToken != p.lastAccess || tok.RefreshToken != p.lastRefresh {
+		if sErr := p.save(tok); sErr != nil {
+			// Keep serving the token; the next Token() call retries the
+			// save because `last` is only advanced on success.
+			slog.Warn("mcp oauth: failed to persist refreshed token", "error", sErr)
+		} else {
+			p.lastAccess = tok.AccessToken
+			p.lastRefresh = tok.RefreshToken
+		}
+	}
+	return tok, nil
+}
+
+func (s *Server) mcpOAuthSaver(serverID, redirectURL string, ocfg *oauth2.Config) func(*oauth2.Token) error {
+	return func(tok *oauth2.Token) error {
+		return s.Store.SetMcpOAuthState(serverID, &store.McpOAuthState{
+			ClientID:     ocfg.ClientID,
+			ClientSecret: ocfg.ClientSecret,
+			AuthURL:      ocfg.Endpoint.AuthURL,
+			TokenURL:     ocfg.Endpoint.TokenURL,
+			AuthStyle:    int(ocfg.Endpoint.AuthStyle),
+			RedirectURL:  redirectURL,
+			AccessToken:  tok.AccessToken,
+			RefreshToken: tok.RefreshToken,
+			Expiry:       tok.Expiry,
+		})
+	}
+}
+
+// mcpOAuthHandler builds the SDK authorization-code handler for a server.
+// When a refresh token is already stored, it is injected as the initial
+// token source so connects refresh silently and never trigger the browser
+// fetcher; the fetcher only parks for flows an admin started explicitly.
+func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkauth.OAuthHandler {
+	hcfg := &sdkauth.AuthorizationCodeHandlerConfig{
+		DynamicClientRegistrationConfig: &sdkauth.DynamicClientRegistrationConfig{
+			Metadata: &oauthex.ClientRegistrationMetadata{
+				RedirectURIs:  []string{redirectURL},
+				GrantTypes:    []string{"authorization_code", "refresh_token"},
+				ResponseTypes: []string{"code"},
+				ClientName:    "Keryx",
+			},
+		},
+		RedirectURL:              redirectURL,
+		RequestRefreshToken:      true,
+		AuthorizationCodeFetcher: s.mcpOAuthFetcher(srv.ID),
+		NewTokenSource: func(ctx context.Context, ocfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
+			save := s.mcpOAuthSaver(srv.ID, redirectURL, ocfg)
+			if err := save(tok); err != nil {
+				slog.Warn("mcp oauth: failed to persist token after exchange", "server", srv.ID, "error", err)
+			}
+			return &persistingTokenSource{
+				underlying:  ocfg.TokenSource(ctx, tok),
+				save:        save,
+				lastAccess:  tok.AccessToken,
+				lastRefresh: tok.RefreshToken,
+			}, nil
+		},
+	}
+
+	if stored, _ := s.Store.GetMcpOAuthState(srv.ID); stored != nil && stored.RefreshToken != "" {
+		ocfg := &oauth2.Config{
+			ClientID:     stored.ClientID,
+			ClientSecret: stored.ClientSecret,
+			Endpoint: oauth2.Endpoint{
+				AuthURL:   stored.AuthURL,
+				TokenURL:  stored.TokenURL,
+				AuthStyle: oauth2.AuthStyle(stored.AuthStyle),
+			},
+		}
+		storedTok := &oauth2.Token{
+			AccessToken:  stored.AccessToken,
+			TokenType:    "Bearer",
+			RefreshToken: stored.RefreshToken,
+			Expiry:       stored.Expiry,
+		}
+		hcfg.InitialTokenSource = &persistingTokenSource{
+			underlying:  oauth2.ReuseTokenSource(storedTok, ocfg.TokenSource(context.Background(), storedTok)),
+			save:        s.mcpOAuthSaver(srv.ID, redirectURL, ocfg),
+			lastAccess:  stored.AccessToken,
+			lastRefresh: stored.RefreshToken,
+		}
+	}
+
+	handler, err := sdkauth.NewAuthorizationCodeHandler(hcfg)
+	if err != nil {
+		slog.Warn("mcp oauth: failed to build handler", "server", srv.ID, "error", err)
+		return nil
+	}
+	return handler
+}
+
+func mcpOAuthCallbackPath(serverID string) string {
+	return "/api/admin/mcp-servers/" + serverID + "/oauth/callback"
+}
+
+// mcpOAuthRedirectURLFor resolves the redirect URL for unattended connects:
+// the one persisted at login time wins; otherwise APP_BASE_URL; otherwise a
+// loopback placeholder (only used if a full browser flow is somehow
+// triggered without an explicit login, which the fetcher refuses).
+func (s *Server) mcpOAuthRedirectURLFor(srv store.McpServer) string {
+	if stored, _ := s.Store.GetMcpOAuthState(srv.ID); stored != nil && stored.RedirectURL != "" {
+		return stored.RedirectURL
+	}
+	base := strings.TrimSuffix(s.Cfg.AppBaseURL, "/")
+	if base == "" {
+		base = "http://127.0.0.1:8080"
+	}
+	return base + mcpOAuthCallbackPath(srv.ID)
+}
+
+// mcpOAuthRedirectURLFromRequest resolves the redirect URL for a login
+// started from the admin UI: APP_BASE_URL when configured, else the public
+// origin of the current request (admins open Keryx at its public URL).
+func (s *Server) mcpOAuthRedirectURLFromRequest(r *http.Request, srv store.McpServer) string {
+	if base := strings.TrimSuffix(s.Cfg.AppBaseURL, "/"); base != "" {
+		return base + mcpOAuthCallbackPath(srv.ID)
+	}
+	scheme := "http"
+	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + mcpOAuthCallbackPath(srv.ID)
+}
+
+// --- Login driver ---
+
+func (s *Server) runMcpOAuthLogin(srv store.McpServer, redirectURL string, flow *oauthFlow) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	cfg := mcp.Config{
+		URL:          srv.URL,
+		Headers:      srv.Headers,
+		OAuthHandler: s.mcpOAuthHandler(srv, redirectURL),
+	}
+	client := mcp.NewClientFromConfig(cfg)
+	defer client.Close()
+	_, err := client.ListTools(ctx)
+	s.oauthFlows.finish(flow, err)
+	if err == nil {
+		// Rebuild cached clients so they pick up the stored token as their
+		// initial token source.
+		s.invalidateMcpCache()
+		slog.Info("mcp oauth login succeeded", "server", srv.ID)
+	} else {
+		slog.Warn("mcp oauth login failed", "server", srv.ID, "error", err)
+	}
+}
+
+func (s *Server) findMcpServerForOAuth(w http.ResponseWriter, r *http.Request) (*store.McpServer, bool) {
+	id := r.PathValue("id")
+	servers, err := s.Store.ListMcpServers()
+	if err != nil {
+		internalError(w, r, "Failed to load MCP servers", err)
+		return nil, false
+	}
+	for i := range servers {
+		if servers[i].ID == id {
+			if store.McpTransportOf(servers[i].Transport) != store.McpTransportHTTP || store.McpAuthOf(servers[i].Auth) != store.McpAuthOAuth {
+				errorResponse(w, "MCP server is not configured for OAuth over HTTP", http.StatusBadRequest)
+				return nil, false
+			}
+			return &servers[i], true
+		}
+	}
+	errorResponse(w, "MCP server not found", http.StatusNotFound)
+	return nil, false
+}
+
+func (s *Server) mcpOAuthConnected(serverID string) bool {
+	st, _ := s.Store.GetMcpOAuthState(serverID)
+	return st != nil && st.RefreshToken != ""
+}
+
+// handleMcpOAuthLogin starts (or returns the in-flight) browser sign-in
+// flow and answers with the authorization URL once discovery+DCR produced
+// it. Poll handleMcpOAuthStatus for completion.
+func (s *Server) handleMcpOAuthLogin(w http.ResponseWriter, r *http.Request) {
+	srv, ok := s.findMcpServerForOAuth(w, r)
+	if !ok {
+		return
+	}
+	if s.mcpOAuthConnected(srv.ID) {
+		jsonResponse(w, map[string]any{"connected": true}, http.StatusOK)
+		return
+	}
+	flow, created := s.oauthFlows.begin(srv.ID)
+	if created {
+		go s.runMcpOAuthLogin(*srv, s.mcpOAuthRedirectURLFromRequest(r, *srv), flow)
+	}
+	auditLog(r, "mcp_server.oauth_login_start", srv.ID, "name", srv.Name)
+	// Discovery + DCR usually take a moment; wait briefly for the URL so a
+	// typical curl/UI caller gets it in one round trip.
+	deadline := time.Now().Add(8 * time.Second)
+	authURL := ""
+	var errMsg string
+	var finished bool
+	for time.Now().Before(deadline) {
+		authURL, _, errMsg, finished = flow.snapshot()
+		if authURL != "" || finished {
+			if finished && errMsg != "" && authURL == "" {
+				errorResponse(w, "OAuth flow failed: "+errMsg, http.StatusBadGateway)
+				return
+			}
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	jsonResponse(w, map[string]any{
+		"connected":        false,
+		"pending":          true,
+		"authorizationUrl": authURL,
+	}, http.StatusOK)
+}
+
+func (s *Server) handleMcpOAuthStatus(w http.ResponseWriter, r *http.Request) {
+	srv, ok := s.findMcpServerForOAuth(w, r)
+	if !ok {
+		return
+	}
+	resp := map[string]any{
+		"auth":           store.McpAuthOAuth,
+		"oauthConnected": s.mcpOAuthConnected(srv.ID),
+		"pending":        false,
+	}
+	if flow := s.oauthFlows.pending(srv.ID); flow != nil {
+		authURL, _, _, _ := flow.snapshot()
+		resp["pending"] = true
+		resp["authorizationUrl"] = authURL
+	} else if flow := s.oauthFlows.last(srv.ID); flow != nil {
+		if _, _, errMsg, finished := flow.snapshot(); finished && errMsg != "" {
+			resp["error"] = errMsg
+		}
+	}
+	jsonResponse(w, resp, http.StatusOK)
+}
+
+func (s *Server) handleMcpOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
+	srv, ok := s.findMcpServerForOAuth(w, r)
+	if !ok {
+		return
+	}
+	if flow := s.oauthFlows.pending(srv.ID); flow != nil {
+		flow.deliver(oauthFlowOutcome{err: errors.New("oauth login cancelled by admin")})
+		s.oauthFlows.finish(flow, errors.New("oauth login cancelled by admin"))
+	}
+	if err := s.Store.SetMcpOAuthState(srv.ID, nil); err != nil {
+		internalError(w, r, "Failed to clear OAuth state", err)
+		return
+	}
+	s.invalidateMcpCache()
+	auditLog(r, "mcp_server.oauth_disconnect", srv.ID, "name", srv.Name)
+	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
+}
+
+// handleMcpOAuthCallback is the public redirect target registered with the
+// authorization server. The SDK-generated state parameter is the credential
+// here (unguessable, single-use, short-lived), so the route deliberately
+// sits outside admin bearer auth.
+func (s *Server) handleMcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	serverID := r.PathValue("id")
+	q := r.URL.Query()
+	flow := s.oauthFlows.pending(serverID)
+	if flow == nil {
+		http.Error(w, "Keryx: no pending OAuth login for this server. Start the connection from Admin → MCP servers again.", http.StatusConflict)
+		return
+	}
+	_, expectedState, _, _ := flow.snapshot()
+	if expectedState != "" && q.Get("state") != expectedState {
+		http.Error(w, "Keryx: OAuth state mismatch. Start the connection from Admin again.", http.StatusBadRequest)
+		return
+	}
+	if errParam := q.Get("error"); errParam != "" {
+		flow.deliver(oauthFlowOutcome{err: fmt.Errorf("authorization server returned error: %s", errParam)})
+		http.Error(w, "Keryx: sign-in was cancelled or denied. You can close this tab and retry from Admin.", http.StatusBadRequest)
+		return
+	}
+	code := q.Get("code")
+	if code == "" {
+		http.Error(w, "Keryx: missing authorization code.", http.StatusBadRequest)
+		return
+	}
+	if !flow.deliver(oauthFlowOutcome{result: &sdkauth.AuthorizationResult{
+		Code:  code,
+		State: q.Get("state"),
+		Iss:   q.Get("iss"),
+	}}) {
+		http.Error(w, "Keryx: this sign-in was already completed. You can close this tab.", http.StatusConflict)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte("<!doctype html><html><body style=\"font-family:system-ui;padding:2rem\"><h1>Keryx</h1><p>Connected. You can close this tab and return to Keryx.</p></body></html>"))
+}

@@ -14,6 +14,7 @@ import (
 type mcpServerRequest struct {
 	Name      string            `json:"name"`
 	Transport string            `json:"transport"`
+	Auth      string            `json:"auth"`
 	URL       string            `json:"url"`
 	Command   string            `json:"command"`
 	Args      []string          `json:"args"`
@@ -54,7 +55,7 @@ func (s *Server) handleAdminCreateMcpServer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	srv, err := s.Store.CreateMcpServer(&store.McpServer{
-		Name: req.Name, Transport: req.Transport, URL: req.URL,
+		Name: req.Name, Transport: req.Transport, Auth: req.Auth, URL: req.URL,
 		Command: req.Command, Args: req.Args, Env: req.Env,
 		Enabled: req.Enabled, Headers: req.Headers,
 	})
@@ -75,7 +76,7 @@ func (s *Server) handleAdminUpdateMcpServer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	srv, err := s.Store.UpdateMcpServer(id, &store.McpServer{
-		Name: req.Name, Transport: req.Transport, URL: req.URL,
+		Name: req.Name, Transport: req.Transport, Auth: req.Auth, URL: req.URL,
 		Command: req.Command, Args: req.Args, Env: req.Env,
 		Enabled: req.Enabled, Headers: req.Headers,
 	})
@@ -118,7 +119,7 @@ func (s *Server) handleAdminTestMcpServer(w http.ResponseWriter, r *http.Request
 		errorResponse(w, "MCP server not found", http.StatusNotFound)
 		return
 	}
-	client := mcp.NewClientFromConfig(mcpClientConfig(*target))
+	client := mcp.NewClientFromConfig(s.mcpClientConfig(*target))
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()

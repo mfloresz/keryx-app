@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -45,12 +46,15 @@ type Annotations struct {
 // Config describes how to reach one MCP server. Exactly one transport is
 // selected: a non-empty Command means stdio (Command + Args + Env), otherwise
 // the streamable HTTP endpoint URL (with optional request Headers) is used.
+// OAuthHandler, when set, drives the OAuth flow for HTTP servers that
+// challenge with 401 (see the auth package of the SDK).
 type Config struct {
-	URL     string
-	Headers map[string]string
-	Command string
-	Args    []string
-	Env     map[string]string
+	URL          string
+	Headers      map[string]string
+	Command      string
+	Args         []string
+	Env          map[string]string
+	OAuthHandler sdkauth.OAuthHandler
 }
 
 // Client talks to one MCP server. Safe for concurrent use. The session is
@@ -149,8 +153,9 @@ func (c *Client) ensureSession(ctx context.Context) (*sdkmcp.ClientSession, erro
 		transport = &sdkmcp.CommandTransport{Command: cmd}
 	} else {
 		transport = &sdkmcp.StreamableClientTransport{
-			Endpoint:   c.cfg.URL,
-			HTTPClient: c.httpClient(),
+			Endpoint:     c.cfg.URL,
+			HTTPClient:   c.httpClient(),
+			OAuthHandler: c.cfg.OAuthHandler,
 			// Keryx is purely request/response: no standalone SSE stream,
 			// and no transport-level reconnect retries (the previous
 			// client never retried POSTs either).

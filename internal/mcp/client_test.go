@@ -8,10 +8,12 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/oauth2"
 )
 
 // fakeSdkServer is a real MCP server (official SDK) with one destructive
@@ -140,6 +142,72 @@ func TestMcpClientStdio(t *testing.T) {
 	}
 	if !strings.Contains(out, "echoed: hello") {
 		t.Fatalf("output = %q", out)
+	}
+}
+
+// fakeOAuthHandler mimics an SDK OAuthHandler whose token becomes available
+// only after Authorize runs (the transport's 401 -> Authorize -> retry path).
+type fakeOAuthHandler struct {
+	mu         sync.Mutex
+	token      string
+	authorizeN int
+}
+
+func (h *fakeOAuthHandler) TokenSource(context.Context) (oauth2.TokenSource, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.token == "" {
+		return nil, nil
+	}
+	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: h.token}), nil
+}
+
+func (h *fakeOAuthHandler) Authorize(_ context.Context, _ *http.Request, resp *http.Response) error {
+	defer resp.Body.Close()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.authorizeN++
+	h.token = "tok123"
+	return nil
+}
+
+func TestMcpClientOAuthAuthorizeRetry(t *testing.T) {
+	srv := fakeSdkServer()
+	inner := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return srv }, &sdkmcp.StreamableHTTPOptions{JSONResponse: true})
+	sawAuth := false
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer tok123" {
+			sawAuth = true
+		} else {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="test"`)
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+
+	handler := &fakeOAuthHandler{}
+	client := NewClientFromConfig(Config{URL: ts.URL, OAuthHandler: handler})
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	tools, err := client.ListTools(ctx)
+	if err != nil {
+		t.Fatalf("ListTools with OAuth authorize retry: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "echo" {
+		t.Fatalf("tools = %+v", tools)
+	}
+	handler.mu.Lock()
+	calls := handler.authorizeN
+	handler.mu.Unlock()
+	if calls != 1 {
+		t.Fatalf("Authorize called %d times, want 1", calls)
+	}
+	if !sawAuth {
+		t.Fatal("server never saw the authorized request")
 	}
 }
 
