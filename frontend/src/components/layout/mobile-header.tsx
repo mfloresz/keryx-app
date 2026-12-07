@@ -1,5 +1,6 @@
 import { useRouterState } from "@tanstack/react-router";
 
+import { AppIcon } from "#/components/layout/app-icon";
 import { SidebarTrigger } from "#/components/ui/sidebar";
 import { useChatStore } from "#/stores/chat";
 
@@ -22,6 +23,7 @@ export function MobileHeader() {
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 md:hidden">
       <SidebarTrigger className="-ml-1" />
+      <AppIcon className="size-7" />
       <span className="truncate text-sm font-medium">{title}</span>
     </header>
   );

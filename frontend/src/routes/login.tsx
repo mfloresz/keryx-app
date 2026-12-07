@@ -2,6 +2,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import * as React from "react";
 
 import { AuthShell } from "#/components/auth/auth-shell";
+import { AppIcon } from "#/components/layout/app-icon";
 import { Button } from "#/components/ui/button";
 import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
@@ -100,9 +101,12 @@ function LoginPage() {
         className="space-y-7"
       >
         <div className="space-y-2 text-center md:text-left">
-          <p className="text-xs font-semibold tracking-[0.32em] text-muted-foreground uppercase">
-            Keryx
-          </p>
+          <div className="flex items-center justify-center gap-2.5 md:justify-start">
+            <AppIcon className="size-8" />
+            <p className="text-xs font-semibold tracking-[0.32em] text-muted-foreground uppercase">
+              Keryx
+            </p>
+          </div>
           <h1 className="font-heading text-2xl font-semibold tracking-tight">
             {needsSetup ? t("auth.setup.title") : t("auth.login.welcome")}
           </h1>

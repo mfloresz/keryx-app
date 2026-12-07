@@ -19,6 +19,7 @@ import {
   AGENT_ICON_MAP,
   getAgentHeaderColor,
 } from "#/components/agents/agent-card";
+import { AppIcon } from "#/components/layout/app-icon";
 import { CommandPalette } from "#/components/layout/command-palette";
 import {
   getSidebarViewDestination,
@@ -345,6 +346,18 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
+        {sidebarState === "collapsed" && !isMobile ? (
+          <div className="flex items-center justify-center">
+            <AppIcon className="size-7" />
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 px-2 pt-0.5">
+            <AppIcon className="size-7" />
+            <span className="font-heading text-sm font-semibold tracking-tight">
+              Keryx
+            </span>
+          </div>
+        )}
         <SidebarViewToggle
           value={sidebarView}
           onValueChange={changeSidebarView}
