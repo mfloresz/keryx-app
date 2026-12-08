@@ -2,8 +2,6 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TooltipProvider } from "#/components/ui/tooltip";
-
 import {
   getSidebarViewDestination,
   getStoredSidebarView,
@@ -18,16 +16,14 @@ function renderToggle(
 ) {
   const onValueChange = vi.fn<(view: SidebarView) => void>();
   const utils = render(
-    <TooltipProvider>
-      <SidebarViewToggle
-        value="chat"
-        onValueChange={onValueChange}
-        chatLabel="Chat"
-        agentsLabel="Agents"
-        groupLabel="Sidebar view"
-        {...props}
-      />
-    </TooltipProvider>,
+    <SidebarViewToggle
+      value="chat"
+      onValueChange={onValueChange}
+      chatLabel="Chat"
+      agentsLabel="Agents"
+      groupLabel="Sidebar view"
+      {...props}
+    />,
   );
   return { onValueChange, ...utils };
 }
@@ -47,16 +43,6 @@ describe("SidebarViewToggle", () => {
 
     await user.click(chat);
     expect(onValueChange).toHaveBeenCalledWith("chat");
-  });
-
-  it("renders icon-only buttons with accessible names when collapsed", () => {
-    renderToggle({ collapsed: true, value: "agents" });
-
-    const chat = screen.getByRole("button", { name: "Chat" });
-    const agents = screen.getByRole("button", { name: "Agents" });
-    expect(chat).toHaveAttribute("aria-pressed", "false");
-    expect(agents).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("group", { name: "Sidebar view" })).toBeVisible();
   });
 });
 

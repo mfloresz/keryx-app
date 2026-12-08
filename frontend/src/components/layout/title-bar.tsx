@@ -25,7 +25,9 @@ export function TitleBar() {
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3 md:px-4">
-      <SidebarTrigger className="-ml-1" />
+      {/* Desktop collapse/expand lives at the top of the sidebar rail;
+          this trigger only opens the mobile sheet. */}
+      <SidebarTrigger className="-ml-1 md:hidden" />
       <AppIcon className="size-7 md:hidden" />
       <span
         className="min-w-0 flex-1 truncate text-sm font-medium"

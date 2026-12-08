@@ -19,8 +19,8 @@ import {
   AGENT_ICON_MAP,
   getAgentHeaderColor,
 } from "#/components/agents/agent-card";
-import { AppIcon } from "#/components/layout/app-icon";
 import { CommandPalette } from "#/components/layout/command-palette";
+import { SidebarRecentsPopover } from "#/components/layout/sidebar-recents-popover";
 import {
   getSidebarViewDestination,
   resolveInitialSidebarView,
@@ -59,6 +59,7 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarTrigger,
   useSidebar,
 } from "#/components/ui/sidebar";
 import { useI18n } from "#/i18n";
@@ -100,6 +101,7 @@ export function AppSidebar() {
   const routerState = useRouterState();
   const pathname = routerState.location.pathname;
   const { state: sidebarState, isMobile } = useSidebar();
+  const isCollapsed = sidebarState === "collapsed" && !isMobile;
   const [sidebarView, setSidebarView] = React.useState<SidebarView>(() =>
     resolveInitialSidebarView(pathname),
   );
@@ -242,6 +244,12 @@ export function AppSidebar() {
     [groups, activeSpaceId],
   );
 
+  // Most-recent-first flat list for the collapsed rail's recents popover.
+  const recentChats = React.useMemo(
+    () => visibleGroups.flatMap((group) => group.items),
+    [visibleGroups],
+  );
+
   const agentNameById = React.useMemo(() => {
     const map = new Map<string, string>();
     for (const agent of allAgents) map.set(agent.id, agent.name);
@@ -346,36 +354,37 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
-        {sidebarState === "collapsed" && !isMobile ? (
-          <div className="flex items-center justify-center">
-            <AppIcon className="size-7" />
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 px-2 pt-0.5">
-            <AppIcon className="size-7" />
-            <span className="font-heading text-sm font-semibold tracking-tight">
-              Keryx
-            </span>
-          </div>
+        <div
+          className={
+            isCollapsed
+              ? "flex items-center justify-center"
+              : "flex items-center px-2"
+          }
+        >
+          <SidebarTrigger />
+        </div>
+        {isCollapsed ? null : (
+          <SidebarViewToggle
+            value={sidebarView}
+            onValueChange={changeSidebarView}
+            chatLabel={t("sidebar.chats")}
+            agentsLabel={t("sidebar.agents")}
+            groupLabel={t("sidebar.viewLabel")}
+          />
         )}
-        <SidebarViewToggle
-          value={sidebarView}
-          onValueChange={changeSidebarView}
-          chatLabel={t("sidebar.chats")}
-          agentsLabel={t("sidebar.agents")}
-          groupLabel={t("sidebar.viewLabel")}
-          collapsed={sidebarState === "collapsed" && !isMobile}
-        />
         {sidebarView === "chat" ? (
           <SidebarMenu>
             <SidebarMenuItem>
               <SidebarMenuButton
                 size="lg"
+                className="group-data-[collapsible=icon]:justify-center"
                 onClick={() => void navigate({ to: "/" })}
                 tooltip={t("sidebar.newChat")}
               >
                 <PlusIcon className="size-4" />
-                <span className="font-medium">{t("sidebar.newChat")}</span>
+                {isCollapsed ? null : (
+                  <span className="font-medium">{t("sidebar.newChat")}</span>
+                )}
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>
@@ -384,7 +393,7 @@ export function AppSidebar() {
                 tooltip={t("sidebar.search")}
               >
                 <SearchIcon className="size-4" />
-                <span>{t("sidebar.search")}</span>
+                {isCollapsed ? null : <span>{t("sidebar.search")}</span>}
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
@@ -403,7 +412,7 @@ export function AppSidebar() {
                     tooltip={t("sidebar.projects")}
                   >
                     <FolderIcon className="size-4 opacity-70" />
-                    <span>{t("sidebar.projects")}</span>
+                    {isCollapsed ? null : <span>{t("sidebar.projects")}</span>}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               </SidebarMenu>
@@ -420,7 +429,9 @@ export function AppSidebar() {
                     tooltip={t("sidebar.manageAgents")}
                   >
                     <BotIcon className="size-4 opacity-70" />
-                    <span>{t("sidebar.manageAgents")}</span>
+                    {isCollapsed ? null : (
+                      <span>{t("sidebar.manageAgents")}</span>
+                    )}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
               </SidebarMenu>
@@ -428,7 +439,7 @@ export function AppSidebar() {
           </SidebarGroup>
         )}
 
-        {sidebarView === "agents" ? (
+        {sidebarView === "agents" && !isCollapsed ? (
           <ScrollArea className="min-h-0 flex-1">
             {visibleAgents.length > 0 ? (
               <SidebarGroup>
@@ -585,7 +596,23 @@ export function AppSidebar() {
           </ScrollArea>
         ) : null}
 
-        {sidebarView === "chat" ? (
+        {sidebarView === "chat" && isCollapsed ? (
+          <SidebarGroup>
+            <SidebarGroupContent className="flex justify-center">
+              <SidebarRecentsPopover
+                items={recentChats}
+                currentChatId={currentChatId}
+                title={t("sidebar.recentChats")}
+                emptyLabel={t("sidebar.noChats")}
+                onSelect={(id) =>
+                  void navigate({ to: "/chat/$id", params: { id } })
+                }
+              />
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ) : null}
+
+        {sidebarView === "chat" && !isCollapsed ? (
           <SidebarGroup className="min-h-0 flex-1">
             <SidebarGroupLabel>{t("sidebar.recentChats")}</SidebarGroupLabel>
             <SidebarGroupContent className="min-h-0 flex-1">
