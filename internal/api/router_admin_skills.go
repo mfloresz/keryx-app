@@ -19,13 +19,14 @@ import (
 	"keryx-server/internal/store"
 )
 
-// skillRequest is the create/update body for admin skill routes.
+// skillRequest is the create/update body for skill routes.
 type skillRequest struct {
 	Name         string   `json:"name"`
 	Description  string   `json:"description"`
 	Instructions string   `json:"instructions"`
 	AllowedTools []string `json:"allowedTools"`
 	Enabled      bool     `json:"enabled"`
+	Shared       bool     `json:"shared"`
 }
 
 // skillErrorResponse maps store sentinel errors to HTTP statuses.
@@ -50,10 +51,37 @@ type skillSummary struct {
 	AllowedTools []string `json:"allowedTools,omitempty"`
 }
 
-// handleListSkills returns the enabled skills for authenticated users (names
-// and descriptions only), so clients can offer pinning.
+// skillForRequest resolves the {id} skill for the caller. With needEdit the
+// caller must own it (or be an admin over a shared skill); otherwise merely
+// seeing it (own or shared) is enough. Failures answer 404 so invisible or
+// uneditable skills are indistinguishable from missing ones.
+func (s *Server) skillForRequest(w http.ResponseWriter, r *http.Request, needEdit bool) (*store.Skill, bool) {
+	userID, _ := userIDFromContext(r)
+	sk, err := s.Store.GetSkillByID(r.PathValue("id"))
+	if err != nil {
+		errorResponse(w, "Skill not found", http.StatusNotFound)
+		return nil, false
+	}
+	editable := sk.OwnerID == userID || (s.isRequestAdmin(r) && sk.Shared)
+	visible := editable || sk.OwnerID == userID || sk.Shared
+	if needEdit {
+		if !editable {
+			errorResponse(w, "Skill not found", http.StatusNotFound)
+			return nil, false
+		}
+	} else if !visible {
+		errorResponse(w, "Skill not found", http.StatusNotFound)
+		return nil, false
+	}
+	return sk, true
+}
+
+// handleListSkills returns the skills effectively active for the caller
+// (own + shared, globally enabled, not deactivated by them) — names and
+// descriptions only, for pinning in the prompt input.
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
-	skills, err := s.Store.ListEnabledSkills()
+	userID, _ := userIDFromContext(r)
+	skills, err := s.Store.ListEnabledSkillsForUser(userID)
 	if err != nil {
 		internalError(w, r, "Failed to list skills", err)
 		return
@@ -65,27 +93,78 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, out, http.StatusOK)
 }
 
-// handleAdminListSkills returns every skill (enabled and disabled).
-func (s *Server) handleAdminListSkills(w http.ResponseWriter, r *http.Request) {
-	skills, err := s.Store.ListSkills()
+// skillCatalogItem is the per-user catalog shape for the capabilities page.
+type skillCatalogItem struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Description  string   `json:"description"`
+	Instructions string   `json:"instructions,omitempty"`
+	AllowedTools []string `json:"allowedTools,omitempty"`
+	Enabled      bool     `json:"enabled"`
+	Shared       bool     `json:"shared"`
+	Mine         bool     `json:"mine"`
+	Active       bool     `json:"active"`
+}
+
+// handleListSkillsCatalog lists every skill visible to the caller with its
+// effective state for them. Full instructions ride along only for skills
+// the caller owns (or admins over shared ones) — what the edit UI needs.
+func (s *Server) handleListSkillsCatalog(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	items, err := s.Store.ListSkillsCatalogForUser(userID)
 	if err != nil {
 		internalError(w, r, "Failed to list skills", err)
 		return
 	}
-	if skills == nil {
-		skills = []store.Skill{}
+	out := make([]skillCatalogItem, 0, len(items))
+	for _, item := range items {
+		ci := skillCatalogItem{
+			ID: item.ID, Name: item.Name, Description: item.Description,
+			AllowedTools: item.AllowedTools, Enabled: item.Enabled,
+			Shared: item.Shared, Mine: item.Mine, Active: item.Active,
+		}
+		if item.Mine || s.isRequestAdmin(r) {
+			ci.Instructions = item.Instructions
+		}
+		out = append(out, ci)
 	}
-	jsonResponse(w, skills, http.StatusOK)
+	jsonResponse(w, out, http.StatusOK)
 }
 
-// handleAdminCreateSkill inserts a skill.
-func (s *Server) handleAdminCreateSkill(w http.ResponseWriter, r *http.Request) {
+// handleSetSkillActivation records the caller's personal on/off choice for a
+// visible skill (shared ones included).
+func (s *Server) handleSetSkillActivation(w http.ResponseWriter, r *http.Request) {
+	sk, ok := s.skillForRequest(w, r, false)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	userID, _ := userIDFromContext(r)
+	if err := s.Store.SetSkillActivationForUser(userID, sk.ID, req.Enabled); err != nil {
+		skillErrorResponse(w, r, err, "Failed to update skill activation")
+		return
+	}
+	jsonResponse(w, map[string]any{"success": true, "active": req.Enabled}, http.StatusOK)
+}
+
+// handleCreateSkill inserts a skill owned by the caller (shared when
+// requested — any user may share their own skills).
+func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
 	var req skillRequest
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
 	skill, err := s.Store.CreateSkill(&store.Skill{
+		OwnerID:      userID,
+		Shared:       req.Shared,
 		Name:         req.Name,
 		Description:  req.Description,
 		Instructions: req.Instructions,
@@ -96,19 +175,24 @@ func (s *Server) handleAdminCreateSkill(w http.ResponseWriter, r *http.Request) 
 		skillErrorResponse(w, r, err, "Failed to create skill")
 		return
 	}
-	auditLog(r, "skill.create", skill.ID, "name", skill.Name)
+	auditLog(r, "skill.create", skill.ID, "name", skill.Name, "shared", skill.Shared)
 	jsonResponse(w, skill, http.StatusCreated)
 }
 
-// handleAdminUpdateSkill edits an existing skill.
-func (s *Server) handleAdminUpdateSkill(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+// handleUpdateSkill edits a skill the caller may manage (own, or admin over
+// shared).
+func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
+	existing, ok := s.skillForRequest(w, r, true)
+	if !ok {
+		return
+	}
 	var req skillRequest
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	skill, err := s.Store.UpdateSkill(id, &store.Skill{
+	skill, err := s.Store.UpdateSkill(existing.ID, &store.Skill{
+		Shared:       req.Shared,
 		Name:         req.Name,
 		Description:  req.Description,
 		Instructions: req.Instructions,
@@ -119,18 +203,21 @@ func (s *Server) handleAdminUpdateSkill(w http.ResponseWriter, r *http.Request) 
 		skillErrorResponse(w, r, err, "Failed to update skill")
 		return
 	}
-	auditLog(r, "skill.update", id, "name", skill.Name)
+	auditLog(r, "skill.update", existing.ID, "name", skill.Name, "shared", skill.Shared)
 	jsonResponse(w, skill, http.StatusOK)
 }
 
-// handleAdminDeleteSkill removes a skill.
-func (s *Server) handleAdminDeleteSkill(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if err := s.Store.DeleteSkill(id); err != nil {
+// handleDeleteSkill removes a skill the caller may manage.
+func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
+	existing, ok := s.skillForRequest(w, r, true)
+	if !ok {
+		return
+	}
+	if err := s.Store.DeleteSkill(existing.ID); err != nil {
 		skillErrorResponse(w, r, err, "Failed to delete skill")
 		return
 	}
-	auditLog(r, "skill.delete", id)
+	auditLog(r, "skill.delete", existing.ID)
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
 
@@ -202,9 +289,10 @@ func (s *Server) buildSkillsPromptWithResources(skills []store.Skill) string {
 	return out.String()
 }
 
-// execLoadSkillTool resolves one skill by name; unknown or disabled skills
+// execLoadSkillTool resolves one skill by name for the run's user;
+// unknown, invisible (not own/shared) or effectively deactivated skills
 // yield a soft "not found" tool output so the model can course-correct.
-func (s *Server) execLoadSkillTool(input json.RawMessage) (string, error) {
+func (s *Server) execLoadSkillTool(userID string, input json.RawMessage) (string, error) {
 	var params struct {
 		Name string `json:"name"`
 		Path string `json:"path"`
@@ -212,14 +300,18 @@ func (s *Server) execLoadSkillTool(input json.RawMessage) (string, error) {
 	if err := json.Unmarshal(input, &params); err != nil {
 		return "", fmt.Errorf("invalid load_skill params: %w", err)
 	}
-	skill, err := s.Store.GetSkillByName(strings.TrimSpace(params.Name))
-	if err != nil || !skill.Enabled {
+	skill, err := s.Store.GetSkillByNameForUser(userID, strings.TrimSpace(params.Name))
+	if err != nil {
+		return "Skill not found.", nil
+	}
+	active, aerr := s.Store.SkillActiveForUser(userID, skill)
+	if aerr != nil || !active {
 		return "Skill not found.", nil
 	}
 	// Optional path: return one bundled resource file instead of the
 	// instructions themselves.
 	if strings.TrimSpace(params.Path) != "" {
-		content, ferr := s.Store.GetSkillFileContent(skill.Name, params.Path)
+		content, ferr := s.Store.GetSkillFileContent(skill.ID, params.Path)
 		if ferr != nil {
 			return fmt.Sprintf("Skill resource not found: %s. Load the skill without a path to see its instructions; resources are listed in the Skills section.", params.Path), nil
 		}
@@ -228,14 +320,14 @@ func (s *Server) execLoadSkillTool(input json.RawMessage) (string, error) {
 	return ai.TruncateText(skill.Instructions, skillInstructionsBudgetChars), nil
 }
 
-// ---- Skill bundled resource files (admin) ----
+// ---- Skill bundled resource files (owner, or admin over shared) ----
 
-func (s *Server) handleAdminListSkillFiles(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if _, err := s.Store.GetSkillByID(id); err != nil {
-		errorResponse(w, "Skill not found", http.StatusNotFound)
+func (s *Server) handleListSkillFiles(w http.ResponseWriter, r *http.Request) {
+	existing, ok := s.skillForRequest(w, r, true)
+	if !ok {
 		return
 	}
+	id := existing.ID
 	files, err := s.Store.ListSkillFiles(id)
 	if err != nil {
 		internalError(w, r, "Failed to list skill files", err)
@@ -247,8 +339,12 @@ func (s *Server) handleAdminListSkillFiles(w http.ResponseWriter, r *http.Reques
 	jsonResponse(w, files, http.StatusOK)
 }
 
-func (s *Server) handleAdminUpsertSkillFile(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+func (s *Server) handleUpsertSkillFile(w http.ResponseWriter, r *http.Request) {
+	existing, ok := s.skillForRequest(w, r, true)
+	if !ok {
+		return
+	}
+	id := existing.ID
 	if _, err := s.Store.GetSkillByID(id); err != nil {
 		errorResponse(w, "Skill not found", http.StatusNotFound)
 		return
@@ -270,8 +366,12 @@ func (s *Server) handleAdminUpsertSkillFile(w http.ResponseWriter, r *http.Reque
 	jsonResponse(w, file, http.StatusOK)
 }
 
-func (s *Server) handleAdminDeleteSkillFile(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+func (s *Server) handleDeleteSkillFile(w http.ResponseWriter, r *http.Request) {
+	existing, ok := s.skillForRequest(w, r, true)
+	if !ok {
+		return
+	}
+	id := existing.ID
 	fileID := r.PathValue("fileId")
 	files, err := s.Store.ListSkillFiles(id)
 	if err != nil {
@@ -355,11 +455,13 @@ func parseSkillMarkdown(content string) (skillFrontmatter, string, error) {
 	return fm, strings.TrimSpace(body), nil
 }
 
-// handleAdminImportSkill creates a skill from a SKILL.md document
-// (frontmatter name/description/allowed-tools + instruction body).
-func (s *Server) handleAdminImportSkill(w http.ResponseWriter, r *http.Request) {
+// handleImportSkill creates a skill from a SKILL.md document
+// (frontmatter name/description/allowed-tools + instruction body), owned by
+// the caller and shared when requested.
+func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Content string `json:"content"`
+		Shared  bool   `json:"shared"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -374,16 +476,19 @@ func (s *Server) handleAdminImportSkill(w http.ResponseWriter, r *http.Request) 
 		errorResponse(w, "Invalid SKILL.md: empty instructions body", http.StatusBadRequest)
 		return
 	}
-	s.createImportedSkill(w, r, fm, instructions)
+	userID, _ := userIDFromContext(r)
+	s.createImportedSkill(w, r, fm, instructions, userID, req.Shared)
 }
 
 // persistImportedSkill creates the skill record for a parsed SKILL.md.
-func (s *Server) persistImportedSkill(fm skillFrontmatter, instructions string) (*store.Skill, error) {
+func (s *Server) persistImportedSkill(fm skillFrontmatter, instructions string, ownerID string, shared bool) (*store.Skill, error) {
 	enabled := true
 	if fm.Enabled != nil {
 		enabled = *fm.Enabled
 	}
 	return s.Store.CreateSkill(&store.Skill{
+		OwnerID:      ownerID,
+		Shared:       shared,
 		Name:         fm.Name,
 		Description:  fm.Description,
 		Instructions: instructions,
@@ -393,8 +498,8 @@ func (s *Server) persistImportedSkill(fm skillFrontmatter, instructions string) 
 }
 
 // createImportedSkill persists a parsed SKILL.md document.
-func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm skillFrontmatter, instructions string) {
-	skill, err := s.persistImportedSkill(fm, instructions)
+func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm skillFrontmatter, instructions string, ownerID string, shared bool) {
+	skill, err := s.persistImportedSkill(fm, instructions, ownerID, shared)
 	if err != nil {
 		skillErrorResponse(w, r, err, "Failed to import skill")
 		return
@@ -403,11 +508,13 @@ func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm 
 	jsonResponse(w, skill, http.StatusCreated)
 }
 
-// handleAdminImportSkillURL fetches a SKILL.md document from an http(s) URL
-// (through the same SSRF-safe client as fetch_url) and imports it.
-func (s *Server) handleAdminImportSkillURL(w http.ResponseWriter, r *http.Request) {
+// handleImportSkillURL fetches a SKILL.md document from an http(s) URL
+// (through the same SSRF-safe client as fetch_url) and imports it as the
+// caller's skill.
+func (s *Server) handleImportSkillURL(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		Shared bool   `json:"shared"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -450,7 +557,8 @@ func (s *Server) handleAdminImportSkillURL(w http.ResponseWriter, r *http.Reques
 		errorResponse(w, "Invalid SKILL.md: empty instructions body", http.StatusBadRequest)
 		return
 	}
-	s.createImportedSkill(w, r, fm, instructions)
+	userID, _ := userIDFromContext(r)
+	s.createImportedSkill(w, r, fm, instructions, userID, req.Shared)
 }
 
 // ---- Folder-shaped skill bundle import ----
@@ -636,10 +744,12 @@ func readSkillBundleZipPart(w http.ResponseWriter, r *http.Request) ([]byte, boo
 	return nil, false
 }
 
-// handleAdminImportSkillBundle imports a folder-shaped skill: SKILL.md plus
-// its bundled resource files, in one request (zip upload or JSON file list).
-func (s *Server) handleAdminImportSkillBundle(w http.ResponseWriter, r *http.Request) {
+// handleImportSkillBundle imports a folder-shaped skill: SKILL.md plus
+// its bundled resource files, in one request (zip upload or JSON file list),
+// owned by the caller.
+func (s *Server) handleImportSkillBundle(w http.ResponseWriter, r *http.Request) {
 	var entries []skillBundleFile
+	shared := false
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 		data, ok := readSkillBundleZipPart(w, r)
 		if !ok {
@@ -659,12 +769,14 @@ func (s *Server) handleAdminImportSkillBundle(w http.ResponseWriter, r *http.Req
 		}
 		var req struct {
 			Content string            `json:"content"`
+			Shared  bool              `json:"shared"`
 			Files   []skillBundleFile `json:"files"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
 			errorResponse(w, "Invalid request body", http.StatusBadRequest)
 			return
 		}
+		shared = req.Shared
 		entries = req.Files
 		if strings.TrimSpace(req.Content) != "" {
 			hasSkillMD := false
@@ -685,7 +797,8 @@ func (s *Server) handleAdminImportSkillBundle(w http.ResponseWriter, r *http.Req
 		errorResponse(w, "Invalid skill bundle: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	skill, err := s.persistImportedSkill(fm, instructions)
+	userID, _ := userIDFromContext(r)
+	skill, err := s.persistImportedSkill(fm, instructions, userID, shared)
 	if err != nil {
 		skillErrorResponse(w, r, err, "Failed to import skill bundle")
 		return

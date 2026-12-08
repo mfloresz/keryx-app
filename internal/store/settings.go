@@ -25,6 +25,7 @@ const (
 	ChatMessagesCollection          = "chat_messages"
 	ChatArtifactsCollection         = "chat_artifacts"
 	SkillsCollection                = "skills"
+	UserSkillPrefsCollection        = "user_skill_prefs"
 	AutomationsCollection           = "automations"
 	AutomationRunsCollection        = "automation_runs"
 	UsageDailyCollection            = "usage_daily"

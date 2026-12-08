@@ -414,7 +414,8 @@ func (s *Server) handleListAllTasks(w http.ResponseWriter, r *http.Request) {
 // handleListPlugins lists enabled MCP servers and their discovered tools
 // for the capabilities gallery (no secrets, no URLs beyond the server name).
 func (s *Server) handleListPlugins(w http.ResponseWriter, r *http.Request) {
-	defs, refs := s.mcpToolSet(r.Context(), true)
+	userID, _ := userIDFromContext(r)
+	defs, refs := s.mcpToolSet(r.Context(), userID, true, nil)
 	type pluginTool struct {
 		Name        string `json:"name"`
 		RemoteName  string `json:"remoteName"`

@@ -13,6 +13,12 @@ export interface ChatRequestBodyParams {
   projectId?: string | null;
   /** Skills the user manually pinned for this message only. */
   pinnedSkills?: string[];
+  /**
+   * MCP server ids the user manually pinned for this message only. MCP
+   * tools are opt-in: absent/empty means the backend offers no plugin
+   * tools at all for the run.
+   */
+  pinnedPlugins?: string[];
   /** Injectable for tests; defaults to now. */
   now?: () => Date;
   timezone?: string;
@@ -28,6 +34,7 @@ export function buildChatRequestBody(params: ChatRequestBodyParams): {
   agentId?: string;
   projectId?: string;
   pinnedSkills?: string[];
+  pinnedPlugins?: string[];
 } {
   const body = {
     preset: params.preset,
@@ -41,7 +48,14 @@ export function buildChatRequestBody(params: ChatRequestBodyParams): {
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
     // Omitted when empty: only present messages carry pinned skills.
-    ...(params.pinnedSkills?.length ? { pinnedSkills: params.pinnedSkills } : {}),
+    ...(params.pinnedSkills?.length
+      ? { pinnedSkills: params.pinnedSkills }
+      : {}),
+    // Omitted when empty: the backend treats that as "no plugins pinned",
+    // which (opt-in) already means no MCP tools for the run.
+    ...(params.pinnedPlugins?.length
+      ? { pinnedPlugins: params.pinnedPlugins }
+      : {}),
   };
   return body;
 }

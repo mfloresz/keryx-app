@@ -63,13 +63,18 @@ func renderSkillSections(skills []store.Skill, header string) string {
 	return b.String()
 }
 
-// resolveAgentSkills resolves skill names to enabled skills, in order.
-// Unknown or disabled names are skipped (a deleted skill never breaks a run).
-func (s *Server) resolveAgentSkills(names []string) []store.Skill {
+// resolveAgentSkills resolves skill names to skills effectively active for
+// the user, in order. Unknown, invisible or user-deactivated names are
+// skipped (a deleted skill never breaks a run).
+func (s *Server) resolveAgentSkills(userID string, names []string) []store.Skill {
 	var out []store.Skill
 	for _, name := range names {
-		sk, err := s.Store.GetSkillByName(name)
-		if err != nil || !sk.Enabled {
+		sk, err := s.Store.GetSkillByNameForUser(userID, name)
+		if err != nil {
+			continue
+		}
+		active, aerr := s.Store.SkillActiveForUser(userID, sk)
+		if aerr != nil || !active {
 			continue
 		}
 		out = append(out, *sk)

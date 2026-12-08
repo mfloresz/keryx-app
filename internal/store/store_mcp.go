@@ -10,7 +10,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// MCP servers (admin-configured): streamable HTTP endpoints or local stdio
+// MCP servers (per-user configured): streamable HTTP endpoints or local stdio
 // commands. Headers (HTTP) and Env values (stdio) may carry secrets, so both
 // JSON blobs are stored encrypted with the same encryptor as provider keys
 // and are never exposed: the public shape lists header/env names only.
@@ -39,6 +39,7 @@ func McpAuthOf(auth string) string {
 
 type McpServer struct {
 	ID        string            `json:"id"`
+	OwnerID   string            `json:"ownerId,omitempty"`
 	Name      string            `json:"name"`
 	Transport string            `json:"transport"` // "http" (default) | "stdio"
 	Auth      string            `json:"auth"`      // "none" (default) | "oauth"
@@ -65,6 +66,7 @@ type McpServer struct {
 
 type McpServerInfo struct {
 	ID             string   `json:"id"`
+	OwnerID        string   `json:"ownerId,omitempty"`
 	Name           string   `json:"name"`
 	Transport      string   `json:"transport"`
 	Auth           string   `json:"auth"`
@@ -102,20 +104,26 @@ func McpTransportOf(t string) string {
 	return McpTransportHTTP
 }
 
-func (s *Store) ensureMcpServersCollection() (*core.Collection, error) {
+// mcpOwnerRule scopes direct PocketBase API access to the record owner.
+// The Keryx API enforces the same check in its handlers; this is defense in
+// depth for the raw collection API.
+const mcpOwnerRule = "@request.auth.id != '' && owner = @request.auth.id"
+
+func (s *Store) ensureMcpServersCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(McpServersCollection); err == nil {
-		if err := s.migrateMcpServersCollection(existing); err != nil {
+		if err := s.migrateMcpServersCollection(existing, users); err != nil {
 			return nil, err
 		}
 		return existing, nil
 	}
 	c := core.NewBaseCollection(McpServersCollection)
-	adminOnly := adminRule
-	c.ListRule = new(adminOnly)
-	c.ViewRule = new(adminOnly)
-	c.CreateRule = new(adminOnly)
-	c.UpdateRule = new(adminOnly)
-	c.DeleteRule = new(adminOnly)
+	ownerRule := mcpOwnerRule
+	c.ListRule = new(ownerRule)
+	c.ViewRule = new(ownerRule)
+	c.CreateRule = new(ownerRule)
+	c.UpdateRule = new(ownerRule)
+	c.DeleteRule = new(ownerRule)
+	c.Fields.Add(&core.RelationField{Name: "owner", CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true})
 	c.Fields.Add(&core.TextField{Name: "name", Required: true, Max: 80})
 	// url is not required at the DB level: stdio servers have no URL. The
 	// per-transport requirement is enforced by validateMcpServer.
@@ -131,7 +139,8 @@ func (s *Store) ensureMcpServersCollection() (*core.Collection, error) {
 	c.Fields.Add(&core.TextField{Name: "instructions", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "disabled_tools", Max: maxLongTextChars})
 	addSystemDateFields(c)
-	c.AddIndex("idx_mcp_servers_name_unique", true, "name", "")
+	c.AddIndex("idx_mcp_servers_owner", false, "owner", "")
+	c.AddIndex("idx_mcp_servers_owner_name_unique", true, "owner, name", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}
@@ -142,7 +151,54 @@ func (s *Store) ensureMcpServersCollection() (*core.Collection, error) {
 // collections and relaxes url (required at creation time) so stdio servers
 // can be saved without one. The per-transport requirement lives in
 // validateMcpServer.
-func (s *Store) migrateMcpServersCollection(c *core.Collection) error {
+func (s *Store) migrateMcpServersCollection(c *core.Collection, users *core.Collection) error {
+	if err := s.ensureField(c, &core.RelationField{Name: "owner", CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true}); err != nil {
+		return err
+	}
+	// Backfill legacy global servers to the oldest admin (the user who most
+	// likely created them and completed their OAuth). Rows stay ownerless —
+	// and therefore invisible to everyone — when no admin exists yet.
+	if adminID, err := s.oldestAdminID(); err == nil && adminID != "" {
+		records, ferr := s.App.FindRecordsByFilter(McpServersCollection, "", "", 0, 0)
+		if ferr != nil {
+			return ferr
+		}
+		for _, r := range records {
+			if r.GetString("owner") == "" {
+				r.Set("owner", adminID)
+				if err := s.App.Save(r); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	// Owner-scoped API rules (replace the historical admin-only rules).
+	ownerRule := mcpOwnerRule
+	rulesChanged := c.ListRule == nil || *c.ListRule != ownerRule ||
+		c.ViewRule == nil || *c.ViewRule != ownerRule ||
+		c.CreateRule == nil || *c.CreateRule != ownerRule ||
+		c.UpdateRule == nil || *c.UpdateRule != ownerRule ||
+		c.DeleteRule == nil || *c.DeleteRule != ownerRule
+	if rulesChanged {
+		c.ListRule = new(ownerRule)
+		c.ViewRule = new(ownerRule)
+		c.CreateRule = new(ownerRule)
+		c.UpdateRule = new(ownerRule)
+		c.DeleteRule = new(ownerRule)
+		if err := s.App.Save(c); err != nil {
+			return err
+		}
+	}
+	// Name uniqueness becomes per-owner.
+	if err := s.dropIndex(c, "idx_mcp_servers_name_unique"); err != nil {
+		return err
+	}
+	if err := s.ensureIndex(c, "idx_mcp_servers_owner", false, "owner", ""); err != nil {
+		return err
+	}
+	if err := s.ensureIndex(c, "idx_mcp_servers_owner_name_unique", true, "owner, name", ""); err != nil {
+		return err
+	}
 	if err := s.ensureField(c, &core.TextField{Name: "transport", Max: 20}); err != nil {
 		return err
 	}
@@ -197,6 +253,7 @@ func (s *Store) mcpHeadersDecrypted(r *core.Record) map[string]string {
 func mcpFromRecord(s *Store, r *core.Record) *McpServer {
 	return &McpServer{
 		ID:             r.Id,
+		OwnerID:        r.GetString("owner"),
 		Name:           r.GetString("name"),
 		Transport:      McpTransportOf(r.GetString("transport")),
 		Auth:           McpAuthOf(r.GetString("auth")),
@@ -222,7 +279,7 @@ func (m *McpServer) Info() McpServerInfo {
 		envNames = append(envNames, k)
 	}
 	info := McpServerInfo{
-		ID: m.ID, Name: m.Name, Transport: McpTransportOf(m.Transport), Auth: McpAuthOf(m.Auth),
+		ID: m.ID, OwnerID: m.OwnerID, Name: m.Name, Transport: McpTransportOf(m.Transport), Auth: McpAuthOf(m.Auth),
 		URL: m.URL, Enabled: m.Enabled, HeaderNames: names, EnvNames: envNames,
 		OAuthConnected: m.OAuthConnected,
 	}
@@ -251,6 +308,9 @@ func validateMcpServer(srv *McpServer) error {
 	srv.Transport = McpTransportOf(srv.Transport)
 	srv.Auth = McpAuthOf(srv.Auth)
 	if srv.Name == "" || len(srv.Name) > 80 {
+		return ErrInvalid
+	}
+	if strings.TrimSpace(srv.OwnerID) == "" {
 		return ErrInvalid
 	}
 	if len(srv.Instructions) > maxMcpInstructions {
@@ -339,6 +399,7 @@ func (s *Store) setMcpHeaders(record *core.Record, headers map[string]string) er
 // record. HTTP servers carry no command/args/env (cleared on switch), stdio
 // servers carry no URL.
 func setMcpServerFields(record *core.Record, srv *McpServer) error {
+	record.Set("owner", srv.OwnerID)
 	record.Set("transport", McpTransportOf(srv.Transport))
 	record.Set("auth", McpAuthOf(srv.Auth))
 	if McpTransportOf(srv.Transport) == McpTransportStdio {
@@ -365,10 +426,10 @@ func setMcpServerFields(record *core.Record, srv *McpServer) error {
 	return nil
 }
 
-// ListMcpServers returns all MCP servers (admin view), decrypted headers
-// included for internal use.
-func (s *Store) ListMcpServers() ([]McpServer, error) {
-	records, err := s.App.FindRecordsByFilter(McpServersCollection, "", "name", 0, 0)
+// ListMcpServersForUser returns one user's MCP servers (decrypted headers
+// included for internal use).
+func (s *Store) ListMcpServersForUser(ownerID string) ([]McpServer, error) {
+	records, err := s.App.FindRecordsByFilter(McpServersCollection, "owner = {:o}", "name", 0, 0, dbx.Params{"o": ownerID})
 	if err != nil {
 		return nil, err
 	}
@@ -379,9 +440,10 @@ func (s *Store) ListMcpServers() ([]McpServer, error) {
 	return out, nil
 }
 
-// ListEnabledMcpServers returns enabled servers in name order.
-func (s *Store) ListEnabledMcpServers() ([]McpServer, error) {
-	records, err := s.App.FindRecordsByFilter(McpServersCollection, "enabled = true", "name", 0, 0)
+// ListEnabledMcpServersForUser returns the user's enabled servers in name
+// order (run-time discovery).
+func (s *Store) ListEnabledMcpServersForUser(ownerID string) ([]McpServer, error) {
+	records, err := s.App.FindRecordsByFilter(McpServersCollection, "owner = {:o} && enabled = true", "name", 0, 0, dbx.Params{"o": ownerID})
 	if err != nil {
 		return nil, err
 	}
@@ -390,13 +452,23 @@ func (s *Store) ListEnabledMcpServers() ([]McpServer, error) {
 		out = append(out, *mcpFromRecord(s, r))
 	}
 	return out, nil
+}
+
+// GetMcpServerForUser resolves a server only when it belongs to ownerID;
+// another user's server is indistinguishable from a missing one.
+func (s *Store) GetMcpServerForUser(ownerID, id string) (*McpServer, error) {
+	record, err := s.App.FindRecordById(McpServersCollection, id)
+	if err != nil || record.GetString("owner") != ownerID {
+		return nil, ErrNotFound
+	}
+	return mcpFromRecord(s, record), nil
 }
 
 func (s *Store) CreateMcpServer(srv *McpServer) (*McpServer, error) {
 	if err := validateMcpServer(srv); err != nil {
 		return nil, err
 	}
-	if existing, err := s.App.FindFirstRecordByFilter(McpServersCollection, "name = {:n}", dbx.Params{"n": srv.Name}); err == nil && existing != nil {
+	if existing, err := s.App.FindFirstRecordByFilter(McpServersCollection, "owner = {:o} && name = {:n}", dbx.Params{"o": srv.OwnerID, "n": srv.Name}); err == nil && existing != nil {
 		return nil, ErrInvalid
 	}
 	collection, err := s.App.FindCollectionByNameOrId(McpServersCollection)
@@ -421,11 +493,12 @@ func (s *Store) CreateMcpServer(srv *McpServer) (*McpServer, error) {
 	return mcpFromRecord(s, record), nil
 }
 
-func (s *Store) UpdateMcpServer(id string, srv *McpServer) (*McpServer, error) {
+func (s *Store) UpdateMcpServer(ownerID, id string, srv *McpServer) (*McpServer, error) {
 	record, err := s.App.FindRecordById(McpServersCollection, id)
-	if err != nil {
+	if err != nil || record.GetString("owner") != ownerID {
 		return nil, ErrNotFound
 	}
+	srv.OwnerID = ownerID
 	// An empty transport keeps the stored one (older clients that only send
 	// url/enabled must not clobber a stdio server into an HTTP one), along
 	// with its command/args when the update does not provide them. Same for
@@ -454,7 +527,7 @@ func (s *Store) UpdateMcpServer(id string, srv *McpServer) (*McpServer, error) {
 	if err := validateMcpServer(srv); err != nil {
 		return nil, err
 	}
-	if existing, err := s.App.FindFirstRecordByFilter(McpServersCollection, "name = {:n}", dbx.Params{"n": srv.Name}); err == nil && existing != nil && existing.Id != id {
+	if existing, err := s.App.FindFirstRecordByFilter(McpServersCollection, "owner = {:o} && name = {:n}", dbx.Params{"o": ownerID, "n": srv.Name}); err == nil && existing != nil && existing.Id != id {
 		return nil, ErrInvalid
 	}
 	record.Set("name", srv.Name)
@@ -537,9 +610,9 @@ func (s *Store) SetMcpOAuthState(serverID string, state *McpOAuthState) error {
 	return s.App.Save(record)
 }
 
-func (s *Store) DeleteMcpServer(id string) error {
+func (s *Store) DeleteMcpServer(ownerID, id string) error {
 	record, err := s.App.FindRecordById(McpServersCollection, id)
-	if err != nil {
+	if err != nil || record.GetString("owner") != ownerID {
 		return ErrNotFound
 	}
 	return s.App.Delete(record)

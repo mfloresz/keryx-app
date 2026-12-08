@@ -12,7 +12,8 @@ export interface SkillSummary {
 /** Name existing consumers use for the same wire shape. */
 export type SkillInfo = SkillSummary;
 
-/** Lists the skills the admin has enabled (GET /api/skills). */
+/** Lists the skills effectively active for the caller (GET /api/skills):
+ * own + shared, minus the ones they deactivated themselves. */
 export async function listSkills(): Promise<SkillSummary[]> {
   const auth = await getAuthAdapter();
   const res = await fetch("/api/skills", {

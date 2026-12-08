@@ -401,6 +401,7 @@ describe("KeryxChatTransport", () => {
         agentId: "agent-1",
         projectId: "proj-1",
         pinnedSkills: ["feynman"],
+        pinnedPlugins: ["srv-github"],
       },
     });
 
@@ -417,8 +418,39 @@ describe("KeryxChatTransport", () => {
     // Regression: pinned skills selected on the new-chat screen (or in the
     // composer) must reach the backend so their instructions are preloaded.
     expect(body.pinnedSkills).toEqual(["feynman"]);
+    // Pinned plugins likewise: only those MCP servers' tools are offered.
+    expect(body.pinnedPlugins).toEqual(["srv-github"]);
     expect(body.messages).toHaveLength(1);
     expect(body.messages[0]).toMatchObject({ role: "user", content: "Hi" });
+
+    fetchSpy.mockRestore();
+  });
+
+  it("omits pinnedPlugins from the request body when none are pinned", async () => {
+    const { transport, fetchSpy } = transportFor(
+      sseResponse([JSON.stringify({ type: "finish" })]),
+    );
+
+    await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          parts: [{ type: "text", text: "Hi" }],
+        } as never,
+      ],
+      abortSignal: undefined,
+      body: { preset: "fast", pinnedPlugins: [] },
+    });
+
+    const body = JSON.parse(
+      (fetchSpy.mock.calls[0][1] as RequestInit).body as string,
+    );
+    // Absent means the backend's opt-in default: no MCP tools at all.
+    expect("pinnedPlugins" in body).toBe(false);
 
     fetchSpy.mockRestore();
   });

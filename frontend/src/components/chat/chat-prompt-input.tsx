@@ -4,7 +4,9 @@ import {
   FolderIcon,
   GlobeIcon,
   PaperclipIcon,
+  PlugIcon,
   PlusIcon,
+  SearchIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -37,8 +39,12 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
+import { Input } from "#/components/ui/input";
 import {
   InputGroup,
   InputGroupAddon,
@@ -58,6 +64,7 @@ import {
   convertToMarkdown,
   isConvertible,
 } from "#/services/document-conversion";
+import { listMcpServers, type McpServerInfo } from "#/services/plugins";
 import { listSkills, type SkillInfo } from "#/services/skills";
 
 const DOCUMENT_ACCEPT =
@@ -81,6 +88,59 @@ const PRESET_DESCRIPTION_KEYS: Record<
   },
 };
 
+/**
+ * Search box pinned at the top of a `+` submenu (skills/plugins). It
+ * lives inside a Base UI menu popup, whose own keyboard handling
+ * (typeahead, arrows) listens on the popup and would otherwise swallow
+ * the typed query. A capture-phase native listener on the input stops
+ * those keys from bubbling to the menu (Escape still closes it), and the
+ * input grabs focus once the submenu mounts so typing filters at once.
+ */
+function MenuSearchInput({
+  value,
+  onChange,
+  placeholder,
+  ariaLabel,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  ariaLabel: string;
+}) {
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return undefined;
+    const stopMenuKeys = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") event.stopPropagation();
+    };
+    el.addEventListener("keydown", stopMenuKeys, true);
+    const raf = requestAnimationFrame(() => el.focus());
+    return () => {
+      el.removeEventListener("keydown", stopMenuKeys, true);
+      cancelAnimationFrame(raf);
+    };
+  }, []);
+
+  return (
+    <div className="relative">
+      <SearchIcon
+        aria-hidden
+        className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground"
+      />
+      <Input
+        ref={inputRef}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+        aria-label={ariaLabel}
+        className="h-9 border-0 bg-transparent pr-2 pl-8 shadow-none focus-visible:ring-0"
+      />
+    </div>
+  );
+}
+
 export interface ChatPromptInputProps {
   status: "ready" | "streaming" | "submitted" | "error";
   preset: string;
@@ -101,6 +161,7 @@ export interface ChatPromptInputProps {
     files: PendingAttachment[];
     webSearch: boolean;
     pinnedSkills: string[];
+    pinnedPlugins: string[];
   }) => void;
   onStop: () => void;
   onPresetChange: (preset: string) => void;
@@ -132,6 +193,14 @@ export function ChatPromptInput({
   // message only and are cleared after each send.
   const [skills, setSkills] = React.useState<SkillInfo[]>([]);
   const [pinnedSkills, setPinnedSkills] = React.useState<string[]>([]);
+  // Configured MCP servers (plugins), fetched once like the skills. Only
+  // enabled ones are offered; Telegram is a builtin plugin with its own
+  // config endpoint (not an MCP server), so it never appears here.
+  const [plugins, setPlugins] = React.useState<McpServerInfo[]>([]);
+  const [pinnedPlugins, setPinnedPlugins] = React.useState<string[]>([]);
+  // Search text inside the `+` menu's skills/plugins submenus.
+  const [skillQuery, setSkillQuery] = React.useState("");
+  const [pluginQuery, setPluginQuery] = React.useState("");
   // Slash skill picker: the caret position drives the `/query` trigger
   // parse; Escape/blur dismiss it for the current trigger signature.
   const [caret, setCaret] = React.useState(0);
@@ -162,6 +231,21 @@ export function ChatPromptInput({
       .catch(() => {
         // Without the catalog the slash picker simply never opens.
         if (!cancelled) setSkills([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void listMcpServers()
+      .then((list) => {
+        if (!cancelled) setPlugins(list.filter((server) => server.enabled));
+      })
+      .catch(() => {
+        // Without the catalog the Plugins submenu simply never appears.
+        if (!cancelled) setPlugins([]);
       });
     return () => {
       cancelled = true;
@@ -317,6 +401,36 @@ export function ChatPromptInput({
     return true;
   }
 
+  /** Toggles a skill from the `+` menu, enforcing the backend limit. */
+  function togglePinnedSkill(name: string) {
+    if (pinnedSkills.includes(name)) {
+      setPinnedSkills((current) => current.filter((skill) => skill !== name));
+      return;
+    }
+    addPinnedSkill(name);
+  }
+
+  /** Toggles a plugin (MCP server id) from the `+` menu. */
+  function togglePinnedPlugin(id: string) {
+    setPinnedPlugins((current) =>
+      current.includes(id)
+        ? current.filter((plugin) => plugin !== id)
+        : [...current, id],
+    );
+  }
+
+  // `+` menu search results (the slash picker filters separately).
+  const menuSkills = React.useMemo(
+    () => filterSkills(skills, skillQuery),
+    [skills, skillQuery],
+  );
+  const menuPlugins = React.useMemo(() => {
+    const needle = pluginQuery.trim().toLowerCase();
+    return needle
+      ? plugins.filter((server) => server.name.toLowerCase().includes(needle))
+      : plugins;
+  }, [plugins, pluginQuery]);
+
   /** Pins the picked skill and removes the `/query` token from the text. */
   function selectSkill(skill: SkillInfo) {
     if (!skillTrigger || !addPinnedSkill(skill.name)) return;
@@ -339,11 +453,13 @@ export function ChatPromptInput({
       files,
       webSearch: useWebSearch,
       pinnedSkills,
+      pinnedPlugins,
     });
     setText("");
     setFiles([]);
-    // Pinned skills apply to the next message only.
+    // Pinned skills/plugins apply to the next message only.
     setPinnedSkills([]);
+    setPinnedPlugins([]);
   }
 
   function handlePresetChange(value: string) {
@@ -510,7 +626,14 @@ export function ChatPromptInput({
 
           {/* Toolbar: left tools, then right-aligned controls, in one row. */}
           <InputGroupAddon align="block-end" className="px-2 pb-2">
-            <DropdownMenu>
+            <DropdownMenu
+              onOpenChange={(open) => {
+                if (!open) {
+                  setSkillQuery("");
+                  setPluginQuery("");
+                }
+              }}
+            >
               <DropdownMenuTrigger
                 render={
                   <Button
@@ -529,29 +652,137 @@ export function ChatPromptInput({
                   {t("chat.attachFiles")}
                 </DropdownMenuItem>
 
+                {projects?.length || skills.length > 0 || plugins.length > 0 ? (
+                  <DropdownMenuSeparator />
+                ) : null}
+
+                {/* Projects: single-select submenu (also creates chats
+                    inside the project workspace). Hidden when empty. */}
                 {projects && projects.length > 0 ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    {projects.map((project) => (
-                      <DropdownMenuItem
-                        key={project.id}
-                        onClick={() => onProjectChange(project.id)}
-                      >
-                        <FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{project.name}</span>
-                        {projectId === project.id ? (
-                          <CheckIcon className="ms-auto size-4 shrink-0" />
-                        ) : null}
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <FolderIcon className="mr-2 size-4 shrink-0" />
+                      {t("chat.project.menuLabel")}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-64">
+                      {projects.map((project) => (
+                        <DropdownMenuItem
+                          key={project.id}
+                          onClick={() => onProjectChange(project.id)}
+                        >
+                          <FolderIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{project.name}</span>
+                          {projectId === project.id ? (
+                            <CheckIcon className="ms-auto size-4 shrink-0" />
+                          ) : null}
+                        </DropdownMenuItem>
+                      ))}
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onClick={onCreateProject}>
+                        <PlusIcon className="mr-2 size-4" />
+                        {t("chat.project.createItem")}
                       </DropdownMenuItem>
-                    ))}
-                    <DropdownMenuItem
-                      className="border-t border-border"
-                      onClick={onCreateProject}
-                    >
-                      <PlusIcon className="mr-2 size-4" />
-                      {t("chat.project.createItem")}
-                    </DropdownMenuItem>
-                  </>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                ) : null}
+
+                {/* Skills: multi-select submenu with search; pinned skills
+                    ride the next message (same as the `/` picker). The
+                    menu stays open on toggle so several can be picked. */}
+                {skills.length > 0 ? (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <FlaskConicalIcon className="mr-2 size-4 shrink-0" />
+                      {t("chat.skills.menuLabel")}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-72 p-0">
+                      <div className="border-b border-border px-2 py-1.5">
+                        <MenuSearchInput
+                          value={skillQuery}
+                          onChange={setSkillQuery}
+                          placeholder={t("chat.search")}
+                          ariaLabel={t("chat.search")}
+                        />
+                      </div>
+                      <div className="max-h-64 overflow-y-auto p-1">
+                        {menuSkills.length === 0 ? (
+                          <p className="px-2 py-3 text-sm text-muted-foreground">
+                            {t("chat.skills.noMatches", { query: skillQuery })}
+                          </p>
+                        ) : (
+                          menuSkills.map((skill) => {
+                            const pinned = pinnedSkills.includes(skill.name);
+                            return (
+                              <DropdownMenuItem
+                                key={skill.name}
+                                closeOnClick={false}
+                                onClick={() => togglePinnedSkill(skill.name)}
+                              >
+                                <FlaskConicalIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
+                                <span className="truncate">{skill.name}</span>
+                                {pinned ? (
+                                  <CheckIcon className="ms-auto size-4 shrink-0" />
+                                ) : (
+                                  <PlusIcon className="ms-auto size-4 shrink-0 text-muted-foreground" />
+                                )}
+                              </DropdownMenuItem>
+                            );
+                          })
+                        )}
+                      </div>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                ) : null}
+
+                {/* Plugins: multi-select submenu with search, listing only
+                    the caller's enabled MCP servers (Telegram is builtin
+                    and never listed). Pinned ids ride the next message so
+                    only those servers' tools reach the model. */}
+                {plugins.length > 0 ? (
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <PlugIcon className="mr-2 size-4 shrink-0" />
+                      {t("chat.plugins.menuLabel")}
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent className="w-72 p-0">
+                      <div className="border-b border-border px-2 py-1.5">
+                        <MenuSearchInput
+                          value={pluginQuery}
+                          onChange={setPluginQuery}
+                          placeholder={t("chat.search")}
+                          ariaLabel={t("chat.search")}
+                        />
+                      </div>
+                      <div className="max-h-64 overflow-y-auto p-1">
+                        {menuPlugins.length === 0 ? (
+                          <p className="px-2 py-3 text-sm text-muted-foreground">
+                            {t("chat.plugins.noMatches", {
+                              query: pluginQuery,
+                            })}
+                          </p>
+                        ) : (
+                          menuPlugins.map((server) => {
+                            const pinned = pinnedPlugins.includes(server.id);
+                            return (
+                              <DropdownMenuItem
+                                key={server.id}
+                                closeOnClick={false}
+                                onClick={() => togglePinnedPlugin(server.id)}
+                              >
+                                <PlugIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
+                                <span className="truncate">{server.name}</span>
+                                {pinned ? (
+                                  <CheckIcon className="ms-auto size-4 shrink-0" />
+                                ) : (
+                                  <PlusIcon className="ms-auto size-4 shrink-0 text-muted-foreground" />
+                                )}
+                              </DropdownMenuItem>
+                            );
+                          })
+                        )}
+                      </div>
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
                 ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
@@ -569,15 +800,40 @@ export function ChatPromptInput({
               </Button>
             ) : null}
 
-            {/* Pinned skills (apply to the next message only) ride in this
-                existing toolbar line — shaded mention tokens with a flask
-                icon and bold name — so selecting skills never stretches
-                the composer taller or distorts the writing area. */}
-            {pinnedSkills.length > 0 ? (
+            {/* Selections for the next message ride in this existing
+                toolbar line — shaded mention tokens — so picking a
+                project, skills or plugins never stretches the composer
+                taller or distorts the writing area. Skills/plugins are
+                next-message-only; the project persists on the chat. */}
+            {selectedProject ||
+            pinnedSkills.length > 0 ||
+            pinnedPlugins.length > 0 ? (
               <div
-                data-slot="pinned-skill-badges"
+                data-slot="composer-selection-chips"
                 className="flex min-w-0 flex-wrap items-center gap-1.5"
               >
+                {selectedProject ? (
+                  <span
+                    title={selectedProject.name}
+                    className="inline-flex max-w-full items-center gap-1 rounded-md bg-primary/10 py-0.5 pr-1.5 pl-2"
+                  >
+                    <FolderIcon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-primary"
+                    />
+                    <span className="max-w-24 truncate text-xs leading-4 font-semibold text-foreground sm:max-w-32">
+                      {selectedProject.name}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={t("chat.project.clear")}
+                      className="-mr-0.5 flex shrink-0 items-center justify-center rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-foreground"
+                      onClick={() => onProjectChange(null)}
+                    >
+                      <XIcon className="size-3" />
+                    </button>
+                  </span>
+                ) : null}
                 {pinnedSkills.map((name) => (
                   <span
                     key={name}
@@ -605,28 +861,38 @@ export function ChatPromptInput({
                     </button>
                   </span>
                 ))}
+                {pinnedPlugins.map((id) => {
+                  const server = plugins.find((s) => s.id === id);
+                  if (!server) return null;
+                  return (
+                    <span
+                      key={id}
+                      title={server.name}
+                      className="inline-flex max-w-full items-center gap-1 rounded-md bg-primary/10 py-0.5 pr-1.5 pl-2"
+                    >
+                      <PlugIcon
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-primary"
+                      />
+                      <span className="max-w-24 truncate text-xs leading-4 font-semibold text-foreground sm:max-w-32">
+                        {server.name}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={t("chat.plugins.remove")}
+                        className="-mr-0.5 flex shrink-0 items-center justify-center rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-foreground"
+                        onClick={() => togglePinnedPlugin(id)}
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    </span>
+                  );
+                })}
               </div>
             ) : null}
 
             {/* Right-aligned controls */}
             <div className="ms-auto flex min-w-0 flex-wrap items-center gap-2">
-              {selectedProject ? (
-                <span className="group flex max-w-full items-center gap-1.5 rounded-full border bg-muted px-3 py-1 text-xs">
-                  <FolderIcon className="size-3 shrink-0" />
-                  <span className="max-w-30 truncate">
-                    {selectedProject.name}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={t("chat.project.clear")}
-                    className="opacity-0 transition-opacity group-hover:opacity-100"
-                    onClick={() => onProjectChange(null)}
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                </span>
-              ) : null}
-
               <Select
                 items={presetItems}
                 value={preset}
@@ -649,7 +915,7 @@ export function ChatPromptInput({
                 <SelectContent
                   align="end"
                   alignItemWithTrigger={false}
-                  className="w-max min-w-56 max-w-[calc(100vw-2rem)]"
+                  className="w-max max-w-[calc(100vw-2rem)] min-w-56"
                 >
                   {presets.map((p) => (
                     <SelectItem

@@ -181,7 +181,7 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	}
 	fake := newFakeOAuthAS(t)
 
-	rec := doJSONRequest(t, env.handler, "POST", "/api/admin/mcp-servers", admin.Token, map[string]any{
+	rec := doJSONRequest(t, env.handler, "POST", "/api/mcp-servers", admin.Token, map[string]any{
 		"name": "krea-fake", "auth": "oauth", "url": fake.ts.URL + "/mcp", "enabled": true,
 	})
 	assertStatus(t, rec, http.StatusCreated)
@@ -198,8 +198,20 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	}
 	id := info.ID
 
+	// Another user sees nothing and cannot drive the OAuth flow.
+	other := testUser(t, env, "oauth-other@example.com")
+	rec = doJSONRequest(t, env.handler, "GET", "/api/mcp-servers", other.Token, nil)
+	assertStatus(t, rec, http.StatusOK)
+	if strings.Contains(rec.Body.String(), id) {
+		t.Fatalf("other user's MCP list leaks the server: %s", rec.Body.String())
+	}
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/oauth/login", other.Token, nil)
+	assertStatus(t, rec, http.StatusNotFound)
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/test", other.Token, nil)
+	assertStatus(t, rec, http.StatusNotFound)
+
 	// Start the login flow.
-	rec = doJSONRequest(t, env.handler, "POST", "/api/admin/mcp-servers/"+id+"/oauth/login", admin.Token, nil)
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/oauth/login", admin.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
 	var login struct {
 		AuthorizationURL string `json:"authorizationUrl"`
@@ -246,7 +258,7 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	deadline := time.Now().Add(15 * time.Second)
 	connected := false
 	for time.Now().Before(deadline) && !connected {
-		rec = doJSONRequest(t, env.handler, "GET", "/api/admin/mcp-servers/"+id+"/oauth/status", admin.Token, nil)
+		rec = doJSONRequest(t, env.handler, "GET", "/api/mcp-servers/"+id+"/oauth/status", admin.Token, nil)
 		assertStatus(t, rec, http.StatusOK)
 		var st statusResp
 		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
@@ -270,7 +282,7 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	}
 
 	// Public-shaped responses must not leak secrets.
-	rec = doJSONRequest(t, env.handler, "GET", "/api/admin/mcp-servers", admin.Token, nil)
+	rec = doJSONRequest(t, env.handler, "GET", "/api/mcp-servers", admin.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
 	for _, secret := range []string{"good-token", "refresh-1", "test-secret"} {
 		if strings.Contains(rec.Body.String(), secret) {
@@ -279,7 +291,7 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	}
 
 	// The test endpoint now lists the echo tool with the stored token.
-	rec = doJSONRequest(t, env.handler, "POST", "/api/admin/mcp-servers/"+id+"/test", admin.Token, nil)
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/test", admin.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
 	if !strings.Contains(rec.Body.String(), `"echo"`) {
 		t.Fatalf("test endpoint tools = %s", rec.Body.String())
@@ -291,7 +303,7 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	if err := env.store.SetMcpOAuthState(id, stored); err != nil {
 		t.Fatalf("expire stored token: %v", err)
 	}
-	rec = doJSONRequest(t, env.handler, "POST", "/api/admin/mcp-servers/"+id+"/test", admin.Token, nil)
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/test", admin.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
 	stored, err = env.store.GetMcpOAuthState(id)
 	if err != nil || stored == nil || stored.RefreshToken != "refresh-2" {
@@ -299,7 +311,7 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	}
 
 	// Disconnect wipes the state.
-	rec = doJSONRequest(t, env.handler, "POST", "/api/admin/mcp-servers/"+id+"/oauth/disconnect", admin.Token, nil)
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/oauth/disconnect", admin.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
 	if st, _ := env.store.GetMcpOAuthState(id); st != nil {
 		t.Fatalf("disconnect must clear oauth state, got %+v", st)

@@ -13,10 +13,10 @@ import (
 	"keryx-server/internal/store"
 )
 
-// MCP integration: admin-configured servers (store.McpServers) are
-// discovered per run and their tools are exposed to the model under
-// sanitized names (mcp_<server>_<tool>). Discovery is cached for a few
-// minutes; cache invalidation happens on every admin CRUD change.
+// MCP integration: per-user servers (store.McpServers) are discovered per
+// run and their tools are exposed to the model under sanitized names
+// (mcp_<server>_<tool>). Discovery is cached per user for a few minutes;
+// cache invalidation happens on every CRUD/OAuth change of that user.
 
 const mcpDiscoveryTTL = 5 * time.Minute
 
@@ -70,16 +70,41 @@ func (s *Server) mcpClientFor(srv store.McpServer) *mcp.Client {
 	return c
 }
 
-// invalidateMcpCache drops clients and the discovery cache (admin CRUD and
-// tests). Wire it from the MCP admin handlers. Cached clients are closed so
-// stdio child processes do not outlive their configuration.
+// mcpUserCache is one user's discovery snapshot (tool defs + dispatch refs).
+type mcpUserCache struct {
+	defs   []ai.ToolDefinition
+	refs   map[string]mcpToolRef
+	expiry time.Time
+}
+
+// invalidateMcpCacheForUser drops one user's discovery cache and, when a
+// server is given, its cached client (closed so stdio child processes do
+// not outlive their configuration). Other users are untouched.
+func (s *Server) invalidateMcpCacheForUser(ownerID, serverID string) {
+	s.mcpMu.Lock()
+	if s.mcpCaches != nil {
+		delete(s.mcpCaches, ownerID)
+	}
+	var client *mcp.Client
+	if serverID != "" {
+		if c, ok := s.mcpClients[serverID]; ok {
+			client = c
+			delete(s.mcpClients, serverID)
+		}
+	}
+	s.mcpMu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+}
+
+// invalidateMcpCache drops every user's clients and discovery caches
+// (tests and shutdown-style resets).
 func (s *Server) invalidateMcpCache() {
 	s.mcpMu.Lock()
 	clients := s.mcpClients
 	s.mcpClients = nil
-	s.mcpDefs = nil
-	s.mcpRefs = nil
-	s.mcpExpiry = time.Time{}
+	s.mcpCaches = nil
 	s.mcpMu.Unlock()
 	for _, c := range clients {
 		_ = c.Close()
@@ -90,17 +115,27 @@ func (s *Server) invalidateMcpCache() {
 // plus the name→ref dispatch map. With includeDestructive=false the
 // destructive tools are left out (unattended runs). Discovery failures of
 // one server degrade to "no tools from it" instead of failing the run.
-func (s *Server) mcpToolSet(ctx context.Context, includeDestructive bool) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+//
+// onlyServerIDs scopes the run to specific servers: nil means every
+// enabled server (internal runs and the plugins gallery); a non-nil slice
+// means only the listed servers — an empty (non-nil) slice means none at
+// all. Interactive chats pass the plugins the user pinned in the composer
+// (possibly none), so unrequested MCP tools never reach the model (nor
+// cost tokens); unattended/agent work passes nil to keep its tools.
+func (s *Server) mcpToolSet(ctx context.Context, ownerID string, includeDestructive bool, onlyServerIDs []string) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+	if onlyServerIDs != nil && len(onlyServerIDs) == 0 {
+		return nil, nil
+	}
 	now := time.Now()
 	s.mcpMu.Lock()
-	if s.mcpDefs != nil && now.Before(s.mcpExpiry) {
-		defs, refs := s.mcpDefs, s.mcpRefs
+	if cached := s.mcpCaches[ownerID]; cached != nil && now.Before(cached.expiry) {
+		defs, refs := cached.defs, cached.refs
 		s.mcpMu.Unlock()
-		return filterMcpDefs(defs, refs, includeDestructive)
+		return filterMcpDefs(defs, refs, includeDestructive, onlyServerIDs)
 	}
 	s.mcpMu.Unlock()
 
-	servers, err := s.Store.ListEnabledMcpServers()
+	servers, err := s.Store.ListEnabledMcpServersForUser(ownerID)
 	if err != nil {
 		return nil, nil
 	}
@@ -151,14 +186,38 @@ func (s *Server) mcpToolSet(ctx context.Context, includeDestructive bool) ([]ai.
 		}
 	}
 	s.mcpMu.Lock()
-	s.mcpDefs = defs
-	s.mcpRefs = refs
-	s.mcpExpiry = now.Add(mcpDiscoveryTTL)
+	if s.mcpCaches == nil {
+		s.mcpCaches = make(map[string]*mcpUserCache)
+	}
+	s.mcpCaches[ownerID] = &mcpUserCache{defs: defs, refs: refs, expiry: now.Add(mcpDiscoveryTTL)}
 	s.mcpMu.Unlock()
-	return filterMcpDefs(defs, refs, includeDestructive)
+	return filterMcpDefs(defs, refs, includeDestructive, onlyServerIDs)
 }
 
-func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, includeDestructive bool) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+// filterMcpDefs applies the per-run scoping to a full discovery snapshot:
+// first the server allowlist (onlyServerIDs; nil = all servers), then the
+// destructive-tool opt-out. The returned refs are narrowed to the allowed
+// servers so dispatch/approval can never reach an unrequested server.
+func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, includeDestructive bool, onlyServerIDs []string) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+	if onlyServerIDs != nil {
+		allowed := make(map[string]bool, len(onlyServerIDs))
+		for _, id := range onlyServerIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				allowed[id] = true
+			}
+		}
+		kept := make([]ai.ToolDefinition, 0, len(defs))
+		keptRefs := make(map[string]mcpToolRef, len(refs))
+		for _, d := range defs {
+			ref, ok := refs[d.Name]
+			if !ok || !allowed[ref.serverID] {
+				continue
+			}
+			kept = append(kept, d)
+			keptRefs[d.Name] = ref
+		}
+		defs, refs = kept, keptRefs
+	}
 	if includeDestructive {
 		return defs, refs
 	}
@@ -173,11 +232,11 @@ func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, include
 }
 
 // isDestructiveMcpTool reports whether an exposed MCP tool is destructive
-// (requires approval); used by the tool-approval hook.
-func (s *Server) isDestructiveMcpTool(name string) bool {
-	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
-	ref, ok := s.mcpRefs[name]
+// (requires approval), resolved against the refs of one specific run —
+// never against a shared registry, so one user's tools can neither dispatch
+// nor demand approval inside another user's run.
+func isDestructiveMcpTool(refs map[string]mcpToolRef, name string) bool {
+	ref, ok := refs[name]
 	return ok && ref.destructive
 }
 
@@ -247,7 +306,7 @@ func buildMcpSystemPrompt() string {
 // for the servers whose tools are present in this run. Instructions live on
 // the server config (not the global prompt), so they only cost context when
 // that server's tools are actually offered to the model.
-func (s *Server) mcpServerInstructionsSection(refs map[string]mcpToolRef) string {
+func (s *Server) mcpServerInstructionsSection(ownerID string, refs map[string]mcpToolRef) string {
 	if len(refs) == 0 {
 		return ""
 	}
@@ -255,7 +314,7 @@ func (s *Server) mcpServerInstructionsSection(refs map[string]mcpToolRef) string
 	for _, ref := range refs {
 		used[ref.serverName] = true
 	}
-	servers, err := s.Store.ListEnabledMcpServers()
+	servers, err := s.Store.ListEnabledMcpServersForUser(ownerID)
 	if err != nil {
 		return ""
 	}
@@ -279,16 +338,11 @@ func (s *Server) mcpServerInstructionsSection(refs map[string]mcpToolRef) string
 // in the result are persisted as chat attachments first (see mcp_images.go)
 // so the model embeds durable internal URLs instead of expiring remote ones.
 func (s *Server) execMcpTool(ctx context.Context, p *chatRunParams, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
+	// Only the run's own refs dispatch: a tool from another user's server
+	// (same exposed name) must never execute here.
 	ref, ok := refs[toolName]
 	if !ok {
-		// Fall back to the cached registry (refs travel with the run, but a
-		// run started before a cache refresh may miss new tools).
-		s.mcpMu.Lock()
-		ref, ok = s.mcpRefs[toolName]
-		s.mcpMu.Unlock()
-		if !ok {
-			return "", fmt.Errorf("unknown MCP tool: %s", toolName)
-		}
+		return "", fmt.Errorf("unknown MCP tool: %s", toolName)
 	}
 	text, err := ref.client.CallTool(ctx, ref.remoteName, stripTimelineLabel(input))
 	if err != nil {

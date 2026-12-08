@@ -42,6 +42,7 @@ type oauthFlowOutcome struct {
 
 type oauthFlow struct {
 	serverID  string
+	ownerID   string
 	createdAt time.Time
 
 	done chan oauthFlowOutcome
@@ -97,17 +98,18 @@ type oauthFlowRegistry struct {
 	flows map[string]*oauthFlow
 }
 
-func (r *oauthFlowRegistry) begin(serverID string) (*oauthFlow, bool) {
+func (r *oauthFlowRegistry) begin(serverID, ownerID string) (*oauthFlow, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.flows == nil {
 		r.flows = make(map[string]*oauthFlow)
 	}
-	if existing := r.flows[serverID]; existing != nil && existing.alive() {
+	if existing := r.flows[serverID]; existing != nil && existing.alive() && existing.ownerID == ownerID {
 		return existing, false
 	}
 	f := &oauthFlow{
 		serverID:  serverID,
+		ownerID:   ownerID,
 		createdAt: time.Now(),
 		done:      make(chan oauthFlowOutcome, 1),
 	}
@@ -150,15 +152,15 @@ func (r *oauthFlowRegistry) finish(f *oauthFlow, err error) {
 	r.mu.Unlock()
 }
 
-// mcpOAuthFetcher is the SDK fetcher for one server: it only parks when an
-// admin explicitly started a login flow. Unattended connects (chat runs)
-// have no pending flow, so they fail fast with a login hint instead of
+// mcpOAuthFetcher is the SDK fetcher for one server: it only parks when the
+// server's owner explicitly started a login flow. Unattended connects (chat
+// runs) have no pending flow, so they fail fast with a login hint instead of
 // blocking a model run waiting for a browser that will never come.
-func (s *Server) mcpOAuthFetcher(serverID string) sdkauth.AuthorizationCodeFetcher {
+func (s *Server) mcpOAuthFetcher(srv store.McpServer) sdkauth.AuthorizationCodeFetcher {
 	return func(ctx context.Context, args *sdkauth.AuthorizationArgs) (*sdkauth.AuthorizationResult, error) {
-		flow := s.oauthFlows.pending(serverID)
-		if flow == nil {
-			return nil, fmt.Errorf("mcp oauth login required: an admin must complete the sign-in flow for this server first")
+		flow := s.oauthFlows.pending(srv.ID)
+		if flow == nil || flow.ownerID != srv.OwnerID {
+			return nil, fmt.Errorf("mcp oauth login required: the server owner must complete the sign-in flow for this server first")
 		}
 		flow.setURL(args.URL)
 		select {
@@ -234,7 +236,7 @@ func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkaut
 		},
 		RedirectURL:              redirectURL,
 		RequestRefreshToken:      true,
-		AuthorizationCodeFetcher: s.mcpOAuthFetcher(srv.ID),
+		AuthorizationCodeFetcher: s.mcpOAuthFetcher(srv),
 		NewTokenSource: func(ctx context.Context, ocfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
 			save := s.mcpOAuthSaver(srv.ID, redirectURL, ocfg)
 			if err := save(tok); err != nil {
@@ -282,7 +284,7 @@ func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkaut
 }
 
 func mcpOAuthCallbackPath(serverID string) string {
-	return "/api/admin/mcp-servers/" + serverID + "/oauth/callback"
+	return "/api/mcp-servers/" + serverID + "/oauth/callback"
 }
 
 // mcpOAuthRedirectURLFor resolves the redirect URL for unattended connects:
@@ -301,8 +303,8 @@ func (s *Server) mcpOAuthRedirectURLFor(srv store.McpServer) string {
 }
 
 // mcpOAuthRedirectURLFromRequest resolves the redirect URL for a login
-// started from the admin UI: APP_BASE_URL when configured, else the public
-// origin of the current request (admins open Keryx at its public URL).
+// started from the plugins UI: APP_BASE_URL when configured, else the public
+// origin of the current request (users open Keryx at its public URL).
 func (s *Server) mcpOAuthRedirectURLFromRequest(r *http.Request, srv store.McpServer) string {
 	if base := strings.TrimSuffix(s.Cfg.AppBaseURL, "/"); base != "" {
 		return base + mcpOAuthCallbackPath(srv.ID)
@@ -331,7 +333,7 @@ func (s *Server) runMcpOAuthLogin(srv store.McpServer, redirectURL string, flow 
 	if err == nil {
 		// Rebuild cached clients so they pick up the stored token as their
 		// initial token source.
-		s.invalidateMcpCache()
+		s.invalidateMcpCacheForUser(srv.OwnerID, srv.ID)
 		slog.Info("mcp oauth login succeeded", "server", srv.ID)
 	} else {
 		slog.Warn("mcp oauth login failed", "server", srv.ID, "error", err)
@@ -339,23 +341,17 @@ func (s *Server) runMcpOAuthLogin(srv store.McpServer, redirectURL string, flow 
 }
 
 func (s *Server) findMcpServerForOAuth(w http.ResponseWriter, r *http.Request) (*store.McpServer, bool) {
-	id := r.PathValue("id")
-	servers, err := s.Store.ListMcpServers()
+	userID, _ := userIDFromContext(r)
+	srv, err := s.Store.GetMcpServerForUser(userID, r.PathValue("id"))
 	if err != nil {
-		internalError(w, r, "Failed to load MCP servers", err)
+		errorResponse(w, "MCP server not found", http.StatusNotFound)
 		return nil, false
 	}
-	for i := range servers {
-		if servers[i].ID == id {
-			if store.McpTransportOf(servers[i].Transport) != store.McpTransportHTTP || store.McpAuthOf(servers[i].Auth) != store.McpAuthOAuth {
-				errorResponse(w, "MCP server is not configured for OAuth over HTTP", http.StatusBadRequest)
-				return nil, false
-			}
-			return &servers[i], true
-		}
+	if store.McpTransportOf(srv.Transport) != store.McpTransportHTTP || store.McpAuthOf(srv.Auth) != store.McpAuthOAuth {
+		errorResponse(w, "MCP server is not configured for OAuth over HTTP", http.StatusBadRequest)
+		return nil, false
 	}
-	errorResponse(w, "MCP server not found", http.StatusNotFound)
-	return nil, false
+	return srv, true
 }
 
 func (s *Server) mcpOAuthConnected(serverID string) bool {
@@ -375,7 +371,7 @@ func (s *Server) handleMcpOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, map[string]any{"connected": true}, http.StatusOK)
 		return
 	}
-	flow, created := s.oauthFlows.begin(srv.ID)
+	flow, created := s.oauthFlows.begin(srv.ID, srv.OwnerID)
 	if created {
 		go s.runMcpOAuthLogin(*srv, s.mcpOAuthRedirectURLFromRequest(r, *srv), flow)
 	}
@@ -431,15 +427,15 @@ func (s *Server) handleMcpOAuthDisconnect(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if flow := s.oauthFlows.pending(srv.ID); flow != nil {
-		flow.deliver(oauthFlowOutcome{err: errors.New("oauth login cancelled by admin")})
-		s.oauthFlows.finish(flow, errors.New("oauth login cancelled by admin"))
+	if flow := s.oauthFlows.pending(srv.ID); flow != nil && flow.ownerID == srv.OwnerID {
+		flow.deliver(oauthFlowOutcome{err: errors.New("oauth login cancelled by user")})
+		s.oauthFlows.finish(flow, errors.New("oauth login cancelled by user"))
 	}
 	if err := s.Store.SetMcpOAuthState(srv.ID, nil); err != nil {
 		internalError(w, r, "Failed to clear OAuth state", err)
 		return
 	}
-	s.invalidateMcpCache()
+	s.invalidateMcpCacheForUser(srv.OwnerID, srv.ID)
 	auditLog(r, "mcp_server.oauth_disconnect", srv.ID, "name", srv.Name)
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
@@ -473,9 +469,9 @@ var mcpOAuthCallbackCopyEN = mcpOAuthCallbackCopy{
 	successTitle:     "Connected.",
 	successMessage:   "You can close this tab and return to Keryx.",
 	errorTitle:       "Sign-in didn't complete",
-	noPending:        "No pending OAuth login for this server. Start the connection from Admin → MCP servers again.",
-	stateMismatch:    "OAuth state mismatch. Start the connection from Admin again.",
-	cancelled:        "Sign-in was cancelled or denied. You can close this tab and retry from Admin.",
+	noPending:        "No pending OAuth login for this server. Start the connection from Plugins again.",
+	stateMismatch:    "OAuth state mismatch. Start the connection from Plugins again.",
+	cancelled:        "Sign-in was cancelled or denied. You can close this tab and retry from Plugins.",
 	missingCode:      "Missing authorization code.",
 	alreadyCompleted: "This sign-in was already completed. You can close this tab.",
 	closeTab:         "Close this tab",
@@ -488,9 +484,9 @@ var mcpOAuthCallbackCopyES = mcpOAuthCallbackCopy{
 	successTitle:     "Conectado.",
 	successMessage:   "Puedes cerrar esta pestaña y volver a Keryx.",
 	errorTitle:       "No se pudo completar el inicio de sesión",
-	noPending:        "No hay un inicio de sesión OAuth pendiente para este servidor. Inicia la conexión desde Admin → Servidores MCP nuevamente.",
-	stateMismatch:    "El estado de OAuth no coincide. Inicia la conexión desde Admin nuevamente.",
-	cancelled:        "El inicio de sesión fue cancelado o denegado. Puedes cerrar esta pestaña y reintentarlo desde Admin.",
+	noPending:        "No hay un inicio de sesión OAuth pendiente para este servidor. Inicia la conexión desde Plugins nuevamente.",
+	stateMismatch:    "El estado de OAuth no coincide. Inicia la conexión desde Plugins nuevamente.",
+	cancelled:        "El inicio de sesión fue cancelado o denegado. Puedes cerrar esta pestaña y reintentarlo desde Plugins.",
 	missingCode:      "Falta el código de autorización.",
 	alreadyCompleted: "Este inicio de sesión ya fue completado. Puedes cerrar esta pestaña.",
 	closeTab:         "Cerrar esta pestaña",

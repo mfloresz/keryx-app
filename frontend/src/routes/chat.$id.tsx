@@ -301,6 +301,7 @@ function ChatConversation({
           pendingWebSearch?: boolean;
           pendingFiles?: unknown[];
           pendingPinnedSkills?: string[];
+          pendingPinnedPlugins?: string[];
         }
       | undefined,
   );
@@ -430,6 +431,7 @@ function ChatConversation({
         body: buildRequestBody(
           pending.pendingWebSearch ?? false,
           pending.pendingPinnedSkills ?? [],
+          pending.pendingPinnedPlugins ?? [],
         ),
       },
     );
@@ -541,7 +543,11 @@ function ChatConversation({
 
   // ---- Request body shared by submit, edit and regenerate ----
   const buildRequestBody = React.useCallback(
-    (webSearch: boolean, pinnedSkills: string[] = []) =>
+    (
+      webSearch: boolean,
+      pinnedSkills: string[] = [],
+      pinnedPlugins: string[] = [],
+    ) =>
       buildChatRequestBody({
         preset: selectedPreset,
         webSearch,
@@ -550,6 +556,7 @@ function ChatConversation({
         agentId: selectedAgentId,
         projectId: selectedProjectId,
         pinnedSkills,
+        pinnedPlugins,
       }),
     [
       selectedPreset,
@@ -569,11 +576,13 @@ function ChatConversation({
       files,
       webSearch,
       pinnedSkills,
+      pinnedPlugins,
     }: {
       text: string;
       files: PendingAttachment[];
       webSearch: boolean;
       pinnedSkills: string[];
+      pinnedPlugins: string[];
     }) => {
       void (async () => {
         try {
@@ -602,7 +611,9 @@ function ChatConversation({
 
           void sendMessage(
             { parts: userMessageParts(text, fileParts, pinnedSkills) },
-            { body: buildRequestBody(webSearch, pinnedSkills) },
+            {
+              body: buildRequestBody(webSearch, pinnedSkills, pinnedPlugins),
+            },
           );
         } catch (err) {
           toast.error(
@@ -626,6 +637,7 @@ function ChatConversation({
         files: [],
         webSearch: webSearchGloballyEnabled,
         pinnedSkills: [],
+        pinnedPlugins: [],
       }),
     [handleSubmit, webSearchGloballyEnabled],
   );

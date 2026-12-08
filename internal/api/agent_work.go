@@ -56,7 +56,7 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	}
 
 	systemPrompt := ag.SystemPrompt
-	systemPrompt += renderSkillSections(s.resolveAgentSkills(ag.Skills), skillHeaderBound)
+	systemPrompt += renderSkillSections(s.resolveAgentSkills(w.ownerID, ag.Skills), skillHeaderBound)
 	agentKnowledge := s.loadAgentKnowledge(ag.Knowledge, w.ownerID)
 	systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
 	systemPrompt += s.Store.UserMemoryPromptSection(w.ownerID, ag.ID)
@@ -76,7 +76,7 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 			project = p
 		}
 	}
-	skills, serr := s.Store.ListEnabledSkills()
+	skills, serr := s.Store.ListEnabledSkillsForUser(w.ownerID)
 	if serr != nil {
 		skills = nil
 	}
@@ -109,10 +109,12 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	assistantMessageID := generateID()
 	mode := approvalModeOf(ag)
 	includeDestructive := w.interactive && mode != "auto"
-	mcpDefs, mcpRefs := s.mcpToolSet(ctx, includeDestructive)
+	// Agent/automation work has no composer selection: nil keeps every
+	// enabled server (the agent's own configuration is its opt-in).
+	mcpDefs, mcpRefs := s.mcpToolSet(ctx, w.ownerID, includeDestructive, nil)
 	if len(mcpDefs) > 0 {
 		systemPrompt += buildMcpSystemPrompt()
-		systemPrompt += s.mcpServerInstructionsSection(mcpRefs)
+		systemPrompt += s.mcpServerInstructionsSection(w.ownerID, mcpRefs)
 	}
 	budget := contextBudgetFor(modelID)
 	params := chatRunParams{
@@ -158,7 +160,7 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	}
 	if w.interactive && mode == "ask" && !w.allowWrite {
 		params.approvalHook = func(active *activeStream) ai.ToolApprovalFunc {
-			return s.toolApprovalHook(chatID, active)
+			return s.toolApprovalHook(chatID, active, mcpRefs)
 		}
 	}
 	// Usage is recorded by streamChatRun (it owns the totals).

@@ -112,6 +112,14 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
           (name): name is string => typeof name === "string" && name !== "",
         )
       : [];
+    // Plugins pinned for this message only (see buildChatRequestBody):
+    // forwarded so the backend offers only those MCP servers' tools.
+    // Absent/empty is the opt-in default: no plugin tools at all.
+    const pinnedPlugins = Array.isArray(request.pinnedPlugins)
+      ? request.pinnedPlugins.filter(
+          (id): id is string => typeof id === "string" && id !== "",
+        )
+      : [];
 
     // Convert UIMessage[] to backend ChatMessage[] (role + content + files).
     // Messages with neither text content nor file attachments are skipped:
@@ -255,6 +263,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
         agentId: (request.agentId as string) ?? "",
         projectId: (request.projectId as string) ?? "",
         ...(pinnedSkills.length ? { pinnedSkills } : {}),
+        ...(pinnedPlugins.length ? { pinnedPlugins } : {}),
         userMessage: lastUserMessage,
       }),
       signal: options.abortSignal,

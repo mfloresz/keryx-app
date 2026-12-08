@@ -71,12 +71,12 @@ func TestWebSearchConfigSingletonKeepsSecret(t *testing.T) {
 	}
 }
 
-func TestTelegramConfigSingletonKeepsSecret(t *testing.T) {
+func TestTelegramConfigPerUserKeepsSecret(t *testing.T) {
 	s := newSingletonTestStore(t)
 
-	cfg, err := s.GetTelegramConfig()
-	if err != nil || cfg == nil || !reflect.DeepEqual(cfg, &TelegramConfig{}) {
-		t.Fatalf("GetTelegramConfig empty = %+v,%v; want zero config", cfg, err)
+	cfg, err := s.GetTelegramConfigForUser("owner1")
+	if err != nil || cfg == nil || !reflect.DeepEqual(cfg, &TelegramConfig{OwnerUserID: "owner1"}) {
+		t.Fatalf("GetTelegramConfigForUser empty = %+v,%v; want zero config for owner", cfg, err)
 	}
 	want := &TelegramConfig{
 		Enabled:      true,
@@ -90,17 +90,34 @@ func TestTelegramConfigSingletonKeepsSecret(t *testing.T) {
 	if err := s.UpsertTelegramConfig(want); err != nil {
 		t.Fatalf("UpsertTelegramConfig: %v", err)
 	}
-	cfg, err = s.GetTelegramConfig()
+	cfg, err = s.GetTelegramConfigForUser("owner1")
 	if err != nil || !reflect.DeepEqual(cfg, want) {
-		t.Fatalf("GetTelegramConfig = %+v,%v; want %+v", cfg, err, want)
+		t.Fatalf("GetTelegramConfigForUser = %+v,%v; want %+v", cfg, err, want)
+	}
+	// A second user's config is independent.
+	other := &TelegramConfig{Enabled: true, BotToken: "tok999", MainAgentID: "agent9", OwnerUserID: "owner2"}
+	if err := s.UpsertTelegramConfig(other); err != nil {
+		t.Fatalf("UpsertTelegramConfig other: %v", err)
+	}
+	enabled, err := s.ListEnabledTelegramConfigs()
+	if err != nil || len(enabled) != 2 {
+		t.Fatalf("ListEnabledTelegramConfigs = %+v,%v; want 2", enabled, err)
 	}
 	// Empty BotToken keeps the stored token; other fields still update.
-	if err := s.UpsertTelegramConfig(&TelegramConfig{Enabled: false, MainAgentID: "agent2"}); err != nil {
+	if err := s.UpsertTelegramConfig(&TelegramConfig{Enabled: false, MainAgentID: "agent2", OwnerUserID: "owner1"}); err != nil {
 		t.Fatalf("UpsertTelegramConfig empty token: %v", err)
 	}
-	cfg, err = s.GetTelegramConfig()
+	cfg, err = s.GetTelegramConfigForUser("owner1")
 	if err != nil || cfg.BotToken != "tok123" || cfg.Enabled || cfg.MainAgentID != "agent2" {
-		t.Fatalf("GetTelegramConfig after empty token = %+v,%v; want tok123 kept, disabled, agent2", cfg, err)
+		t.Fatalf("GetTelegramConfigForUser after empty token = %+v,%v; want tok123 kept, disabled, agent2", cfg, err)
+	}
+	cfg2, _ := s.GetTelegramConfigForUser("owner2")
+	if cfg2.BotToken != "tok999" || !cfg2.Enabled {
+		t.Fatalf("other owner config disturbed: %+v", cfg2)
+	}
+	// Owner is required.
+	if err := s.UpsertTelegramConfig(&TelegramConfig{Enabled: true}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("ownerless upsert: got %v, want ErrInvalid", err)
 	}
 }
 

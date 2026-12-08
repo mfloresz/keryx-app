@@ -170,7 +170,7 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 				active.setProcessParts(p.timeline.partsSnapshot())
 			})
 		case "load_skill":
-			return s.execLoadSkillTool(input)
+			return s.execLoadSkillTool(p.userID, input)
 		case "fetch_url":
 			return execFetchURLTool(input, func(title, rawURL string) {
 				active.broadcast("source", map[string]string{

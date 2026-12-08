@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"keryx-server/internal/secure"
 )
@@ -75,8 +77,11 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureChatArtifactsCollection(chats); err != nil {
 		return fmt.Errorf("ensure chat artifacts: %w", err)
 	}
-	if _, err := s.ensureSkillsCollection(); err != nil {
+	if _, err := s.ensureSkillsCollection(users); err != nil {
 		return fmt.Errorf("ensure skills: %w", err)
+	}
+	if _, err := s.ensureUserSkillPrefsCollection(); err != nil {
+		return fmt.Errorf("ensure user skill prefs: %w", err)
 	}
 	if _, err := s.ensureAttachmentsCollection(users, chats); err != nil {
 		return fmt.Errorf("ensure attachments: %w", err)
@@ -98,7 +103,7 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureUsageDailyCollection(users); err != nil {
 		return fmt.Errorf("ensure usage daily: %w", err)
 	}
-	if _, err := s.ensureMcpServersCollection(); err != nil {
+	if _, err := s.ensureMcpServersCollection(users); err != nil {
 		return fmt.Errorf("ensure mcp servers: %w", err)
 	}
 	if _, err := s.ensureSkillFilesCollection(); err != nil {
@@ -242,6 +247,43 @@ func (s *Store) ensureIndex(c *core.Collection, name string, unique bool, column
 		return err
 	}
 	return nil
+}
+
+// dropIndex removes a named index from a collection (migration helper for
+// replacing a superseded definition). No-op when the index is absent.
+func (s *Store) dropIndex(c *core.Collection, name string) error {
+	needle := "`" + name + "`"
+	prev := slices.Clone(c.Indexes)
+	var kept []string
+	for _, idx := range prev {
+		if strings.Contains(idx, needle) {
+			continue
+		}
+		kept = append(kept, idx)
+	}
+	if len(kept) == len(prev) {
+		return nil
+	}
+	c.Indexes = kept
+	if err := s.App.Save(c); err != nil {
+		c.Indexes = prev
+		return err
+	}
+	return nil
+}
+
+// oldestAdminID returns the ID of the earliest-created admin user, or ""
+// when no admin exists yet. Legacy global rows (MCP servers, skills created
+// before per-user ownership) are reassigned to that user during migration.
+func (s *Store) oldestAdminID() (string, error) {
+	records, err := s.App.FindRecordsByFilter(UsersCollection, "role = {:role}", "+created", 1, 0, dbx.Params{"role": RoleAdmin})
+	if err != nil {
+		return "", err
+	}
+	if len(records) == 0 {
+		return "", nil
+	}
+	return records[0].Id, nil
 }
 
 // ensureIndexBestEffort is ensureIndex for unique indexes whose creation can

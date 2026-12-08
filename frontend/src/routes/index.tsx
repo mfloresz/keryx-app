@@ -68,11 +68,13 @@ function NewChat() {
     files,
     webSearch,
     pinnedSkills,
+    pinnedPlugins,
   }: {
     text: string;
     files: PendingAttachment[];
     webSearch: boolean;
     pinnedSkills: string[];
+    pinnedPlugins: string[];
   }) {
     if (isSubmitting) return;
     setIsSubmitting(true);
@@ -136,6 +138,7 @@ function NewChat() {
           pendingWebSearch: Boolean(webSearch),
           pendingFiles,
           pendingPinnedSkills: pinnedSkills,
+          pendingPinnedPlugins: pinnedPlugins,
         },
       });
     } catch (err) {
