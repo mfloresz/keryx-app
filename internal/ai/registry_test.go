@@ -23,6 +23,7 @@ func TestResolveModel(t *testing.T) {
 		{name: "openrouter muse spark model", modelID: "openrouter/meta/muse-spark-1.3-contributor", wantProvider: "openrouter", wantUpstream: "meta/muse-spark-1.3-contributor"},
 		{name: "openrouter claude haiku model", modelID: "openrouter/anthropic/claude-haiku-5.5", wantProvider: "openrouter", wantUpstream: "anthropic/claude-haiku-5.5"},
 		{name: "openrouter muse ember model", modelID: "openrouter/meta/muse-ember", wantProvider: "openrouter", wantUpstream: "meta/muse-ember"},
+		{name: "openrouter muse ember 1.1 free model", modelID: "openrouter/meta/muse-ember-1.1:free", wantProvider: "openrouter", wantUpstream: "meta/muse-ember-1.1:free"},
 		{name: "openrouter inkling mini model", modelID: "openrouter/thinkingmachines/inkling-2-mini", wantProvider: "openrouter", wantUpstream: "thinkingmachines/inkling-2-mini"},
 		{name: "openrouter ling air model", modelID: "openrouter/inclusionai/ling-3.2-air", wantProvider: "openrouter", wantUpstream: "inclusionai/ling-3.2-air"},
 		{name: "openrouter reasoning variant keeps effort", modelID: "openrouter/openai/gpt-6-luna (reasoning: medium)", wantProvider: "openrouter", wantUpstream: "openai/gpt-6-luna (reasoning: medium)"},
@@ -132,6 +133,9 @@ func TestOpenRouterCatalogMetadata(t *testing.T) {
 	}
 	if m := byID["openrouter/meta/muse-ember"]; !m.SupportsImages {
 		t.Error("meta/muse-ember should support images")
+	}
+	if m := byID["openrouter/meta/muse-ember-1.1:free"]; !m.SupportsImages || !m.SupportsSearch || m.MaxContext != 524288 {
+		t.Errorf("meta/muse-ember-1.1:free = %+v, want same capabilities as meta/muse-ember", m)
 	}
 	if m := byID["openrouter/thinkingmachines/inkling-2-mini"]; !m.SupportsImages {
 		t.Error("thinkingmachines/inkling-2-mini should support images")
