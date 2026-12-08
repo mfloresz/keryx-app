@@ -33,6 +33,7 @@ import { Button } from "#/components/ui/button";
 import { useI18n } from "#/i18n";
 import { useArtifactStore } from "#/stores/artifact";
 
+import { ChatImage } from "./image-viewer";
 import { InlineHtmlPreview } from "./inline-html-preview";
 import { useWidgetsSend } from "./widgets-send-context";
 
@@ -130,6 +131,7 @@ const components = {
   ...quizComponents,
   pre: MarkdownPre,
   a: MarkdownLink,
+  img: ChatImage,
 };
 
 export interface MarkdownProps {

@@ -77,14 +77,15 @@ func TestApplyAgentToolWhitelist(t *testing.T) {
 // silently skipped, disabled skills are not injected.
 func TestResolveAgentSkillsSkipsUnknownAndDisabled(t *testing.T) {
 	env := newAPITestEnv(t)
-	if _, err := env.store.CreateSkill(&store.Skill{Name: "alpha", Instructions: "A", Enabled: true}); err != nil {
+	owner := testUser(t, env, "resolve-owner@example.com")
+	if _, err := env.store.CreateSkill(&store.Skill{OwnerID: owner.User.ID, Name: "alpha", Instructions: "A", Enabled: true}); err != nil {
 		t.Fatalf("create skill: %v", err)
 	}
-	if _, err := env.store.CreateSkill(&store.Skill{Name: "beta", Instructions: "B", Enabled: false}); err != nil {
+	if _, err := env.store.CreateSkill(&store.Skill{OwnerID: owner.User.ID, Name: "beta", Instructions: "B", Enabled: false}); err != nil {
 		t.Fatalf("create skill: %v", err)
 	}
 
-	got := env.server.resolveAgentSkills([]string{"alpha", "ghost", "beta"})
+	got := env.server.resolveAgentSkills(owner.User.ID, []string{"alpha", "ghost", "beta"})
 	if len(got) != 1 || got[0].Name != "alpha" {
 		t.Fatalf("expected only alpha, got %+v", got)
 	}
@@ -261,10 +262,10 @@ func TestPersistUserMessageStampsPinnedSkills(t *testing.T) {
 func TestListSkillsEndpoint(t *testing.T) {
 	env := newAPITestEnv(t)
 	u := testUser(t, env, "skills-public@example.com")
-	if _, err := env.store.CreateSkill(&store.Skill{Name: "on", Description: "enabled", Enabled: true}); err != nil {
+	if _, err := env.store.CreateSkill(&store.Skill{OwnerID: u.User.ID, Name: "on", Description: "enabled", Enabled: true}); err != nil {
 		t.Fatalf("create skill: %v", err)
 	}
-	if _, err := env.store.CreateSkill(&store.Skill{Name: "off", Description: "disabled", Enabled: false}); err != nil {
+	if _, err := env.store.CreateSkill(&store.Skill{OwnerID: u.User.ID, Name: "off", Description: "disabled", Enabled: false}); err != nil {
 		t.Fatalf("create skill: %v", err)
 	}
 

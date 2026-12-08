@@ -81,20 +81,17 @@ func (s *Store) ListSkillFiles(skillID string) ([]SkillFile, error) {
 	return out, nil
 }
 
-// GetSkillFileContent resolves a skill file by skill name + path.
-func (s *Store) GetSkillFileContent(skillName, path string) (string, error) {
+// GetSkillFileContent resolves a skill file by skill ID + path. Callers
+// resolve the skill (and its visibility for the user) first.
+func (s *Store) GetSkillFileContent(skillID, path string) (string, error) {
 	clean, err := CleanSkillFilePath(path)
-	if err != nil {
-		return "", err
-	}
-	skill, err := s.GetSkillByName(skillName)
 	if err != nil {
 		return "", err
 	}
 	rec, err := s.App.FindFirstRecordByFilter(
 		SkillFilesCollection,
 		"skill = {:s} && path = {:p}",
-		dbx.Params{"s": skill.ID, "p": clean},
+		dbx.Params{"s": skillID, "p": clean},
 	)
 	if err != nil {
 		return "", ErrNotFound

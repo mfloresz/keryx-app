@@ -5,7 +5,7 @@ LDFLAGS := -s -w -X main.Version=$(VERSION)
 .PHONY: frontend build linux-arm64 linux-armv7 compress dev run clean
 
 frontend:
-	cd frontend && npm install && npm run build
+	cd frontend && bun install --frozen-lockfile && bun run build
 
 build: frontend
 	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o bin/$(BIN)-linux-amd64-$(VERSION) ./cmd/server
@@ -33,7 +33,7 @@ compress:
 
 dev:
 	@echo "Run in two terminals:"
-	@echo "  1) cd frontend && npm run dev"
+	@echo "  1) cd frontend && bun run dev"
 	@echo "  2) go run ./cmd/server --addr :5176 --static-dir ./frontend/dist"
 
 run:

@@ -5,10 +5,27 @@ const SESSION_CACHE_TTL_MS = 30_000;
 
 let cachedSession: AuthSession | null = null;
 let cachedSessionAt = 0;
+// Bumped whenever the session is invalidated or replaced (logout, login,
+// profile update). A getSession() fetch that started before the bump
+// describes the old session, so its result is discarded on arrival
+// instead of resurrecting a cache entry the logout just cleared.
+let sessionGeneration = 0;
+let inFlightSession: Promise<AuthSession | null> | null = null;
 
 function clearStoredSession(): void {
   cachedSession = null;
   cachedSessionAt = 0;
+}
+
+function invalidateSession(): void {
+  sessionGeneration += 1;
+  inFlightSession = null;
+  clearStoredSession();
+}
+
+function cacheSession(session: AuthSession): void {
+  cachedSession = session;
+  cachedSessionAt = Date.now();
 }
 
 // The session lives in an HttpOnly cookie (keryx_session) set by the server
@@ -49,15 +66,34 @@ export const apiAuthAdapter: AuthAdapter = {
       return cachedSession;
     }
 
-    const session = await fetchAppSession();
-    if (session) {
-      cachedSession = session;
-      cachedSessionAt = Date.now();
-      return session;
+    // Concurrent callers (router guard, preloads, the auth store) share a
+    // single in-flight request instead of racing several fetches.
+    if (inFlightSession) {
+      return inFlightSession;
     }
 
-    clearStoredSession();
-    return null;
+    const generation = sessionGeneration;
+    const request = (async () => {
+      const session = await fetchAppSession();
+      if (generation !== sessionGeneration) {
+        return null;
+      }
+      if (session) {
+        cacheSession(session);
+        return session;
+      }
+
+      clearStoredSession();
+      return null;
+    })();
+    inFlightSession = request;
+    const settle = () => {
+      if (inFlightSession === request) {
+        inFlightSession = null;
+      }
+    };
+    void request.then(settle, settle);
+    return request;
   },
 
   async getSetupStatus() {
@@ -72,6 +108,7 @@ export const apiAuthAdapter: AuthAdapter = {
   },
 
   async login(email, password) {
+    invalidateSession();
     const response = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -91,12 +128,12 @@ export const apiAuthAdapter: AuthAdapter = {
 
     const verifiedSession = await fetchAppSession();
     const finalSession = verifiedSession ?? session;
-    cachedSession = finalSession;
-    cachedSessionAt = Date.now();
+    cacheSession(finalSession);
     return finalSession;
   },
 
   async register(email, password, name) {
+    invalidateSession();
     const response = await fetch("/api/auth/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -116,18 +153,22 @@ export const apiAuthAdapter: AuthAdapter = {
 
     const verifiedSession = await fetchAppSession();
     const finalSession = verifiedSession ?? session;
-    cachedSession = finalSession;
-    cachedSessionAt = Date.now();
+    cacheSession(finalSession);
     return finalSession;
   },
 
   async logout() {
+    // Invalidate before the request as well as after it: session fetches
+    // already in flight must not repopulate the cache when they resolve
+    // after the server revoked the session, and callers during the
+    // request must not join those stale fetches.
+    invalidateSession();
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } catch {
       // Best effort: clear local state even if the request fails.
     }
-    clearStoredSession();
+    invalidateSession();
   },
 
   async getAuthorizationHeaders() {
@@ -161,8 +202,8 @@ export const apiAuthAdapter: AuthAdapter = {
 
     const payload = await response.json();
     const session = userFromPayload(payload);
-    cachedSession = session;
-    cachedSessionAt = Date.now();
+    invalidateSession();
+    cacheSession(session);
     return session;
   },
 

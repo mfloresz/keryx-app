@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import { PlusIcon, SparklesIcon, Trash2Icon } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
@@ -17,25 +16,23 @@ import { Label } from "#/components/ui/label";
 import { Switch } from "#/components/ui/switch";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { useI18n } from "#/i18n";
+import { PluginsTab } from "#/components/capabilities/plugins-tab";
 import {
-  createAdminSkill,
-  deleteAdminSkill,
+  createSkill,
+  deleteSkill,
   deleteSkillFile,
   importSkillBundleFiles,
   importSkillBundleZip,
   importSkillFromURL,
   importSkillMarkdown,
-  listAdminSkills,
-  listGallerySkills,
-  listPlugins,
   listSkillFiles,
-  updateAdminSkill,
+  listSkillsCatalog,
+  setSkillActivation,
+  updateSkill,
   upsertSkillFile,
   type GallerySkill,
-  type PluginServer,
   type SkillBundleFileInput,
   type SkillFileInfo,
-  type SkillSummary,
 } from "#/services/capabilities";
 import { useAuth } from "#/stores/auth";
 
@@ -84,16 +81,16 @@ export function CapabilitiesPage() {
         {tab === "skills" ? (
           <SkillsGallery isAdmin={isAdmin} />
         ) : (
-          <PluginsGallery />
+          <PluginsTab />
         )}
       </div>
     </div>
   );
 }
 
-/** Admin list entries carry instructions/enabled; the user gallery list
- * (GET /api/skills) only carries the summary shape. */
-type SkillListItem = GallerySkill | SkillSummary;
+/** Catalog entries: every skill visible to the caller (own + shared) with
+ * its effective state (active/mine/shared) for this user. */
+type SkillListItem = GallerySkill;
 
 function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
   const { t } = useI18n();
@@ -105,11 +102,11 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
 
   const load = React.useCallback(async () => {
     try {
-      setSkills(isAdmin ? await listAdminSkills() : await listGallerySkills());
+      setSkills(await listSkillsCatalog());
     } catch {
       setSkills([]);
     }
-  }, [isAdmin]);
+  }, []);
 
   React.useEffect(() => {
     void load();
@@ -123,21 +120,16 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
       (skill.description ?? "").toLowerCase().includes(q)
     );
   });
-  const enabledCount = (skills ?? []).filter(
-    (s) => !("enabled" in s) || s.enabled !== false,
-  ).length;
+  const enabledCount = (skills ?? []).filter((s) => s.active !== false).length;
 
+  // The card switch is the caller's personal activation choice.
   async function handleToggle(skill: SkillListItem, next: boolean) {
     try {
-      const updated = await updateAdminSkill(skill.id, {
-        name: skill.name,
-        description: skill.description,
-        instructions: "instructions" in skill ? (skill.instructions ?? "") : "",
-        allowedTools: skill.allowedTools ?? [],
-        enabled: next,
-      });
+      const res = await setSkillActivation(skill.id, next);
       setSkills((current) =>
-        (current ?? []).map((s) => (s.id === skill.id ? updated : s)),
+        (current ?? []).map((s) =>
+          s.id === skill.id ? { ...s, active: res.active } : s,
+        ),
       );
     } catch (err) {
       toast.error(
@@ -150,7 +142,7 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
     if (!toDelete) return;
     setIsDeleting(true);
     try {
-      await deleteAdminSkill(toDelete.id);
+      await deleteSkill(toDelete.id);
       setSkills((current) =>
         (current ?? []).filter((s) => s.id !== toDelete.id),
       );
@@ -188,7 +180,7 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
         {t("capabilities.userHint")}
       </p>
 
-      {isAdmin ? <AdminSkillForms onChanged={load} /> : null}
+      <SkillForms onChanged={load} />
 
       {skills === null ? (
         <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
@@ -214,13 +206,13 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
                     {skill.name}
                   </span>
                 </button>
-                {isAdmin ? (
-                  <span className="flex shrink-0 items-center gap-1">
-                    <Switch
-                      checked={!("enabled" in skill) || skill.enabled !== false}
-                      onCheckedChange={(next) => void handleToggle(skill, next)}
-                      aria-label={t("capabilities.enabled")}
-                    />
+                <span className="flex shrink-0 items-center gap-1">
+                  <Switch
+                    checked={skill.active !== false}
+                    onCheckedChange={(next) => void handleToggle(skill, next)}
+                    aria-label={t("capabilities.enabled")}
+                  />
+                  {skill.mine || (isAdmin && skill.shared) ? (
                     <Button
                       type="button"
                       variant="ghost"
@@ -231,6 +223,18 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
                     >
                       <Trash2Icon className="size-4" />
                     </Button>
+                  ) : null}
+                </span>
+              </div>
+              <div className="flex gap-1">
+                {skill.mine ? (
+                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                    {t("capabilities.skillMine")}
+                  </span>
+                ) : null}
+                {skill.shared ? (
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    {t("capabilities.skillShared")}
                   </span>
                 ) : null}
               </div>
@@ -262,7 +266,8 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
       {detail ? (
         <SkillDetailDialog
           skill={detail}
-          isAdmin={isAdmin}
+          canEdit={Boolean(detail.mine || (isAdmin && detail.shared))}
+          onChanged={load}
           onClose={() => setDetail(null)}
         />
       ) : null}
@@ -285,12 +290,13 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
+function SkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
   const { t } = useI18n();
   const [name, setName] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [instructions, setInstructions] = React.useState("");
   const [enabled, setEnabled] = React.useState(true);
+  const [shared, setShared] = React.useState(false);
   const [markdown, setMarkdown] = React.useState("");
   const [url, setUrl] = React.useState("");
   const [bundleFile, setBundleFile] = React.useState<File | null>(null);
@@ -383,17 +389,22 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
           <Switch checked={enabled} onCheckedChange={setEnabled} />
           {t("capabilities.enabled")}
         </label>
+        <label className="flex items-center gap-2 text-sm">
+          <Switch checked={shared} onCheckedChange={setShared} />
+          {t("capabilities.sharedSkill")}
+        </label>
         <Button
           type="button"
           disabled={busy || !name.trim() || !instructions.trim()}
           onClick={() =>
             void run(
               () =>
-                createAdminSkill({
+                createSkill({
                   name: name.trim(),
                   description: description.trim(),
                   instructions,
                   enabled,
+                  shared,
                 }),
               "capabilities.createSuccess",
             )
@@ -421,7 +432,7 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
             disabled={busy || !markdown.trim()}
             onClick={() =>
               void run(
-                () => importSkillMarkdown(markdown),
+                () => importSkillMarkdown(markdown, shared),
                 "capabilities.importSuccess",
               )
             }
@@ -441,7 +452,7 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
             disabled={busy || !url.trim()}
             onClick={() =>
               void run(
-                () => importSkillFromURL(url.trim()),
+                () => importSkillFromURL(url.trim(), shared),
                 "capabilities.importSuccess",
               )
             }
@@ -494,7 +505,7 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
             disabled={busy || folderFiles.length === 0}
             onClick={() =>
               void run(
-                () => importSkillBundleFiles(folderFiles),
+                () => importSkillBundleFiles(folderFiles, shared),
                 "capabilities.importSuccess",
               )
             }
@@ -516,27 +527,73 @@ function AdminSkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
 
 function SkillDetailDialog({
   skill,
-  isAdmin,
+  canEdit,
+  onChanged,
   onClose,
 }: {
   skill: SkillListItem;
-  isAdmin: boolean;
+  canEdit: boolean;
+  onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const instructions = "instructions" in skill ? skill.instructions : undefined;
+  const instructions = skill.instructions;
   const [files, setFiles] = React.useState<SkillFileInfo[] | null>(null);
   const [filePath, setFilePath] = React.useState("");
   const [fileContent, setFileContent] = React.useState("");
+  const [shared, setShared] = React.useState(Boolean(skill.shared));
+  const [globalEnabled, setGlobalEnabled] = React.useState(
+    skill.enabled !== false,
+  );
 
   const loadFiles = React.useCallback(async () => {
-    if (!isAdmin) return;
+    if (!canEdit) return;
     try {
       setFiles(await listSkillFiles(skill.id));
     } catch {
       setFiles([]);
     }
-  }, [isAdmin, skill.id]);
+  }, [canEdit, skill.id]);
+
+  async function handleSharedToggle(next: boolean) {
+    setShared(next);
+    try {
+      await updateSkill(skill.id, {
+        name: skill.name,
+        description: skill.description,
+        instructions: skill.instructions ?? "",
+        allowedTools: skill.allowedTools ?? [],
+        enabled: globalEnabled,
+        shared: next,
+      });
+      await onChanged();
+    } catch (err) {
+      setShared(!next);
+      toast.error(
+        err instanceof Error ? err.message : t("capabilities.updateFailed"),
+      );
+    }
+  }
+
+  async function handleGlobalToggle(next: boolean) {
+    setGlobalEnabled(next);
+    try {
+      await updateSkill(skill.id, {
+        name: skill.name,
+        description: skill.description,
+        instructions: skill.instructions ?? "",
+        allowedTools: skill.allowedTools ?? [],
+        enabled: next,
+        shared,
+      });
+      await onChanged();
+    } catch (err) {
+      setGlobalEnabled(!next);
+      toast.error(
+        err instanceof Error ? err.message : t("capabilities.updateFailed"),
+      );
+    }
+  }
 
   React.useEffect(() => {
     void loadFiles();
@@ -602,7 +659,25 @@ function SkillDetailDialog({
             </p>
           )}
         </div>
-        {isAdmin ? (
+        {canEdit ? (
+          <div className="flex flex-wrap gap-4">
+            <label className="flex items-center gap-2 text-sm">
+              <Switch
+                checked={globalEnabled}
+                onCheckedChange={(next) => void handleGlobalToggle(next)}
+              />
+              {t("capabilities.enabled")}
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <Switch
+                checked={shared}
+                onCheckedChange={(next) => void handleSharedToggle(next)}
+              />
+              {t("capabilities.sharedSkill")}
+            </label>
+          </div>
+        ) : null}
+        {canEdit ? (
           <div className="space-y-2">
             <Label>{t("capabilities.filesTitle")}</Label>
             {files === null ? (
@@ -670,72 +745,3 @@ function SkillDetailDialog({
   );
 }
 
-function PluginsGallery() {
-  const { t } = useI18n();
-  const [servers, setServers] = React.useState<PluginServer[] | null>(null);
-
-  React.useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      try {
-        const list = await listPlugins();
-        if (!cancelled) setServers(list);
-      } catch {
-        if (!cancelled) setServers([]);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  if (servers === null) {
-    return <p className="text-sm text-muted-foreground">{t("app.loading")}</p>;
-  }
-  if (servers.length === 0) {
-    return (
-      <div className="flex flex-col items-center gap-2 py-12 text-center">
-        <SparklesIcon className="size-8 text-muted-foreground" />
-        <p className="text-sm font-medium">{t("capabilities.pluginsEmpty")}</p>
-        <p className="max-w-md text-xs text-muted-foreground">
-          {t("capabilities.pluginsEmptyHint")}
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      {servers.map((server) => (
-        <div
-          key={server.name}
-          className={cn(
-            "flex flex-col gap-2 rounded-xl border bg-card p-4 shadow-sm",
-          )}
-        >
-          <p className="font-medium">{server.name}</p>
-          <p className="text-xs text-muted-foreground">
-            {t("capabilities.pluginTools", { count: server.tools.length })}
-          </p>
-          <div className="space-y-1.5">
-            {server.tools.map((tool) => (
-              <div key={tool.name} className="text-xs">
-                <span className="font-mono">{tool.remoteName}</span>{" "}
-                {tool.destructive ? (
-                  <span className="rounded bg-destructive/10 px-1 py-0.5 text-[10px] font-medium text-destructive">
-                    {t("capabilities.destructiveBadge")}
-                  </span>
-                ) : null}
-                {tool.description ? (
-                  <span className="block truncate text-muted-foreground">
-                    {tool.description}
-                  </span>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}

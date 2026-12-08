@@ -170,7 +170,7 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 				active.setProcessParts(p.timeline.partsSnapshot())
 			})
 		case "load_skill":
-			return s.execLoadSkillTool(input)
+			return s.execLoadSkillTool(p.userID, input)
 		case "fetch_url":
 			return execFetchURLTool(input, func(title, rawURL string) {
 				active.broadcast("source", map[string]string{
@@ -190,7 +190,7 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 			return s.execRecallMemoryTool(p, input)
 		}
 		if _, isMcp := p.mcpRefs[toolName]; isMcp {
-			return s.execMcpTool(ctx, p.mcpRefs, toolName, input)
+			return s.execMcpTool(ctx, p, p.mcpRefs, toolName, input)
 		}
 		if p.projectExec != nil {
 			return p.projectExec(ctx, toolName, input)

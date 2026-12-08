@@ -183,10 +183,11 @@ func (s *Server) handleAdminCreateInvitation(w http.ResponseWriter, r *http.Requ
 	}
 	auditLog(r, "invitation.create", inv.ID, "email", email, "role", role)
 
-	baseURL := s.Cfg.AppBaseURL
+	baseURL := strings.TrimSuffix(s.Cfg.AppBaseURL, "/")
 	if baseURL == "" {
 		baseURL = fmt.Sprintf("http://%s", r.Host)
 	}
+	invitationURL := fmt.Sprintf("%s/invite/%s", baseURL, rawToken)
 
 	jsonResponse(w, map[string]any{
 		"invitation": map[string]any{
@@ -198,7 +199,11 @@ func (s *Server) handleAdminCreateInvitation(w http.ResponseWriter, r *http.Requ
 			"createdBy": inv.CreatedBy,
 			"createdAt": inv.CreatedAt,
 		},
-		"invitationUrl": fmt.Sprintf("%s/invite/%s", baseURL, rawToken),
+		"invitationUrl": invitationURL,
+		// The raw token is returned once, here at creation (it is only stored
+		// hashed), so the admin UI can use invitationUrl directly instead of
+		// reconstructing it.
+		"token": rawToken,
 	}, http.StatusOK)
 }
 

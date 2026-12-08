@@ -1,32 +1,45 @@
 package store
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
+// Skill visibility rules (direct PocketBase API): a skill is visible to its
+// owner and, when shared, to every authenticated user. Edits/deletes belong
+// to the owner, plus admins over shared skills (moderation). The Keryx API
+// enforces the same checks in its handlers.
+const (
+	skillViewRule   = "@request.auth.id != '' && (owner = @request.auth.id || shared = true)"
+	skillCreateRule = "@request.auth.id != '' && owner = @request.auth.id"
+	skillEditRule   = "@request.auth.id != '' && (owner = @request.auth.id || (@collection.users.id = @request.auth.id && @collection.users.role = 'admin' && shared = true))"
+)
+
 // ensureSkillsCollection creates the skills collection: named instruction
-// packs admins can toggle for stream injection.
-func (s *Store) ensureSkillsCollection() (*core.Collection, error) {
+// packs owned by a user and optionally shared with everyone.
+func (s *Store) ensureSkillsCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(SkillsCollection); err == nil {
-		return s.migrateSkillsCollection(existing)
+		return s.migrateSkillsCollection(existing, users)
 	}
 	c := core.NewBaseCollection(SkillsCollection)
-	adminOnly := adminRule
-	c.ListRule = new(adminOnly)
-	c.ViewRule = new(adminOnly)
-	c.CreateRule = new(adminOnly)
-	c.UpdateRule = new(adminOnly)
-	c.DeleteRule = new(adminOnly)
+	viewRule, createRule, editRule := skillViewRule, skillCreateRule, skillEditRule
+	c.ListRule = new(viewRule)
+	c.ViewRule = new(viewRule)
+	c.CreateRule = new(createRule)
+	c.UpdateRule = new(editRule)
+	c.DeleteRule = new(editRule)
+	c.Fields.Add(&core.RelationField{Name: "owner", CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true})
+	c.Fields.Add(&core.BoolField{Name: "shared"})
 	c.Fields.Add(&core.TextField{Name: "name", Required: true, Max: 120})
 	c.Fields.Add(&core.TextField{Name: "description", Max: 500})
 	c.Fields.Add(&core.TextField{Name: "instructions", Max: maxLongTextChars})
 	c.Fields.Add(&core.JSONField{Name: "allowed_tools"})
 	c.Fields.Add(&core.BoolField{Name: "enabled"})
 	addSystemDateFields(c)
-	c.AddIndex("idx_skills_name_unique", true, "name", "")
+	c.AddIndex("idx_skills_owner_name_unique", true, "owner, name", "")
 	if err := s.App.Save(c); err != nil {
 		return nil, err
 	}
@@ -36,7 +49,7 @@ func (s *Store) ensureSkillsCollection() (*core.Collection, error) {
 // migrateSkillsCollection reconciles an existing skills collection with the
 // current schema: instructions are long free-form text, so they must not keep
 // PocketBase's implicit 5000-char limit.
-func (s *Store) migrateSkillsCollection(c *core.Collection) (*core.Collection, error) {
+func (s *Store) migrateSkillsCollection(c *core.Collection, users *core.Collection) (*core.Collection, error) {
 	if err := s.ensureField(c, &core.TextField{Name: "instructions", Max: maxLongTextChars}); err != nil {
 		return nil, err
 	}
@@ -46,12 +59,65 @@ func (s *Store) migrateSkillsCollection(c *core.Collection) (*core.Collection, e
 	if err := s.ensureField(c, &core.JSONField{Name: "allowed_tools"}); err != nil {
 		return nil, err
 	}
+	if err := s.ensureField(c, &core.RelationField{Name: "owner", CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true}); err != nil {
+		return nil, err
+	}
+	if err := s.ensureField(c, &core.BoolField{Name: "shared"}); err != nil {
+		return nil, err
+	}
+	// Legacy skills predate ownership: they were global, so they become
+	// shared skills of the oldest admin. Ownerless rows are the marker —
+	// new skills always carry an owner (enforced in Go validation).
+	adminID, _ := s.oldestAdminID()
+	records, err := s.App.FindRecordsByFilter(SkillsCollection, "", "", 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range records {
+		if r.GetString("owner") != "" {
+			continue
+		}
+		if adminID != "" {
+			r.Set("owner", adminID)
+		}
+		r.Set("shared", true)
+		if err := s.App.Save(r); err != nil {
+			return nil, err
+		}
+	}
+	// Visibility rules replace the historical admin-only rules.
+	viewRule, createRule, editRule := skillViewRule, skillCreateRule, skillEditRule
+	rulesChanged := c.ListRule == nil || *c.ListRule != viewRule ||
+		c.ViewRule == nil || *c.ViewRule != viewRule ||
+		c.CreateRule == nil || *c.CreateRule != createRule ||
+		c.UpdateRule == nil || *c.UpdateRule != editRule ||
+		c.DeleteRule == nil || *c.DeleteRule != editRule
+	if rulesChanged {
+		c.ListRule = new(viewRule)
+		c.ViewRule = new(viewRule)
+		c.CreateRule = new(createRule)
+		c.UpdateRule = new(editRule)
+		c.DeleteRule = new(editRule)
+		if err := s.App.Save(c); err != nil {
+			return nil, err
+		}
+	}
+	// Name uniqueness becomes per-owner (shared-name uniqueness across
+	// owners is enforced in Go in skillNameTaken).
+	if err := s.dropIndex(c, "idx_skills_name_unique"); err != nil {
+		return nil, err
+	}
+	if err := s.ensureIndex(c, "idx_skills_owner_name_unique", true, "owner, name", ""); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
 // Skill is a named instruction pack that can be injected into chat streams.
 type Skill struct {
 	ID           string `json:"id"`
+	OwnerID      string `json:"ownerId,omitempty"`
+	Shared       bool   `json:"shared"`
 	Name         string `json:"name"`
 	Description  string `json:"description"`
 	Instructions string `json:"instructions"`
@@ -65,6 +131,8 @@ type Skill struct {
 func skillFromRecord(r *core.Record) *Skill {
 	return &Skill{
 		ID:           r.Id,
+		OwnerID:      r.GetString("owner"),
+		Shared:       r.GetBool("shared"),
 		Name:         r.GetString("name"),
 		Description:  r.GetString("description"),
 		Instructions: r.GetString("instructions"),
@@ -101,6 +169,132 @@ func (s *Store) ListEnabledSkills() ([]Skill, error) {
 	return out, nil
 }
 
+// ListSkillsForUser returns every skill visible to the user (own + shared),
+// sorted by name, without name deduplication.
+func (s *Store) ListSkillsForUser(userID string) ([]Skill, error) {
+	records, err := s.App.FindRecordsByFilter(SkillsCollection, "owner = {:u} || shared = true", "name", 0, 0, dbx.Params{"u": userID})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Skill, 0, len(records))
+	for _, r := range records {
+		out = append(out, *skillFromRecord(r))
+	}
+	return out, nil
+}
+
+// ListEnabledSkillsForUser returns the skills effectively active for the
+// user: visible, globally enabled and not deactivated by the user. When the
+// user's own skill shadows a shared skill of the same name, only the own
+// one is returned.
+func (s *Store) ListEnabledSkillsForUser(userID string) ([]Skill, error) {
+	visible, err := s.ListSkillsForUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	prefs, err := s.userSkillPrefsMap(userID)
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]Skill)
+	// Shared first, own second so an own skill shadows a shared namesake.
+	for _, pass := range []bool{false, true} {
+		for _, sk := range visible {
+			if !sk.Enabled {
+				continue
+			}
+			if enabled, ok := prefs[sk.ID]; ok && !enabled {
+				continue
+			}
+			own := sk.OwnerID == userID
+			if own != pass {
+				continue
+			}
+			byName[sk.Name] = sk
+		}
+	}
+	out := make([]Skill, 0, len(byName))
+	for _, sk := range byName {
+		out = append(out, sk)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// SkillCatalogItem is a visible skill annotated for one user: Mine marks
+// ownership (own skills shadow shared namesakes) and Active is the
+// effective state for that user.
+type SkillCatalogItem struct {
+	Skill
+	Mine   bool `json:"mine"`
+	Active bool `json:"active"`
+}
+
+// ListSkillsCatalogForUser returns every skill visible to the user (own +
+// shared, any enabled state), deduplicated by name with own winning.
+func (s *Store) ListSkillsCatalogForUser(userID string) ([]SkillCatalogItem, error) {
+	visible, err := s.ListSkillsForUser(userID)
+	if err != nil {
+		return nil, err
+	}
+	prefs, err := s.userSkillPrefsMap(userID)
+	if err != nil {
+		return nil, err
+	}
+	byName := make(map[string]SkillCatalogItem)
+	for _, pass := range []bool{false, true} {
+		for _, sk := range visible {
+			own := sk.OwnerID == userID
+			if own != pass {
+				continue
+			}
+			active := sk.Enabled
+			if enabled, ok := prefs[sk.ID]; ok && !enabled {
+				active = false
+			}
+			byName[sk.Name] = SkillCatalogItem{Skill: sk, Mine: own, Active: active}
+		}
+	}
+	out := make([]SkillCatalogItem, 0, len(byName))
+	for _, item := range byName {
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// GetSkillByNameForUser resolves a skill by name among those visible to the
+// user (own skill wins over a shared namesake), regardless of enabled state.
+func (s *Store) GetSkillByNameForUser(userID, name string) (*Skill, error) {
+	records, err := s.App.FindRecordsByFilter(SkillsCollection, "name = {:n} && (owner = {:u} || shared = true)", "", 0, 0, dbx.Params{"n": name, "u": userID})
+	if err != nil {
+		return nil, err
+	}
+	if len(records) == 0 {
+		return nil, ErrNotFound
+	}
+	for _, r := range records {
+		if r.GetString("owner") == userID {
+			return skillFromRecord(r), nil
+		}
+	}
+	return skillFromRecord(records[0]), nil
+}
+
+// SkillActiveForUser reports whether a skill is effectively active for the
+// user (globally enabled and not deactivated by them).
+func (s *Store) SkillActiveForUser(userID string, skill *Skill) (bool, error) {
+	if skill == nil || !skill.Enabled {
+		return false, nil
+	}
+	prefs, err := s.userSkillPrefsMap(userID)
+	if err != nil {
+		return false, err
+	}
+	enabled, ok := prefs[skill.ID]
+	return !ok || enabled, nil
+}
+
 // GetSkillByName resolves one skill regardless of enabled state (tool exec).
 func (s *Store) GetSkillByName(name string) (*Skill, error) {
 	record, err := s.App.FindFirstRecordByFilter(
@@ -123,15 +317,40 @@ func (s *Store) GetSkillByID(id string) (*Skill, error) {
 	return skillFromRecord(record), nil
 }
 
-// CreateSkill inserts a skill. Name is required (trimmed); duplicate names
-// are rejected.
+// skillNameTaken reports whether another skill already occupies name in the
+// namespace a new/updated skill would enter: the owner's own skills always
+// collide, and shared skills collide with every other shared skill (a
+// private skill may shadow a shared name for its owner).
+func (s *Store) skillNameTaken(name, ownerID string, shared bool, excludeID string) (bool, error) {
+	records, err := s.App.FindRecordsByFilter(SkillsCollection, "name = {:n}", "", 0, 0, dbx.Params{"n": name})
+	if err != nil {
+		return false, err
+	}
+	for _, r := range records {
+		if r.Id == excludeID {
+			continue
+		}
+		if r.GetString("owner") == ownerID {
+			return true, nil
+		}
+		if shared && r.GetBool("shared") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CreateSkill inserts a skill. Name and owner are required (name trimmed).
 func (s *Store) CreateSkill(sk *Skill) (*Skill, error) {
 	sk.Name = strings.TrimSpace(sk.Name)
 	sk.Description = strings.TrimSpace(sk.Description)
-	if sk.Name == "" {
+	sk.OwnerID = strings.TrimSpace(sk.OwnerID)
+	if sk.Name == "" || sk.OwnerID == "" {
 		return nil, ErrInvalid
 	}
-	if existing, err := s.GetSkillByName(sk.Name); err == nil && existing != nil {
+	if taken, err := s.skillNameTaken(sk.Name, sk.OwnerID, sk.Shared, ""); err != nil {
+		return nil, err
+	} else if taken {
 		return nil, ErrInvalid
 	}
 	collection, err := s.App.FindCollectionByNameOrId(SkillsCollection)
@@ -139,6 +358,8 @@ func (s *Store) CreateSkill(sk *Skill) (*Skill, error) {
 		return nil, err
 	}
 	record := core.NewRecord(collection)
+	record.Set("owner", sk.OwnerID)
+	record.Set("shared", sk.Shared)
 	record.Set("name", sk.Name)
 	record.Set("description", sk.Description)
 	record.Set("instructions", sk.Instructions)
@@ -150,21 +371,25 @@ func (s *Store) CreateSkill(sk *Skill) (*Skill, error) {
 	return skillFromRecord(record), nil
 }
 
-// UpdateSkill edits an existing skill. Name is required (trimmed); duplicate
-// names are rejected.
+// UpdateSkill edits an existing skill. The owner never changes (an admin
+// editing a shared skill does not become its owner).
 func (s *Store) UpdateSkill(id string, sk *Skill) (*Skill, error) {
 	record, err := s.App.FindRecordById(SkillsCollection, id)
 	if err != nil {
 		return nil, ErrNotFound
 	}
+	sk.OwnerID = record.GetString("owner")
 	sk.Name = strings.TrimSpace(sk.Name)
 	sk.Description = strings.TrimSpace(sk.Description)
-	if sk.Name == "" {
+	if sk.Name == "" || sk.OwnerID == "" {
 		return nil, ErrInvalid
 	}
-	if existing, err := s.GetSkillByName(sk.Name); err == nil && existing.ID != id {
+	if taken, err := s.skillNameTaken(sk.Name, sk.OwnerID, sk.Shared, id); err != nil {
+		return nil, err
+	} else if taken {
 		return nil, ErrInvalid
 	}
+	record.Set("shared", sk.Shared)
 	record.Set("name", sk.Name)
 	record.Set("description", sk.Description)
 	record.Set("instructions", sk.Instructions)

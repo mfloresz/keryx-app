@@ -683,6 +683,11 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		// PinnedSkills requests up to maxPinnedSkills skills whose full
 		// instructions are preloaded into this run's prompt.
 		PinnedSkills []string `json:"pinnedSkills"`
+		// PinnedPlugins lists the MCP server ids the user selected in the
+		// composer for this run. MCP tools are opt-in: absent/empty means
+		// no plugin tools are offered to the model at all (saving tokens);
+		// unknown ids are ignored by the tool-set filter.
+		PinnedPlugins []string `json:"pinnedPlugins"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -841,7 +846,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// skipped.
 	var agentKnowledge []knowledgeFile
 	if ag != nil {
-		systemPrompt += renderSkillSections(s.resolveAgentSkills(ag.Skills), skillHeaderBound)
+		systemPrompt += renderSkillSections(s.resolveAgentSkills(userID, ag.Skills), skillHeaderBound)
 		agentKnowledge = s.loadAgentKnowledge(ag.Knowledge, userID)
 		systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
 	}
@@ -855,7 +860,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Client-pinned skills: user-requested preloads for this run only.
 	if len(req.PinnedSkills) > 0 {
-		systemPrompt += renderSkillSections(s.resolveAgentSkills(req.PinnedSkills), skillHeaderPinned)
+		systemPrompt += renderSkillSections(s.resolveAgentSkills(userID, req.PinnedSkills), skillHeaderPinned)
 	}
 	fetchActive := webSearchActive || (ag != nil && slices.Contains(ag.Tools, store.AgentToolFetchURL))
 	if webSearchActive {
@@ -884,7 +889,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// Skills (progressive disclosure): names + descriptions go into the
 	// prompt, full instructions are loaded on demand via load_skill. A store
 	// error degrades to no skills.
-	skills, err := s.Store.ListEnabledSkills()
+	skills, err := s.Store.ListEnabledSkillsForUser(userID)
 	if err != nil {
 		skills = nil
 	}
@@ -938,7 +943,17 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	if ag != nil {
 		chatMode = approvalModeOf(ag)
 	}
-	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), chatMode != "auto")
+	// MCP tools are opt-in per run: only the servers the user pinned in
+	// the composer are offered (none pinned = no MCP tools, no token cost).
+	pinnedPlugins := req.PinnedPlugins
+	if pinnedPlugins == nil {
+		pinnedPlugins = []string{}
+	}
+	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), userID, chatMode != "auto", pinnedPlugins)
+	if len(mcpDefs) > 0 {
+		systemPrompt += buildMcpSystemPrompt()
+		systemPrompt += s.mcpServerInstructionsSection(userID, mcpRefs)
+	}
 	extraUsage := &ai.Usage{}
 	params := chatRunParams{
 		chatID:        chatID,
@@ -976,7 +991,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		mcpRefs:            mcpRefs,
 		extraUsage:         extraUsage,
 		approvalHook: func(active *activeStream) ai.ToolApprovalFunc {
-			return s.toolApprovalHook(chatID, active)
+			return s.toolApprovalHook(chatID, active, mcpRefs)
 		},
 	}
 	if ag != nil {

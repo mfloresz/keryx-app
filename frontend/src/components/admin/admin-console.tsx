@@ -1,6 +1,4 @@
-import * as React from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import {
   BotIcon,
   PencilIcon,
@@ -9,9 +7,11 @@ import {
   SaveIcon,
   Trash2Icon,
 } from "lucide-react";
+import * as React from "react";
+import { toast } from "sonner";
 
-import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import { Button } from "#/components/ui/button";
+import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
@@ -35,13 +35,10 @@ import { useI18n } from "#/i18n";
 import {
   createAdminAgent,
   createAdminInvitation,
-  createMcpServer,
   deleteAdminAgent,
   deleteAdminInvitation,
-  deleteMcpServer,
   deleteProviderKey,
   getDailyQuota,
-  getTelegramConfig,
   deletePromptOverride,
   getModelPresets,
   getPromptOverrides,
@@ -51,25 +48,18 @@ import {
   listAdminInvitations,
   listAdminModels,
   listAdminUsers,
-  listMcpServers,
   listProviderKeys,
-  sendAdminInvitation,
   setModelPreset,
   setPromptOverride,
   setTitleGenerationPolicy,
   setDailyQuota,
-  setTelegramConfig,
   setWebSearchConfig,
-  testMcpServer,
   updateAdminAgent,
-  updateMcpServer,
   updateAdminModel,
   updateAdminUserRole,
   upsertProviderKey,
   type CatalogModel,
   type DailyQuota,
-  type TelegramConfig,
-  type McpServerInfo,
   type GlobalAgent,
   type ModelPreset,
   type PromptOverride,
@@ -87,7 +77,10 @@ export function AdminConsole() {
   const queryClient = useQueryClient();
   const [tab, setTab] = React.useState<AdminTab>("access");
 
-  const users = useQuery({ queryKey: ["admin", "users"], queryFn: listAdminUsers });
+  const users = useQuery({
+    queryKey: ["admin", "users"],
+    queryFn: listAdminUsers,
+  });
   const invitations = useQuery({
     queryKey: ["admin", "invitations"],
     queryFn: listAdminInvitations,
@@ -116,17 +109,9 @@ export function AdminConsole() {
     queryKey: ["admin", "prompts"],
     queryFn: getPromptOverrides,
   });
-  const telegramCfg = useQuery({
-    queryKey: ["admin", "telegram-config"],
-    queryFn: getTelegramConfig,
-  });
   const dailyQuota = useQuery({
     queryKey: ["admin", "daily-quota"],
     queryFn: getDailyQuota,
-  });
-  const mcpServers = useQuery({
-    queryKey: ["admin", "mcp-servers"],
-    queryFn: listMcpServers,
   });
   const globalAgents = useQuery({
     queryKey: ["admin", "agents"],
@@ -157,12 +142,8 @@ export function AdminConsole() {
         <TabsTrigger value="connections">
           {t("admin.connections.title")}
         </TabsTrigger>
-        <TabsTrigger value="models">
-          {t("admin.dashboard.models")}
-        </TabsTrigger>
-        <TabsTrigger value="behavior">
-          {t("admin.behavior.title")}
-        </TabsTrigger>
+        <TabsTrigger value="models">{t("admin.dashboard.models")}</TabsTrigger>
+        <TabsTrigger value="behavior">{t("admin.behavior.title")}</TabsTrigger>
       </TabsList>
 
       {/* ---- Access: users + invitations ---- */}
@@ -248,21 +229,10 @@ export function AdminConsole() {
           isLoading={webSearch.isLoading}
           onChanged={() => invalidate([["admin", "web-search"]])}
         />
-        <McpServersCard
-          servers={mcpServers.data ?? []}
-          isLoading={mcpServers.isLoading}
-          onChanged={() => invalidate([["admin", "mcp-servers"]])}
-        />
         <DailyQuotaCard
           quota={dailyQuota.data}
           isLoading={dailyQuota.isLoading}
           onChanged={() => invalidate([["admin", "daily-quota"]])}
-        />
-        <TelegramCard
-          config={telegramCfg.data}
-          isLoading={telegramCfg.isLoading}
-          agents={globalAgents.data ?? []}
-          onChanged={() => invalidate([["admin", "telegram-config"]])}
         />
       </TabsContent>
 
@@ -364,7 +334,6 @@ function InvitationsCard({
   const [error, setError] = React.useState("");
   const [isCreating, setIsCreating] = React.useState(false);
   const [createdLink, setCreatedLink] = React.useState<string | null>(null);
-  const [createdToken, setCreatedToken] = React.useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<string | null>(null);
 
   async function handleCreate() {
@@ -381,32 +350,18 @@ function InvitationsCard({
     setError("");
     try {
       const result = await createAdminInvitation(trimmed, role);
-      const link =
-        result.url ?? `${window.location.origin}/invite/${result.token ?? ""}`;
-      setCreatedLink(link);
-      setCreatedToken(result.token ?? null);
+      if (!result.invitationUrl) {
+        throw new Error(t("admin.invitations.createError"));
+      }
+      setCreatedLink(result.invitationUrl);
       await onChanged();
       toast.success(t("admin.invitations.createSuccess"));
     } catch (err) {
       toast.error(
-        err instanceof Error
-          ? err.message
-          : t("admin.invitations.createError"),
+        err instanceof Error ? err.message : t("admin.invitations.createError"),
       );
     } finally {
       setIsCreating(false);
-    }
-  }
-
-  async function handleSend() {
-    if (!createdToken) return;
-    try {
-      await sendAdminInvitation(email.trim(), createdToken);
-      toast.success(t("admin.invitations.sendSuccess"));
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("admin.invitations.sendError"),
-      );
     }
   }
 
@@ -425,7 +380,6 @@ function InvitationsCard({
             setRole("user");
             setError("");
             setCreatedLink(null);
-            setCreatedToken(null);
             setOpen(true);
           }}
         >
@@ -495,9 +449,7 @@ function InvitationsCard({
               ) : null}
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="invite-role">
-                {t("admin.invitations.role")}
-              </Label>
+              <Label htmlFor="invite-role">{t("admin.invitations.role")}</Label>
               <Select
                 items={{
                   user: t("admin.shared.roleUser"),
@@ -534,13 +486,6 @@ function InvitationsCard({
                     {t("admin.invitations.copyLink")}
                   </Button>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handleSend()}
-                >
-                  {t("admin.invitations.sendButton")}
-                </Button>
               </div>
             ) : null}
           </div>
@@ -840,9 +785,8 @@ function TitlePolicyCard({
   onChanged: () => Promise<unknown>;
 }) {
   const { t } = useI18n();
-  const [mode, setMode] = React.useState<TitleGenerationPolicy["mode"]>(
-    "chat_model",
-  );
+  const [mode, setMode] =
+    React.useState<TitleGenerationPolicy["mode"]>("chat_model");
   const [modelId, setModelId] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
   const [dirty, setDirty] = React.useState(false);
@@ -1092,9 +1036,17 @@ function PromptsCard({
     );
   }
 
-  const entries: Array<{ key: string; label: string; override: PromptOverride }> = [
+  const entries: Array<{
+    key: string;
+    label: string;
+    override: PromptOverride;
+  }> = [
     { key: "base", label: t("admin.prompts.base"), override: prompts.base },
-    { key: "title", label: t("admin.prompts.titlePrompt"), override: prompts.title },
+    {
+      key: "title",
+      label: t("admin.prompts.titlePrompt"),
+      override: prompts.title,
+    },
   ];
 
   return (
@@ -1148,7 +1100,7 @@ function PromptsCard({
                 }))
               }
               rows={8}
-              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
             />
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-muted-foreground">
@@ -1432,7 +1384,7 @@ function GlobalAgentDialog({
               value={systemPrompt}
               onChange={(event) => setSystemPrompt(event.target.value)}
               rows={8}
-              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
             />
           </div>
         </div>
@@ -1449,217 +1401,6 @@ function GlobalAgentDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** MCP servers card (connections tab): CRUD + connection test. */
-function McpServersCard({
-  servers,
-  isLoading,
-  onChanged,
-}: {
-  servers: McpServerInfo[];
-  isLoading: boolean;
-  onChanged: () => void | Promise<void>;
-}) {
-  const { t } = useI18n();
-  const [name, setName] = React.useState("");
-  const [url, setUrl] = React.useState("");
-  const [headers, setHeaders] = React.useState("");
-  const [enabled, setEnabled] = React.useState(true);
-  const [isAdding, setIsAdding] = React.useState(false);
-  const [testResults, setTestResults] = React.useState<
-    Record<string, string>
-  >({});
-
-  async function handleAdd() {
-    let parsedHeaders: Record<string, string> | undefined;
-    if (headers.trim()) {
-      try {
-        const value = JSON.parse(headers) as Record<string, unknown>;
-        parsedHeaders = {};
-        for (const [k, v] of Object.entries(value)) {
-          if (typeof v !== "string") throw new Error("not strings");
-          parsedHeaders[k] = v;
-        }
-      } catch {
-        toast.error(t("admin.mcp.headersInvalid"));
-        return;
-      }
-    }
-    setIsAdding(true);
-    try {
-      await createMcpServer({
-        name: name.trim(),
-        url: url.trim(),
-        enabled,
-        headers: parsedHeaders,
-      });
-      toast.success(t("admin.mcp.addSuccess"));
-      setName("");
-      setUrl("");
-      setHeaders("");
-      await onChanged();
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("admin.mcp.addFailed"),
-      );
-    } finally {
-      setIsAdding(false);
-    }
-  }
-
-  async function handleToggle(server: McpServerInfo, next: boolean) {
-    try {
-      await updateMcpServer(server.id, {
-        name: server.name,
-        url: server.url,
-        enabled: next,
-      });
-      await onChanged();
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("admin.mcp.updateFailed"),
-      );
-    }
-  }
-
-  async function handleDelete(server: McpServerInfo) {
-    try {
-      await deleteMcpServer(server.id);
-      await onChanged();
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("admin.mcp.deleteFailed"),
-      );
-    }
-  }
-
-  async function handleTest(server: McpServerInfo) {
-    try {
-      const { tools } = await testMcpServer(server.id);
-      setTestResults((current) => ({
-        ...current,
-        [server.id]: `${t("admin.mcp.toolsFound")}: ${tools
-          .map((tool) => tool.name)
-          .join(", ")}`,
-      }));
-    } catch (err) {
-      setTestResults((current) => ({
-        ...current,
-        [server.id]: `${t("admin.mcp.testFailed")}: ${
-          err instanceof Error ? err.message : ""
-        }`,
-      }));
-    }
-  }
-
-  return (
-    <section className="space-y-3 rounded-lg border p-4">
-      <div>
-        <h2 className="font-medium">{t("admin.mcp.title")}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t("admin.mcp.description")}
-        </p>
-      </div>
-
-      {isLoading ? (
-        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
-      ) : servers.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t("admin.mcp.empty")}</p>
-      ) : (
-        <div className="divide-y rounded-lg border">
-          {servers.map((server) => (
-            <div
-              key={server.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-            >
-              <div className="min-w-0">
-                <p className="truncate text-sm font-medium">{server.name}</p>
-                <p className="truncate text-xs text-muted-foreground">
-                  {server.url}
-                  {server.headerNames?.length
-                    ? ` · ${server.headerNames.join(", ")}`
-                    : ""}
-                </p>
-                {testResults[server.id] ? (
-                  <p className="mt-1 text-xs">{testResults[server.id]}</p>
-                ) : null}
-              </div>
-              <div className="flex items-center gap-2">
-                <Switch
-                  checked={server.enabled}
-                  onCheckedChange={(next) => void handleToggle(server, next)}
-                  aria-label={t("admin.mcp.enabled")}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleTest(server)}
-                >
-                  {t("admin.mcp.test")}
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={t("app.delete")}
-                  className="text-destructive"
-                  onClick={() => void handleDelete(server)}
-                >
-                  <Trash2Icon className="size-4" />
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1.5">
-          <Label htmlFor="mcp-name">{t("admin.mcp.name")}</Label>
-          <Input
-            id="mcp-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="mcp-url">{t("admin.mcp.url")}</Label>
-          <Input
-            id="mcp-url"
-            type="url"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="http://localhost:3000/mcp"
-          />
-        </div>
-        <div className="space-y-1.5 sm:col-span-2">
-          <Label htmlFor="mcp-headers">{t("admin.mcp.headers")}</Label>
-          <Input
-            id="mcp-headers"
-            value={headers}
-            onChange={(event) => setHeaders(event.target.value)}
-            placeholder={t("admin.mcp.headersPlaceholder")}
-            className="font-mono text-xs"
-          />
-        </div>
-      </div>
-
-      <div className="flex items-center gap-3">
-        <Switch checked={enabled} onCheckedChange={setEnabled} />
-        <span className="text-sm">{t("admin.mcp.enabled")}</span>
-        <Button
-          type="button"
-          disabled={isAdding || !name.trim() || !url.trim()}
-          onClick={() => void handleAdd()}
-        >
-          <PlusIcon className="size-4" />
-          {isAdding ? t("app.loading") : t("admin.mcp.add")}
-        </Button>
-      </div>
-    </section>
   );
 }
 
@@ -1741,146 +1482,6 @@ function DailyQuotaCard({
                   tokens: quota?.envTokens ?? 0,
                 })}
           </p>
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** Telegram bot card (connections tab): main bot, allowed ids, task notices. */
-function TelegramCard({
-  config,
-  isLoading,
-  agents,
-  onChanged,
-}: {
-  config: TelegramConfig | undefined;
-  isLoading: boolean;
-  agents: GlobalAgent[];
-  onChanged: () => void | Promise<void>;
-}) {
-  const { t } = useI18n();
-  const [enabled, setEnabled] = React.useState(false);
-  const [token, setToken] = React.useState("");
-  const [mainAgentId, setMainAgentId] = React.useState("");
-  const [allowedIds, setAllowedIds] = React.useState("");
-  const [notifyTasks, setNotifyTasks] = React.useState(true);
-  const [isSaving, setIsSaving] = React.useState(false);
-
-  React.useEffect(() => {
-    if (!config) return;
-    setEnabled(config.enabled);
-    setMainAgentId(config.mainAgentId ?? "");
-    setAllowedIds((config.allowedIds ?? []).join(", "));
-    setNotifyTasks(config.notifyTasks);
-  }, [config?.enabled, config?.mainAgentId, config?.notifyTasks]);
-
-  async function handleSave() {
-    const ids = allowedIds
-      .split(/[\s,]+/)
-      .map((part) => Number(part.trim()))
-      .filter((n) => Number.isInteger(n) && n !== 0);
-    setIsSaving(true);
-    try {
-      await setTelegramConfig({
-        enabled,
-        botToken: token.trim() || undefined,
-        mainAgentId,
-        allowedIds: ids,
-        notifyChatId: ids[0] ?? 0,
-        notifyTasks,
-      });
-      setToken("");
-      toast.success(t("admin.telegram.saved"));
-      await onChanged();
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("admin.telegram.saveFailed"),
-      );
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  return (
-    <section className="space-y-3 rounded-lg border p-4">
-      <div>
-        <h2 className="font-medium">{t("admin.telegram.title")}</h2>
-        <p className="text-sm text-muted-foreground">
-          {t("admin.telegram.description")}
-        </p>
-      </div>
-      {isLoading ? (
-        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
-      ) : (
-        <div className="space-y-3">
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={enabled} onCheckedChange={setEnabled} />
-            {t("admin.telegram.enabled")}
-          </label>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="telegram-token">
-                {t("admin.telegram.token")}
-              </Label>
-              <Input
-                id="telegram-token"
-                type="password"
-                value={token}
-                onChange={(event) => setToken(event.target.value)}
-                placeholder={
-                  config?.configured
-                    ? t("admin.telegram.tokenConfigured")
-                    : t("admin.telegram.tokenPlaceholder")
-                }
-                autoComplete="off"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="telegram-main-agent">
-                {t("admin.telegram.mainAgent")}
-              </Label>
-              <select
-                id="telegram-main-agent"
-                value={mainAgentId}
-                onChange={(event) => setMainAgentId(event.target.value)}
-                className="h-9 w-full rounded-md border border-input bg-transparent px-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <option value="">{t("admin.telegram.noMainAgent")}</option>
-                {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="telegram-allowed">
-                {t("admin.telegram.allowedIds")}
-              </Label>
-              <Input
-                id="telegram-allowed"
-                value={allowedIds}
-                onChange={(event) => setAllowedIds(event.target.value)}
-                placeholder={t("admin.telegram.allowedIdsPlaceholder")}
-                className="font-mono text-xs"
-              />
-              <p className="text-xs text-muted-foreground">
-                {t("admin.telegram.allowedIdsHint")}
-              </p>
-            </div>
-          </div>
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={notifyTasks} onCheckedChange={setNotifyTasks} />
-            {t("admin.telegram.notifyTasks")}
-          </label>
-          <Button
-            type="button"
-            disabled={isSaving}
-            onClick={() => void handleSave()}
-          >
-            {isSaving ? t("app.loading") : t("admin.telegram.save")}
-          </Button>
         </div>
       )}
     </section>

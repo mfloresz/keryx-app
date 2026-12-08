@@ -10,12 +10,13 @@ import (
 
 	"keryx-server/internal/ai"
 	"keryx-server/internal/mcp"
+	"keryx-server/internal/store"
 )
 
-// MCP integration: admin-configured servers (store.McpServers) are
-// discovered per run and their tools are exposed to the model under
-// sanitized names (mcp_<server>_<tool>). Discovery is cached for a few
-// minutes; cache invalidation happens on every admin CRUD change.
+// MCP integration: per-user servers (store.McpServers) are discovered per
+// run and their tools are exposed to the model under sanitized names
+// (mcp_<server>_<tool>). Discovery is cached per user for a few minutes;
+// cache invalidation happens on every CRUD/OAuth change of that user.
 
 const mcpDiscoveryTTL = 5 * time.Minute
 
@@ -40,47 +41,101 @@ func sanitizeMcpToolName(server, tool string) string {
 	return name
 }
 
-// mcpClientFor returns the cached client for a server id (created on miss).
-func (s *Server) mcpClientFor(serverID, url string, headers map[string]string) *mcp.Client {
+// mcpClientConfig builds the transport config for a registered server:
+// streamable HTTP (URL + headers, plus the OAuth handler when the server
+// uses OAuth auth) or a local stdio command.
+func (s *Server) mcpClientConfig(srv store.McpServer) mcp.Config {
+	if store.McpTransportOf(srv.Transport) == store.McpTransportStdio {
+		return mcp.Config{Command: srv.Command, Args: srv.Args, Env: srv.Env}
+	}
+	cfg := mcp.Config{URL: srv.URL, Headers: srv.Headers}
+	if store.McpAuthOf(srv.Auth) == store.McpAuthOAuth {
+		cfg.OAuthHandler = s.mcpOAuthHandler(srv, s.mcpOAuthRedirectURLFor(srv))
+	}
+	return cfg
+}
+
+// mcpClientFor returns the cached client for a server (created on miss).
+func (s *Server) mcpClientFor(srv store.McpServer) *mcp.Client {
 	s.mcpMu.Lock()
 	defer s.mcpMu.Unlock()
 	if s.mcpClients == nil {
 		s.mcpClients = make(map[string]*mcp.Client)
 	}
-	if c, ok := s.mcpClients[serverID]; ok {
+	if c, ok := s.mcpClients[srv.ID]; ok {
 		return c
 	}
-	c := mcp.NewClient(url, headers)
-	s.mcpClients[serverID] = c
+	c := mcp.NewClientFromConfig(s.mcpClientConfig(srv))
+	s.mcpClients[srv.ID] = c
 	return c
 }
 
-// invalidateMcpCache drops clients and the discovery cache (admin CRUD and
-// tests). Wire it from the MCP admin handlers.
+// mcpUserCache is one user's discovery snapshot (tool defs + dispatch refs).
+type mcpUserCache struct {
+	defs   []ai.ToolDefinition
+	refs   map[string]mcpToolRef
+	expiry time.Time
+}
+
+// invalidateMcpCacheForUser drops one user's discovery cache and, when a
+// server is given, its cached client (closed so stdio child processes do
+// not outlive their configuration). Other users are untouched.
+func (s *Server) invalidateMcpCacheForUser(ownerID, serverID string) {
+	s.mcpMu.Lock()
+	if s.mcpCaches != nil {
+		delete(s.mcpCaches, ownerID)
+	}
+	var client *mcp.Client
+	if serverID != "" {
+		if c, ok := s.mcpClients[serverID]; ok {
+			client = c
+			delete(s.mcpClients, serverID)
+		}
+	}
+	s.mcpMu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+}
+
+// invalidateMcpCache drops every user's clients and discovery caches
+// (tests and shutdown-style resets).
 func (s *Server) invalidateMcpCache() {
 	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
+	clients := s.mcpClients
 	s.mcpClients = nil
-	s.mcpDefs = nil
-	s.mcpRefs = nil
-	s.mcpExpiry = time.Time{}
+	s.mcpCaches = nil
+	s.mcpMu.Unlock()
+	for _, c := range clients {
+		_ = c.Close()
+	}
 }
 
 // mcpToolSet discovers enabled MCP servers and returns tool definitions
 // plus the name→ref dispatch map. With includeDestructive=false the
 // destructive tools are left out (unattended runs). Discovery failures of
 // one server degrade to "no tools from it" instead of failing the run.
-func (s *Server) mcpToolSet(ctx context.Context, includeDestructive bool) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+//
+// onlyServerIDs scopes the run to specific servers: nil means every
+// enabled server (internal runs and the plugins gallery); a non-nil slice
+// means only the listed servers — an empty (non-nil) slice means none at
+// all. Interactive chats pass the plugins the user pinned in the composer
+// (possibly none), so unrequested MCP tools never reach the model (nor
+// cost tokens); unattended/agent work passes nil to keep its tools.
+func (s *Server) mcpToolSet(ctx context.Context, ownerID string, includeDestructive bool, onlyServerIDs []string) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+	if onlyServerIDs != nil && len(onlyServerIDs) == 0 {
+		return nil, nil
+	}
 	now := time.Now()
 	s.mcpMu.Lock()
-	if s.mcpDefs != nil && now.Before(s.mcpExpiry) {
-		defs, refs := s.mcpDefs, s.mcpRefs
+	if cached := s.mcpCaches[ownerID]; cached != nil && now.Before(cached.expiry) {
+		defs, refs := cached.defs, cached.refs
 		s.mcpMu.Unlock()
-		return filterMcpDefs(defs, refs, includeDestructive)
+		return filterMcpDefs(defs, refs, includeDestructive, onlyServerIDs)
 	}
 	s.mcpMu.Unlock()
 
-	servers, err := s.Store.ListEnabledMcpServers()
+	servers, err := s.Store.ListEnabledMcpServersForUser(ownerID)
 	if err != nil {
 		return nil, nil
 	}
@@ -88,14 +143,21 @@ func (s *Server) mcpToolSet(ctx context.Context, includeDestructive bool) ([]ai.
 	refs := make(map[string]mcpToolRef)
 	used := make(map[string]bool)
 	for _, srv := range servers {
-		client := s.mcpClientFor(srv.ID, srv.URL, srv.Headers)
+		client := s.mcpClientFor(srv)
 		dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		tools, terr := client.ListTools(dctx)
 		cancel()
 		if terr != nil {
 			continue // one dead server must not break the chat
 		}
+		disabled := make(map[string]bool, len(srv.DisabledTools))
+		for _, name := range srv.DisabledTools {
+			disabled[name] = true
+		}
 		for _, t := range tools {
+			if disabled[t.Name] {
+				continue // admin opted this tool out: the model never sees it
+			}
 			name := sanitizeMcpToolName(srv.Name, t.Name)
 			base := name
 			for i := 2; used[name]; i++ {
@@ -124,14 +186,38 @@ func (s *Server) mcpToolSet(ctx context.Context, includeDestructive bool) ([]ai.
 		}
 	}
 	s.mcpMu.Lock()
-	s.mcpDefs = defs
-	s.mcpRefs = refs
-	s.mcpExpiry = now.Add(mcpDiscoveryTTL)
+	if s.mcpCaches == nil {
+		s.mcpCaches = make(map[string]*mcpUserCache)
+	}
+	s.mcpCaches[ownerID] = &mcpUserCache{defs: defs, refs: refs, expiry: now.Add(mcpDiscoveryTTL)}
 	s.mcpMu.Unlock()
-	return filterMcpDefs(defs, refs, includeDestructive)
+	return filterMcpDefs(defs, refs, includeDestructive, onlyServerIDs)
 }
 
-func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, includeDestructive bool) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+// filterMcpDefs applies the per-run scoping to a full discovery snapshot:
+// first the server allowlist (onlyServerIDs; nil = all servers), then the
+// destructive-tool opt-out. The returned refs are narrowed to the allowed
+// servers so dispatch/approval can never reach an unrequested server.
+func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, includeDestructive bool, onlyServerIDs []string) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+	if onlyServerIDs != nil {
+		allowed := make(map[string]bool, len(onlyServerIDs))
+		for _, id := range onlyServerIDs {
+			if id = strings.TrimSpace(id); id != "" {
+				allowed[id] = true
+			}
+		}
+		kept := make([]ai.ToolDefinition, 0, len(defs))
+		keptRefs := make(map[string]mcpToolRef, len(refs))
+		for _, d := range defs {
+			ref, ok := refs[d.Name]
+			if !ok || !allowed[ref.serverID] {
+				continue
+			}
+			kept = append(kept, d)
+			keptRefs[d.Name] = ref
+		}
+		defs, refs = kept, keptRefs
+	}
 	if includeDestructive {
 		return defs, refs
 	}
@@ -146,11 +232,11 @@ func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, include
 }
 
 // isDestructiveMcpTool reports whether an exposed MCP tool is destructive
-// (requires approval); used by the tool-approval hook.
-func (s *Server) isDestructiveMcpTool(name string) bool {
-	s.mcpMu.Lock()
-	defer s.mcpMu.Unlock()
-	ref, ok := s.mcpRefs[name]
+// (requires approval), resolved against the refs of one specific run —
+// never against a shared registry, so one user's tools can neither dispatch
+// nor demand approval inside another user's run.
+func isDestructiveMcpTool(refs map[string]mcpToolRef, name string) bool {
+	ref, ok := refs[name]
 	return ok && ref.destructive
 }
 
@@ -199,22 +285,69 @@ func stripTimelineLabel(input json.RawMessage) json.RawMessage {
 	return out
 }
 
-// execMcpTool calls the remote MCP tool behind an exposed name.
-func (s *Server) execMcpTool(ctx context.Context, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
+// buildMcpSystemPrompt returns the prompt section advertising the
+// conventions for MCP tools in this run. The critical case is asynchronous
+// generation/editing tools (image/video generation services): they return a
+// job handle in a queued/scheduled/running state and only produce the final
+// asset later. Without this instruction models tend to end their turn
+// announcing "generation started", forcing the user to prod again; the
+// section makes waiting-for-completion part of the same turn.
+func buildMcpSystemPrompt() string {
+	return "\n\n### MCP tools\n" +
+		"Some MCP tools start asynchronous jobs (image/video generation and editing): calling one may return a job id with a status such as scheduled, queued, pending or running instead of the finished result. That is an intermediate state, never a final answer:\n" +
+		"- Poll the server's status/result tool with that job id, a few seconds apart, within this same turn until the job reaches a terminal state (completed/succeeded or failed). Generation can take a couple of minutes; keep polling for dozens of checks if needed instead of ending your turn.\n" +
+		"- Only reply to the user once you have the terminal result. If it is an image, show it in the reply as Markdown image syntax (![short alt](url)) using the URL the tool returned — do not merely announce that generation has started or finished, and do not paste a bare URL when you can embed the image.\n" +
+		"- Keryx may rewrite remote image URLs in tool results to internal attachment URLs (/api/attachments/{id}) that it has downloaded and stored for this chat. Those relative URLs are valid here and resolve in the user's browser: embed them exactly as returned. Do not treat them as inaccessible, do not fall back to a smaller thumbnail or a remote URL, and do not ask the user to download the image from the external service just because the URL is internal.\n" +
+		"- If many polls pass and the job is still not terminal, say so honestly, include the job id and its current status, and tell the user you can check again on their next message. Never claim completion (or show an image) before the job reports it.\n" +
+		"- Synchronous MCP tools (immediate results) need no polling; just use their result normally.\n"
+}
+
+// mcpServerInstructionsSection renders the per-server custom instructions
+// for the servers whose tools are present in this run. Instructions live on
+// the server config (not the global prompt), so they only cost context when
+// that server's tools are actually offered to the model.
+func (s *Server) mcpServerInstructionsSection(ownerID string, refs map[string]mcpToolRef) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	used := make(map[string]bool)
+	for _, ref := range refs {
+		used[ref.serverName] = true
+	}
+	servers, err := s.Store.ListEnabledMcpServersForUser(ownerID)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	wrote := false
+	for _, srv := range servers {
+		instructions := strings.TrimSpace(srv.Instructions)
+		if !used[srv.Name] || instructions == "" {
+			continue
+		}
+		if !wrote {
+			b.WriteString("\n\n### MCP server instructions\nThe instructions below come from the connected MCP servers themselves. Follow them for tasks that use their tools:\n")
+			wrote = true
+		}
+		fmt.Fprintf(&b, "\n#### %s\n%s\n", srv.Name, instructions)
+	}
+	return b.String()
+}
+
+// execMcpTool calls the remote MCP tool behind an exposed name. Image URLs
+// in the result are persisted as chat attachments first (see mcp_images.go)
+// so the model embeds durable internal URLs instead of expiring remote ones.
+func (s *Server) execMcpTool(ctx context.Context, p *chatRunParams, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
+	// Only the run's own refs dispatch: a tool from another user's server
+	// (same exposed name) must never execute here.
 	ref, ok := refs[toolName]
 	if !ok {
-		// Fall back to the cached registry (refs travel with the run, but a
-		// run started before a cache refresh may miss new tools).
-		s.mcpMu.Lock()
-		ref, ok = s.mcpRefs[toolName]
-		s.mcpMu.Unlock()
-		if !ok {
-			return "", fmt.Errorf("unknown MCP tool: %s", toolName)
-		}
+		return "", fmt.Errorf("unknown MCP tool: %s", toolName)
 	}
 	text, err := ref.client.CallTool(ctx, ref.remoteName, stripTimelineLabel(input))
 	if err != nil {
 		return fmt.Sprintf("MCP tool %s failed: %v", toolName, err), nil
 	}
+	text = s.persistMcpImages(ctx, p.chatID, p.userID, text)
 	return ai.TruncateText(text, 60_000), nil
 }

@@ -30,9 +30,9 @@ const approvalTimeout = 5 * time.Minute
 // can block: it broadcasts a tool_approval event to the stream's subscribers,
 // then waits for the client to answer through
 // POST /api/chats/{id}/tool-approval.
-func (s *Server) toolApprovalHook(chatID string, active *activeStream) ai.ToolApprovalFunc {
+func (s *Server) toolApprovalHook(chatID string, active *activeStream, mcpRefs map[string]mcpToolRef) ai.ToolApprovalFunc {
 	return func(ctx context.Context, toolCallID, toolName, input string) (bool, string) {
-		if !toolsRequiringApproval[toolName] && !s.isDestructiveMcpTool(toolName) {
+		if !toolsRequiringApproval[toolName] && !isDestructiveMcpTool(mcpRefs, toolName) {
 			return true, ""
 		}
 

@@ -48,8 +48,9 @@ func telegramConfigView(cfg *store.TelegramConfig) telegramConfigJSON {
 	return view
 }
 
-func (s *Server) handleAdminGetTelegramConfig(w http.ResponseWriter, r *http.Request) {
-	cfg, err := s.Store.GetTelegramConfig()
+func (s *Server) handleGetTelegramConfig(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	cfg, err := s.Store.GetTelegramConfigForUser(userID)
 	if err != nil {
 		internalError(w, r, "Failed to load telegram config", err)
 		return
@@ -57,7 +58,7 @@ func (s *Server) handleAdminGetTelegramConfig(w http.ResponseWriter, r *http.Req
 	jsonResponse(w, telegramConfigView(cfg), http.StatusOK)
 }
 
-func (s *Server) handleAdminSetTelegramConfig(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSetTelegramConfig(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	var req struct {
 		Enabled      bool    `json:"enabled"`
@@ -71,7 +72,7 @@ func (s *Server) handleAdminSetTelegramConfig(w http.ResponseWriter, r *http.Req
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	existing, _ := s.Store.GetTelegramConfig()
+	existing, _ := s.Store.GetTelegramConfigForUser(userID)
 	token := req.BotToken
 	if strings.TrimSpace(token) != "" {
 		if err := telegramValidateToken(token); err != nil {
@@ -95,9 +96,9 @@ func (s *Server) handleAdminSetTelegramConfig(w http.ResponseWriter, r *http.Req
 		return
 	}
 	auditLog(r, "telegram_config.set", "", "enabled", req.Enabled, "mainAgent", req.MainAgentID)
-	// Restart the poller so changes apply without a server restart.
-	s.restartTelegramBot()
-	saved, _ := s.Store.GetTelegramConfig()
+	// Restart this user's poller so changes apply without a server restart.
+	s.restartTelegramBotForUser(userID)
+	saved, _ := s.Store.GetTelegramConfigForUser(userID)
 	jsonResponse(w, telegramConfigView(saved), http.StatusOK)
 }
 
@@ -142,9 +143,10 @@ func telegramSend(token string, chatID int64, text string) {
 	resp.Body.Close()
 }
 
-// notifyTelegramTaskDone posts a completion notice when configured.
+// notifyTelegramTaskDone posts a completion notice through the task
+// owner's Telegram plugin when configured.
 func (s *Server) notifyTelegramTaskDone(task *store.AgentTask, status, summary string) {
-	cfg, err := s.Store.GetTelegramConfig()
+	cfg, err := s.Store.GetTelegramConfigForUser(task.OwnerID)
 	if err != nil || cfg == nil || !cfg.Enabled || !cfg.NotifyTasks || cfg.BotToken == "" {
 		return
 	}
@@ -165,28 +167,50 @@ func (s *Server) notifyTelegramTaskDone(task *store.AgentTask, status, summary s
 
 // ---- Poller ----
 
-func (s *Server) restartTelegramBot() {
+func (s *Server) restartTelegramBotForUser(ownerID string) {
 	s.telegramMu.Lock()
-	if s.telegramCancel != nil {
-		s.telegramCancel()
-		s.telegramCancel = nil
+	if s.telegramCancels != nil {
+		if cancel, ok := s.telegramCancels[ownerID]; ok {
+			cancel()
+			delete(s.telegramCancels, ownerID)
+		}
 	}
 	s.telegramMu.Unlock()
-	s.StartTelegramBot()
+	cfg, err := s.Store.GetTelegramConfigForUser(ownerID)
+	if err != nil || cfg == nil {
+		return
+	}
+	s.startTelegramForConfig(*cfg)
 }
 
-// StartTelegramBot launches the long-polling loop when enabled.
-func (s *Server) StartTelegramBot() {
-	cfg, err := s.Store.GetTelegramConfig()
-	if err != nil || cfg == nil || !cfg.Enabled || cfg.BotToken == "" {
+// StartTelegramBots launches one long-polling loop per enabled user plugin.
+func (s *Server) StartTelegramBots() {
+	cfgs, err := s.Store.ListEnabledTelegramConfigs()
+	if err != nil {
+		slog.Warn("telegram: failed to list configs", "error", err)
+		return
+	}
+	for _, cfg := range cfgs {
+		s.startTelegramForConfig(cfg)
+	}
+}
+
+func (s *Server) startTelegramForConfig(cfg store.TelegramConfig) {
+	if !cfg.Enabled || cfg.BotToken == "" || cfg.OwnerUserID == "" {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.telegramMu.Lock()
-	s.telegramCancel = cancel
+	if s.telegramCancels == nil {
+		s.telegramCancels = make(map[string]context.CancelFunc)
+	}
+	if prev, ok := s.telegramCancels[cfg.OwnerUserID]; ok {
+		prev()
+	}
+	s.telegramCancels[cfg.OwnerUserID] = cancel
 	s.telegramMu.Unlock()
-	go s.telegramPollLoop(ctx, *cfg)
-	slog.Info("telegram bot polling started", "mainAgent", cfg.MainAgentID)
+	go s.telegramPollLoop(ctx, cfg)
+	slog.Info("telegram bot polling started", "owner", cfg.OwnerUserID, "mainAgent", cfg.MainAgentID)
 }
 
 type telegramUpdate struct {
@@ -274,7 +298,7 @@ func (s *Server) handleTelegramMessage(cfg store.TelegramConfig, upd telegramUpd
 	token := cfg.BotToken
 
 	if strings.HasPrefix(text, "/id") {
-		telegramSend(token, chatID, fmt.Sprintf("Your Telegram user id is %d. Add it to the instance allowed ids in Admin → Connections → Telegram.", fromID))
+		telegramSend(token, chatID, fmt.Sprintf("Your Telegram user id is %d. Add it to the allowed ids in Plugins → Telegram.", fromID))
 		return
 	}
 	if !slices.Contains(cfg.AllowedIDs, fromID) {
@@ -283,7 +307,7 @@ func (s *Server) handleTelegramMessage(cfg store.TelegramConfig, upd telegramUpd
 	}
 	ownerID := cfg.OwnerUserID
 	if ownerID == "" {
-		telegramSend(token, chatID, "Telegram is not fully configured (no owner). Ask the admin to save the config again.")
+		telegramSend(token, chatID, "Telegram is not fully configured (no owner). Save the config again in Plugins → Telegram.")
 		return
 	}
 
@@ -362,7 +386,7 @@ func (s *Server) cancelTask(_ context.Context, task store.AgentTask) {
 
 func (s *Server) telegramMainAgent(cfg store.TelegramConfig, ownerID string) (*store.Agent, string, error) {
 	if cfg.MainAgentID == "" {
-		return nil, "", fmt.Errorf("no main agent configured (Admin → Connections → Telegram)")
+		return nil, "", fmt.Errorf("no main agent configured (Plugins → Telegram)")
 	}
 	ag, err := s.Store.GetAgentForStream(cfg.MainAgentID, ownerID)
 	if err != nil {

@@ -95,22 +95,22 @@ export const listAdminInvitations = () =>
     readJson<AdminInvitation[]>(r),
   );
 
+export interface CreateInvitationResponse {
+  invitation: AdminInvitation;
+  invitationUrl: string;
+  token: string;
+}
+
 export const createAdminInvitation = (email: string, role: string) =>
   adminFetch("/api/admin/invitations", {
     method: "POST",
     body: JSON.stringify({ email, role }),
-  }).then((r) => readJson<{ token?: string; url?: string }>(r));
+  }).then((r) => readJson<CreateInvitationResponse>(r));
 
 export const deleteAdminInvitation = (id: string) =>
   adminFetch(`/api/admin/invitations/${id}`, { method: "DELETE" }).then((r) =>
     readJson<Record<string, unknown>>(r),
   );
-
-export const sendAdminInvitation = (email: string, token: string) =>
-  adminFetch("/api/admin/invitations/send", {
-    method: "POST",
-    body: JSON.stringify({ email, token }),
-  }).then((r) => readJson<Record<string, unknown>>(r));
 
 // ---- Provider keys ----
 export const listProviderKeys = () =>
@@ -231,46 +231,6 @@ export const deleteAdminAgent = (id: string) =>
     readJson<Record<string, unknown>>(r),
   );
 
-export interface McpServerInfo {
-  id: string;
-  name: string;
-  url: string;
-  enabled: boolean;
-  headerNames?: string[];
-}
-
-export interface McpServerPayload {
-  name: string;
-  url: string;
-  enabled: boolean;
-  headers?: Record<string, string>;
-}
-
-export const listMcpServers = () =>
-  adminFetch("/api/admin/mcp-servers").then((r) => readJson<McpServerInfo[]>(r));
-
-export const createMcpServer = (payload: McpServerPayload) =>
-  adminFetch("/api/admin/mcp-servers", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  }).then((r) => readJson<McpServerInfo>(r));
-
-export const updateMcpServer = (id: string, payload: McpServerPayload) =>
-  adminFetch(`/api/admin/mcp-servers/${id}`, {
-    method: "PUT",
-    body: JSON.stringify(payload),
-  }).then((r) => readJson<McpServerInfo>(r));
-
-export const deleteMcpServer = (id: string) =>
-  adminFetch(`/api/admin/mcp-servers/${id}`, { method: "DELETE" }).then((r) =>
-    readJson<Record<string, unknown>>(r),
-  );
-
-export const testMcpServer = (id: string) =>
-  adminFetch(`/api/admin/mcp-servers/${id}/test`, { method: "POST" }).then(
-    (r) => readJson<{ tools: { name: string; description: string }[] }>(r),
-  );
-
 export interface DailyQuota {
   tokens: number;
   source: "database" | "environment";
@@ -286,29 +246,4 @@ export const setDailyQuota = (tokens: number) =>
     body: JSON.stringify({ tokens }),
   }).then((r) => readJson<DailyQuota>(r));
 
-export interface TelegramConfig {
-  enabled: boolean;
-  configured: boolean;
-  mainAgentId: string;
-  allowedIds: number[];
-  notifyChatId: number;
-  notifyTasks: boolean;
-}
 
-export const getTelegramConfig = () =>
-  adminFetch("/api/admin/telegram-config").then((r) =>
-    readJson<TelegramConfig>(r),
-  );
-
-export const setTelegramConfig = (payload: {
-  enabled: boolean;
-  botToken?: string;
-  mainAgentId: string;
-  allowedIds: number[];
-  notifyChatId: number;
-  notifyTasks: boolean;
-}) =>
-  adminFetch("/api/admin/telegram-config", {
-    method: "PUT",
-    body: JSON.stringify(payload),
-  }).then((r) => readJson<TelegramConfig>(r));

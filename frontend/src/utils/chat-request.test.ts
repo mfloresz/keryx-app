@@ -52,4 +52,17 @@ describe("buildChatRequestBody", () => {
     });
     expect(body.pinnedSkills).toEqual(["summarize", "translate"]);
   });
+
+  it("omits pinnedPlugins when empty", () => {
+    const body = buildChatRequestBody({ ...base, pinnedPlugins: [] });
+    expect("pinnedPlugins" in body).toBe(false);
+  });
+
+  it("includes pinnedPlugins when the user pinned plugins", () => {
+    const body = buildChatRequestBody({
+      ...base,
+      pinnedPlugins: ["srv-github", "srv-box"],
+    });
+    expect(body.pinnedPlugins).toEqual(["srv-github", "srv-box"]);
+  });
 });

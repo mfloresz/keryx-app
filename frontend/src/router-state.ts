@@ -18,6 +18,8 @@ declare module "@tanstack/history" {
     pendingFiles?: unknown[];
     /** Skills pinned for that message (next-message-only scope). */
     pendingPinnedSkills?: string[];
+    /** Plugin (MCP server) ids pinned for that message (next-message-only). */
+    pendingPinnedPlugins?: string[];
     /** Project preselected on the new-chat screen ("Ask about project"). */
     projectId?: string;
   }

@@ -1,4 +1,4 @@
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import * as React from "react";
 
 import { AppSidebar } from "#/components/layout/app-sidebar";
@@ -17,6 +17,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { fetchChats } = useChatStore();
   const routerState = useRouterState();
   const pathname = routerState.location.pathname;
+  const navigate = useNavigate();
 
   // Public routes (login, invite, shared chats) render without the app chrome.
   const isPublic =
@@ -32,6 +33,35 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     bootstrapped.current = true;
     void loadSession();
   }, [loadSession]);
+
+  // Self-heal a desync between the router guard and the auth store. The
+  // guard reads the session through the adapter cache while this shell
+  // reads the store copy, and the mount-time loadSession() above never
+  // runs again — so if a stale session lets the guard commit a private
+  // route while the store has none (e.g. a session fetch that resolved
+  // after logout), the shell would show "Loading…" forever. Re-check the
+  // session once per pathname, then bounce to /login (once per pathname,
+  // so a misbehaving guard cannot loop us) instead of deadlocking.
+  const sessionRecheckedFor = React.useRef<string | null>(null);
+  const loginBounceFor = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (isPublic) return;
+    if (session) {
+      sessionRecheckedFor.current = null;
+      loginBounceFor.current = null;
+      return;
+    }
+    if (isLoading) return;
+    if (sessionRecheckedFor.current !== pathname) {
+      sessionRecheckedFor.current = pathname;
+      void loadSession();
+      return;
+    }
+    if (loginBounceFor.current !== pathname) {
+      loginBounceFor.current = pathname;
+      void navigate({ to: "/login", replace: true });
+    }
+  }, [isPublic, session, isLoading, loadSession, navigate, pathname]);
 
   const chatsLoaded = React.useRef(false);
   React.useEffect(() => {

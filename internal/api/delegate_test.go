@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"keryx-server/internal/ai"
 	"keryx-server/internal/store"
@@ -112,6 +113,218 @@ func TestExecDelegateTool(t *testing.T) {
 		json.RawMessage(`{"agent_id":"nope","task":"x"}`))
 	if err != nil || !strings.Contains(out, "not available") {
 		t.Fatalf("expected soft not-available, got %q, %v", out, err)
+	}
+}
+
+// waitFollowup polls until a follow-up task appears for the parent agent.
+func waitFollowup(t *testing.T, env *apiTestEnv, ownerID, parentAgentID string) *store.AgentTask {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if tasks, err := env.store.ListTasks(ownerID, parentAgentID); err == nil {
+			for _, task := range tasks {
+				if task.Kind == store.TaskKindFollowup {
+					return &task
+				}
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("no follow-up task appeared for the idle parent")
+	return nil
+}
+
+// TestDelegatedTaskWakesIdleParent: a delegated task settling while the
+// parent chat is idle enqueues a durable follow-up in the parent chat, and
+// the parent agent actually runs an integration turn over the settlement.
+func TestDelegatedTaskWakesIdleParent(t *testing.T) {
+	env := newAPITestEnv(t)
+	u := testUser(t, env, "wake-idle@example.com")
+
+	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID, "")
+	if err != nil {
+		t.Fatalf("create parent agent: %v", err)
+	}
+	child, err := env.store.CreateAgent(&store.Agent{Name: "Kid", SystemPrompt: "Be a kid."}, u.User.ID, "")
+	if err != nil {
+		t.Fatalf("create child agent: %v", err)
+	}
+	parentChat, err := env.store.SaveChat(&store.ChatRecord{
+		Title:   "Parent",
+		AgentID: parent.ID,
+	}, u.User.ID)
+	if err != nil {
+		t.Fatalf("save parent chat: %v", err)
+	}
+
+	env.server.AIProviders["chutes"] = fakeDelegateProvider{}
+	params := chatRunParams{
+		chatID: parentChat.ID, userID: u.User.ID,
+		provider: fakeDelegateProvider{}, model: "parent-model",
+	}
+	if _, err := env.server.execDelegateTool(context.Background(), &params,
+		json.RawMessage(`{"agent_id":"`+child.ID+`","task":"say hi"}`)); err != nil {
+		t.Fatalf("delegate: %v", err)
+	}
+	childTasks, err := env.store.ListTasks(u.User.ID, child.ID)
+	if err != nil || len(childTasks) != 1 {
+		t.Fatalf("expected one delegated task, got %v (%v)", childTasks, err)
+	}
+
+	follow := waitFollowup(t, env, u.User.ID, parent.ID)
+	if follow.ChatID != parentChat.ID || follow.ParentChatID != "" || follow.Depth != 1 {
+		t.Fatalf("follow-up linkage wrong: %+v", follow)
+	}
+	follow = waitTaskStatus(t, env, follow.ID, u.User.ID, store.TaskStatusSucceeded)
+
+	parentAfter, err := env.store.GetChat(parentChat.ID, u.User.ID)
+	if err != nil {
+		t.Fatalf("get parent chat: %v", err)
+	}
+	msgs := string(parentAfter.Messages)
+	if !strings.Contains(msgs, "child answer for: say hi") {
+		t.Fatalf("parent chat missing settlement: %s", msgs)
+	}
+	// The follow-up's integration turn answered over the settlement message.
+	if !strings.Contains(msgs, "child answer for: [Delegated task") {
+		t.Fatalf("parent chat missing follow-up integration turn (followup=%s): %s", follow.ID, msgs)
+	}
+}
+
+// TestDelegatedTaskSteersActiveParent: a delegated task settling while the
+// parent run is live lands as steering, not as a competing follow-up run
+// (a second run on the same chat would supersede/cancel the live one).
+func TestDelegatedTaskSteersActiveParent(t *testing.T) {
+	env := newAPITestEnv(t)
+	u := testUser(t, env, "wake-steer@example.com")
+
+	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID, "")
+	if err != nil {
+		t.Fatalf("create parent agent: %v", err)
+	}
+	child, err := env.store.CreateAgent(&store.Agent{Name: "Kid", SystemPrompt: "Be a kid."}, u.User.ID, "")
+	if err != nil {
+		t.Fatalf("create child agent: %v", err)
+	}
+	parentChat, err := env.store.SaveChat(&store.ChatRecord{
+		Title:   "Parent",
+		AgentID: parent.ID,
+	}, u.User.ID)
+	if err != nil {
+		t.Fatalf("save parent chat: %v", err)
+	}
+	cancel := func() {}
+	active := env.server.activeStreams.register(parentChat.ID, "assistant-live", cancel)
+	defer func() {
+		env.server.activeStreams.remove(parentChat.ID, active)
+		cancel()
+	}()
+
+	env.server.AIProviders["chutes"] = fakeDelegateProvider{}
+	params := chatRunParams{
+		chatID: parentChat.ID, userID: u.User.ID,
+		provider: fakeDelegateProvider{}, model: "parent-model",
+	}
+	if _, err := env.server.execDelegateTool(context.Background(), &params,
+		json.RawMessage(`{"agent_id":"`+child.ID+`","task":"say hi"}`)); err != nil {
+		t.Fatalf("delegate: %v", err)
+	}
+	childTasks, err := env.store.ListTasks(u.User.ID, child.ID)
+	if err != nil || len(childTasks) != 1 {
+		t.Fatalf("expected one delegated task, got %v (%v)", childTasks, err)
+	}
+	waitTaskStatus(t, env, childTasks[0].ID, u.User.ID, store.TaskStatusSucceeded)
+
+	// The settlement must arrive as a steering message for the live run.
+	deadline := time.Now().Add(10 * time.Second)
+	var steered []string
+	for time.Now().Before(deadline) {
+		if steered = env.server.drainSteer(parentChat.ID); len(steered) > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(steered) != 1 || !strings.Contains(steered[0], childTasks[0].ID) {
+		t.Fatalf("expected settlement steering for task %s, got %v", childTasks[0].ID, steered)
+	}
+
+	tasks, err := env.store.ListTasks(u.User.ID, parent.ID)
+	if err != nil {
+		t.Fatalf("list parent tasks: %v", err)
+	}
+	for _, task := range tasks {
+		if task.Kind == store.TaskKindFollowup {
+			t.Fatalf("active parent must be steered, not given a follow-up task: %+v", task)
+		}
+	}
+}
+
+// TestWakeParentCoalescesPendingFollowup: a second settlement while a
+// follow-up is already queued does not spawn a duplicate run — the pending
+// one's history snapshot includes both settlements.
+func TestWakeParentCoalescesPendingFollowup(t *testing.T) {
+	env := newAPITestEnv(t)
+	u := testUser(t, env, "wake-coalesce@example.com")
+
+	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID, "")
+	if err != nil {
+		t.Fatalf("create parent agent: %v", err)
+	}
+	parentChat, err := env.store.SaveChat(&store.ChatRecord{
+		Title:   "Parent",
+		AgentID: parent.ID,
+	}, u.User.ID)
+	if err != nil {
+		t.Fatalf("save parent chat: %v", err)
+	}
+	pending, err := env.store.CreateTask(&store.AgentTask{
+		AgentID:    parent.ID,
+		ChatID:     parentChat.ID,
+		Kind:       store.TaskKindFollowup,
+		Title:      "pending integration",
+		TaskPrompt: "integrate earlier settlement",
+		Depth:      1,
+	}, u.User.ID)
+	if err != nil {
+		t.Fatalf("create pending follow-up: %v", err)
+	}
+
+	childTask := store.AgentTask{
+		ID:           "childtask1234567",
+		OwnerID:      u.User.ID,
+		AgentID:      parent.ID,
+		ChatID:       "childchat1234567",
+		Kind:         store.TaskKindDelegated,
+		ParentChatID: parentChat.ID,
+		Depth:        1,
+	}
+	if !env.server.wakeParentAfterDelegated(childTask, "Kid", store.TaskStatusSucceeded, "result body") {
+		t.Fatal("expected wake-up to coalesce into the pending follow-up")
+	}
+
+	tasks, err := env.store.ListTasks(u.User.ID, parent.ID)
+	if err != nil {
+		t.Fatalf("list parent tasks: %v", err)
+	}
+	followups := 0
+	for _, task := range tasks {
+		if task.Kind == store.TaskKindFollowup {
+			followups++
+			if task.ID != pending.ID {
+				t.Fatalf("unexpected second follow-up created: %+v", task)
+			}
+		}
+	}
+	if followups != 1 {
+		t.Fatalf("expected exactly the pre-existing follow-up, got %d", followups)
+	}
+
+	parentAfter, err := env.store.GetChat(parentChat.ID, u.User.ID)
+	if err != nil {
+		t.Fatalf("get parent chat: %v", err)
+	}
+	if !strings.Contains(string(parentAfter.Messages), "[Delegated task childtask1234567 by Kid") {
+		t.Fatalf("settlement not persisted: %s", parentAfter.Messages)
 	}
 }
 

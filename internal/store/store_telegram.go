@@ -4,13 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
-// Telegram config (singleton): the bot token is encrypted like provider
-// keys. OwnerUserID is the Keryx user whose agents/memory/quota the bot
-// acts with; AllowedIDs are Telegram numeric user ids permitted to talk
-// to it (empty = nobody, except /id replies for bootstrapping).
+// Telegram config (one per Keryx user — the Telegram plugin): the bot token
+// is encrypted like provider keys. OwnerUserID is the Keryx user whose
+// agents/memory/quota the bot acts with; AllowedIDs are Telegram numeric
+// user ids permitted to talk to it (empty = nobody, except /id replies for
+// bootstrapping).
 
 type TelegramConfig struct {
 	Enabled      bool
@@ -22,17 +24,37 @@ type TelegramConfig struct {
 	NotifyTasks  bool
 }
 
+const telegramOwnerRule = "@request.auth.id != '' && owner_user_id = @request.auth.id"
+
 func (s *Store) ensureTelegramConfigCollection() error {
-	if _, err := s.App.FindCollectionByNameOrId(TelegramConfigCollection); err == nil {
-		return nil
+	if existing, err := s.App.FindCollectionByNameOrId(TelegramConfigCollection); err == nil {
+		// Migrate the historical singleton to per-owner rows: one config per
+		// owner_user_id (the legacy row already carries its owner's ID).
+		ownerRuleStr := telegramOwnerRule
+		rulesChanged := existing.ListRule == nil || *existing.ListRule != ownerRuleStr ||
+			existing.ViewRule == nil || *existing.ViewRule != ownerRuleStr ||
+			existing.CreateRule == nil || *existing.CreateRule != ownerRuleStr ||
+			existing.UpdateRule == nil || *existing.UpdateRule != ownerRuleStr ||
+			existing.DeleteRule == nil || *existing.DeleteRule != ownerRuleStr
+		if rulesChanged {
+			existing.ListRule = new(ownerRuleStr)
+			existing.ViewRule = new(ownerRuleStr)
+			existing.CreateRule = new(ownerRuleStr)
+			existing.UpdateRule = new(ownerRuleStr)
+			existing.DeleteRule = new(ownerRuleStr)
+			if err := s.App.Save(existing); err != nil {
+				return err
+			}
+		}
+		return s.ensureIndex(existing, "idx_telegram_config_owner_unique", true, "owner_user_id", "")
 	}
 	c := core.NewBaseCollection(TelegramConfigCollection)
-	adminOnly := adminRule
-	c.ListRule = new(adminOnly)
-	c.ViewRule = new(adminOnly)
-	c.CreateRule = new(adminOnly)
-	c.UpdateRule = new(adminOnly)
-	c.DeleteRule = new(adminOnly)
+	ownerRuleStr := telegramOwnerRule
+	c.ListRule = new(ownerRuleStr)
+	c.ViewRule = new(ownerRuleStr)
+	c.CreateRule = new(ownerRuleStr)
+	c.UpdateRule = new(ownerRuleStr)
+	c.DeleteRule = new(ownerRuleStr)
 	c.Fields.Add(&core.BoolField{Name: "enabled"})
 	c.Fields.Add(&core.TextField{Name: "bot_token_encrypted", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "main_agent_id", Max: 80})
@@ -41,17 +63,11 @@ func (s *Store) ensureTelegramConfigCollection() error {
 	c.Fields.Add(&core.NumberField{Name: "notify_chat_id", OnlyInt: true})
 	c.Fields.Add(&core.BoolField{Name: "notify_tasks"})
 	addSystemDateFields(c)
+	c.AddIndex("idx_telegram_config_owner_unique", true, "owner_user_id", "")
 	return s.App.Save(c)
 }
 
-func (s *Store) GetTelegramConfig() (*TelegramConfig, error) {
-	r, err := s.latestSingletonRecord(TelegramConfigCollection)
-	if err != nil {
-		return nil, err
-	}
-	if r == nil {
-		return &TelegramConfig{}, nil
-	}
+func telegramConfigFromRecord(s *Store, r *core.Record) *TelegramConfig {
 	cfg := &TelegramConfig{
 		Enabled:      r.GetBool("enabled"),
 		MainAgentID:  r.GetString("main_agent_id"),
@@ -70,20 +86,43 @@ func (s *Store) GetTelegramConfig() (*TelegramConfig, error) {
 			cfg.BotToken = plain
 		}
 	}
-	return cfg, nil
+	return cfg
 }
 
-// UpsertTelegramConfig saves the config. An empty BotToken keeps the
+// GetTelegramConfigForUser returns the user's Telegram plugin config (zero
+// config when they never configured it).
+func (s *Store) GetTelegramConfigForUser(ownerID string) (*TelegramConfig, error) {
+	r, err := s.App.FindFirstRecordByFilter(TelegramConfigCollection, "owner_user_id = {:o}", dbx.Params{"o": ownerID})
+	if err != nil || r == nil {
+		return &TelegramConfig{OwnerUserID: ownerID}, nil
+	}
+	return telegramConfigFromRecord(s, r), nil
+}
+
+// ListEnabledTelegramConfigs returns every enabled config (poller startup).
+func (s *Store) ListEnabledTelegramConfigs() ([]TelegramConfig, error) {
+	records, err := s.App.FindRecordsByFilter(TelegramConfigCollection, "enabled = true", "", 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TelegramConfig, 0, len(records))
+	for _, r := range records {
+		out = append(out, *telegramConfigFromRecord(s, r))
+	}
+	return out, nil
+}
+
+// UpsertTelegramConfig saves one user's config. An empty BotToken keeps the
 // stored one (like provider keys / web search config).
 func (s *Store) UpsertTelegramConfig(cfg *TelegramConfig) error {
-	record, err := s.latestSingletonRecord(TelegramConfigCollection)
-	if err != nil {
-		return err
+	if cfg.OwnerUserID == "" {
+		return ErrInvalid
 	}
-	if record == nil {
-		collection, err := s.App.FindCollectionByNameOrId(TelegramConfigCollection)
-		if err != nil {
-			return err
+	record, err := s.App.FindFirstRecordByFilter(TelegramConfigCollection, "owner_user_id = {:o}", dbx.Params{"o": cfg.OwnerUserID})
+	if err != nil || record == nil {
+		collection, cerr := s.App.FindCollectionByNameOrId(TelegramConfigCollection)
+		if cerr != nil {
+			return cerr
 		}
 		record = core.NewRecord(collection)
 	}
