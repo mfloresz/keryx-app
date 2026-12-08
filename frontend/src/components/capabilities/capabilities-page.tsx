@@ -1,22 +1,24 @@
-import { PlusIcon, SparklesIcon, Trash2Icon } from "lucide-react";
+import { PlusIcon, SparklesIcon, Trash2Icon, UploadIcon } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 
+import { PluginsTab } from "#/components/capabilities/plugins-tab";
 import { Button } from "#/components/ui/button";
 import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "#/components/ui/dialog";
 import { Input } from "#/components/ui/input";
 import { Label } from "#/components/ui/label";
 import { Switch } from "#/components/ui/switch";
-import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
+import { Textarea } from "#/components/ui/textarea";
 import { useI18n } from "#/i18n";
-import { PluginsTab } from "#/components/capabilities/plugins-tab";
 import {
   createSkill,
   deleteSkill,
@@ -37,8 +39,10 @@ import {
 import { useAuth } from "#/stores/auth";
 
 /**
- * Capabilities page: skills gallery (picoclaw-style cards, search, detail,
- * admin create/import) and the plugins catalog (MCP servers + tools).
+ * Capabilities page: skills gallery (picoclaw-style cards, search, detail)
+ * and the plugins catalog (MCP servers + tools). The page itself shows no
+ * forms: creating or importing a skill happens in modals opened from the
+ * gallery toolbar, mirroring the plugins tab.
  */
 export function CapabilitiesPage() {
   const { t } = useI18n();
@@ -97,6 +101,8 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
   const [skills, setSkills] = React.useState<SkillListItem[] | null>(null);
   const [query, setQuery] = React.useState("");
   const [detail, setDetail] = React.useState<SkillListItem | null>(null);
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
   const [toDelete, setToDelete] = React.useState<SkillListItem | null>(null);
   const [isDeleting, setIsDeleting] = React.useState(false);
 
@@ -174,13 +180,25 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
             })}
           </p>
         ) : null}
+        <span className="ml-auto flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setImportOpen(true)}
+          >
+            <UploadIcon className="size-4" />
+            {t("capabilities.importButton")}
+          </Button>
+          <Button type="button" onClick={() => setCreateOpen(true)}>
+            <PlusIcon className="size-4" />
+            {t("capabilities.createButton")}
+          </Button>
+        </span>
       </div>
 
       <p className="text-xs text-muted-foreground">
         {t("capabilities.userHint")}
       </p>
-
-      <SkillForms onChanged={load} />
 
       {skills === null ? (
         <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
@@ -188,6 +206,22 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
         <div className="flex flex-col items-center gap-2 py-12 text-center">
           <SparklesIcon className="size-8 text-muted-foreground" />
           <p className="text-sm font-medium">{t("capabilities.noResults")}</p>
+          {skills.length === 0 ? (
+            <span className="mt-1 flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setImportOpen(true)}
+              >
+                <UploadIcon className="size-4" />
+                {t("capabilities.importButton")}
+              </Button>
+              <Button type="button" onClick={() => setCreateOpen(true)}>
+                <PlusIcon className="size-4" />
+                {t("capabilities.createButton")}
+              </Button>
+            </span>
+          ) : null}
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -263,6 +297,18 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
         </div>
       )}
 
+      <CreateSkillDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onChanged={load}
+      />
+
+      <ImportSkillDialog
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onChanged={load}
+      />
+
       {detail ? (
         <SkillDetailDialog
           skill={detail}
@@ -290,12 +336,138 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-function SkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
+function CreateSkillDialog({
+  open,
+  onOpenChange,
+  onChanged,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onChanged: () => Promise<void>;
+}) {
   const { t } = useI18n();
   const [name, setName] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [instructions, setInstructions] = React.useState("");
   const [enabled, setEnabled] = React.useState(true);
+  const [shared, setShared] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setName("");
+    setDescription("");
+    setInstructions("");
+    setEnabled(true);
+    setShared(false);
+  }, [open]);
+
+  async function handleCreate() {
+    setBusy(true);
+    try {
+      await createSkill({
+        name: name.trim(),
+        description: description.trim(),
+        instructions,
+        enabled,
+        shared,
+      });
+      toast.success(t("capabilities.createSuccess"));
+      onOpenChange(false);
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("capabilities.createFailed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{t("capabilities.createButton")}</DialogTitle>
+          <DialogDescription>
+            {t("capabilities.createDialogDescription")}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1.5">
+            <Label htmlFor="skill-name">{t("capabilities.name")}</Label>
+            <Input
+              id="skill-name"
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="skill-description">
+              {t("capabilities.description")}
+            </Label>
+            <Input
+              id="skill-description"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </div>
+          <div className="space-y-1.5 sm:col-span-2">
+            <Label htmlFor="skill-instructions">
+              {t("capabilities.instructions")}
+            </Label>
+            <Textarea
+              id="skill-instructions"
+              value={instructions}
+              onChange={(event) => setInstructions(event.target.value)}
+              rows={6}
+            />
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-4">
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={enabled} onCheckedChange={setEnabled} />
+            {t("capabilities.enabled")}
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={shared} onCheckedChange={setShared} />
+            {t("capabilities.sharedSkill")}
+          </label>
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => onOpenChange(false)}
+          >
+            {t("app.cancel")}
+          </Button>
+          <Button
+            type="button"
+            disabled={busy || !name.trim() || !instructions.trim()}
+            onClick={() => void handleCreate()}
+          >
+            <PlusIcon className="size-4" />
+            {busy ? t("app.loading") : t("capabilities.createButton")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ImportSkillDialog({
+  open,
+  onOpenChange,
+  onChanged,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onChanged: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [tab, setTab] = React.useState<"paste" | "url" | "bundle">("paste");
   const [shared, setShared] = React.useState(false);
   const [markdown, setMarkdown] = React.useState("");
   const [url, setUrl] = React.useState("");
@@ -306,6 +478,17 @@ function SkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
   // Bumping this key remounts the file inputs so their selection clears.
   const [bundleResetKey, setBundleResetKey] = React.useState(0);
   const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open) return;
+    setTab("paste");
+    setShared(false);
+    setMarkdown("");
+    setUrl("");
+    setBundleFile(null);
+    setFolderFiles([]);
+    setBundleResetKey((key) => key + 1);
+  }, [open]);
 
   async function handleFolderChange(
     event: React.ChangeEvent<HTMLInputElement>,
@@ -327,23 +510,16 @@ function SkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
     setFolderFiles(files);
   }
 
-  async function run(action: () => Promise<unknown>, okKey: string) {
+  async function run(action: () => Promise<unknown>) {
     setBusy(true);
     try {
       await action();
-      toast.success(t(okKey));
-      setName("");
-      setDescription("");
-      setInstructions("");
-      setMarkdown("");
-      setUrl("");
-      setBundleFile(null);
-      setFolderFiles([]);
-      setBundleResetKey((key) => key + 1);
+      toast.success(t("capabilities.importSuccess"));
+      onOpenChange(false);
       await onChanged();
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : t("capabilities.createFailed"),
+        err instanceof Error ? err.message : t("capabilities.importFailed"),
       );
     } finally {
       setBusy(false);
@@ -351,177 +527,145 @@ function SkillForms({ onChanged }: { onChanged: () => Promise<void> }) {
   }
 
   return (
-    <div className="space-y-4 rounded-xl border p-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1.5">
-          <Label htmlFor="skill-name">{t("capabilities.name")}</Label>
-          <Input
-            id="skill-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </div>
-        <div className="space-y-1.5">
-          <Label htmlFor="skill-description">
-            {t("capabilities.description")}
-          </Label>
-          <Input
-            id="skill-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </div>
-        <div className="space-y-1.5 sm:col-span-2">
-          <Label htmlFor="skill-instructions">
-            {t("capabilities.instructions")}
-          </Label>
-          <textarea
-            id="skill-instructions"
-            value={instructions}
-            onChange={(event) => setInstructions(event.target.value)}
-            rows={4}
-            className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-          />
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <label className="flex items-center gap-2 text-sm">
-          <Switch checked={enabled} onCheckedChange={setEnabled} />
-          {t("capabilities.enabled")}
-        </label>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{t("capabilities.importTitle")}</DialogTitle>
+          <DialogDescription>
+            {t("capabilities.importDialogDescription")}
+          </DialogDescription>
+        </DialogHeader>
         <label className="flex items-center gap-2 text-sm">
           <Switch checked={shared} onCheckedChange={setShared} />
           {t("capabilities.sharedSkill")}
         </label>
-        <Button
-          type="button"
-          disabled={busy || !name.trim() || !instructions.trim()}
-          onClick={() =>
-            void run(
-              () =>
-                createSkill({
-                  name: name.trim(),
-                  description: description.trim(),
-                  instructions,
-                  enabled,
-                  shared,
-                }),
-              "capabilities.createSuccess",
-            )
-          }
+        <Tabs
+          value={tab}
+          onValueChange={(value) => {
+            if (value === "paste" || value === "url" || value === "bundle") {
+              setTab(value);
+            }
+          }}
         >
-          <PlusIcon className="size-4" />
-          {busy ? t("app.loading") : t("capabilities.createButton")}
-        </Button>
-      </div>
-
-      <div className="space-y-2 border-t pt-4">
-        <Label htmlFor="skill-import-md">{t("capabilities.importTitle")}</Label>
-        <textarea
-          id="skill-import-md"
-          value={markdown}
-          onChange={(event) => setMarkdown(event.target.value)}
-          rows={5}
-          placeholder="---&#10;name: my-skill&#10;description: ...&#10;---"
-          className="w-full resize-y rounded-md border border-input bg-transparent px-3 py-2 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-        />
-        <div className="flex flex-wrap gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy || !markdown.trim()}
-            onClick={() =>
-              void run(
-                () => importSkillMarkdown(markdown, shared),
-                "capabilities.importSuccess",
-              )
-            }
-          >
-            {t("capabilities.importPaste")}
-          </Button>
-          <Input
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="https://…/SKILL.md"
-            className="max-w-sm flex-1"
-            aria-label={t("capabilities.importUrlLabel")}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy || !url.trim()}
-            onClick={() =>
-              void run(
-                () => importSkillFromURL(url.trim(), shared),
-                "capabilities.importSuccess",
-              )
-            }
-          >
-            {t("capabilities.importUrl")}
-          </Button>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {t("capabilities.importBundleHint")}
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            key={`zip-${bundleResetKey}`}
-            type="file"
-            accept=".zip,application/zip,application/x-zip-compressed"
-            aria-label={t("capabilities.importBundleZip")}
-            className="max-w-xs"
-            onChange={(event) => setBundleFile(event.target.files?.[0] ?? null)}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy || !bundleFile}
-            onClick={() => {
-              if (!bundleFile) return;
-              void run(
-                () => importSkillBundleZip(bundleFile),
-                "capabilities.importSuccess",
-              );
-            }}
-          >
-            {t("capabilities.importBundleZip")}
-          </Button>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            key={`folder-${bundleResetKey}`}
-            type="file"
-            ref={(el) => {
-              el?.setAttribute("webkitdirectory", "");
-              el?.setAttribute("directory", "");
-            }}
-            aria-label={t("capabilities.importFolder")}
-            onChange={(event) => void handleFolderChange(event)}
-            className="h-9 w-full max-w-xs rounded-md border border-input bg-transparent px-2.5 py-1.5 text-sm file:mr-2 file:border-0 file:bg-transparent file:text-sm file:font-medium"
-          />
-          <Button
-            type="button"
-            variant="outline"
-            disabled={busy || folderFiles.length === 0}
-            onClick={() =>
-              void run(
-                () => importSkillBundleFiles(folderFiles, shared),
-                "capabilities.importSuccess",
-              )
-            }
-          >
-            {t("capabilities.importFolder")}
-          </Button>
-          {folderFiles.length > 0 ? (
-            <span className="text-xs text-muted-foreground">
-              {t("capabilities.importFolderFiles", {
-                count: folderFiles.length,
-              })}
-            </span>
-          ) : null}
-        </div>
-      </div>
-    </div>
+          <TabsList>
+            <TabsTrigger value="paste">
+              {t("capabilities.importTabPaste")}
+            </TabsTrigger>
+            <TabsTrigger value="url">
+              {t("capabilities.importTabUrl")}
+            </TabsTrigger>
+            <TabsTrigger value="bundle">
+              {t("capabilities.importTabBundle")}
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="paste" className="space-y-3 pt-3">
+            <Textarea
+              value={markdown}
+              onChange={(event) => setMarkdown(event.target.value)}
+              rows={10}
+              placeholder="---&#10;name: my-skill&#10;description: ...&#10;---"
+              aria-label={t("capabilities.importTabPaste")}
+              className="font-mono text-xs"
+            />
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                disabled={busy || !markdown.trim()}
+                onClick={() =>
+                  void run(() => importSkillMarkdown(markdown, shared))
+                }
+              >
+                <UploadIcon className="size-4" />
+                {busy ? t("app.loading") : t("capabilities.importPaste")}
+              </Button>
+            </div>
+          </TabsContent>
+          <TabsContent value="url" className="space-y-3 pt-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="skill-import-url">
+                {t("capabilities.importUrlLabel")}
+              </Label>
+              <Input
+                id="skill-import-url"
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder="https://…/SKILL.md"
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                disabled={busy || !url.trim()}
+                onClick={() =>
+                  void run(() => importSkillFromURL(url.trim(), shared))
+                }
+              >
+                <UploadIcon className="size-4" />
+                {busy ? t("app.loading") : t("capabilities.importUrl")}
+              </Button>
+            </div>
+          </TabsContent>
+          <TabsContent value="bundle" className="space-y-3 pt-3">
+            <p className="text-xs text-muted-foreground">
+              {t("capabilities.importBundleHint")}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Input
+                key={`zip-${bundleResetKey}`}
+                type="file"
+                accept=".zip,application/zip,application/x-zip-compressed"
+                aria-label={t("capabilities.importBundleZip")}
+                className="max-w-xs"
+                onChange={(event) =>
+                  setBundleFile(event.target.files?.[0] ?? null)
+                }
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || !bundleFile}
+                onClick={() => {
+                  if (!bundleFile) return;
+                  void run(() => importSkillBundleZip(bundleFile));
+                }}
+              >
+                {t("capabilities.importBundleZip")}
+              </Button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                key={`folder-${bundleResetKey}`}
+                type="file"
+                ref={(el) => {
+                  el?.setAttribute("webkitdirectory", "");
+                  el?.setAttribute("directory", "");
+                }}
+                aria-label={t("capabilities.importFolder")}
+                onChange={(event) => void handleFolderChange(event)}
+                className="h-9 w-full max-w-xs rounded-md border border-input bg-transparent px-2.5 py-1.5 text-sm file:mr-2 file:border-0 file:bg-transparent file:text-sm file:font-medium"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy || folderFiles.length === 0}
+                onClick={() =>
+                  void run(() => importSkillBundleFiles(folderFiles, shared))
+                }
+              >
+                {t("capabilities.importFolder")}
+              </Button>
+              {folderFiles.length > 0 ? (
+                <span className="text-xs text-muted-foreground">
+                  {t("capabilities.importFolderFiles", {
+                    count: folderFiles.length,
+                  })}
+                </span>
+              ) : null}
+            </div>
+          </TabsContent>
+        </Tabs>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -744,4 +888,3 @@ function SkillDetailDialog({
     </Dialog>
   );
 }
-
