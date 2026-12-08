@@ -92,7 +92,7 @@ type McpOAuthState struct {
 	RedirectURL  string    `json:"redirect_url,omitempty"`
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
-	Expiry       time.Time `json:"expiry,omitempty"`
+	Expiry       time.Time `json:"expiry"`
 }
 
 // McpTransportOf normalizes a stored/requested transport value: anything

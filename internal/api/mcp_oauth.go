@@ -495,7 +495,7 @@ var mcpOAuthCallbackCopyES = mcpOAuthCallbackCopy{
 }
 
 func mcpOAuthCallbackCopyForRequest(r *http.Request) mcpOAuthCallbackCopy {
-	for _, part := range strings.Split(r.Header.Get("Accept-Language"), ",") {
+	for part := range strings.SplitSeq(r.Header.Get("Accept-Language"), ",") {
 		lang := strings.ToLower(strings.TrimSpace(strings.SplitN(part, ";", 2)[0]))
 		if lang == "" {
 			continue

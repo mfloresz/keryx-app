@@ -12,7 +12,7 @@ import (
 func TestPacingLimiterSpacesStarts(t *testing.T) {
 	l := newPacingLimiter(60*time.Millisecond, 5*time.Second)
 	start := time.Now()
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if err := l.Wait(context.Background()); err != nil {
 			t.Fatalf("Wait %d: %v", i, err)
 		}
