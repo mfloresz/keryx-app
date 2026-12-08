@@ -5,6 +5,7 @@ import {
   ChevronRightIcon,
   FolderIcon,
   MoreHorizontalIcon,
+  PanelLeftIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
@@ -19,6 +20,7 @@ import {
   AGENT_ICON_MAP,
   getAgentHeaderColor,
 } from "#/components/agents/agent-card";
+import { AppIcon } from "#/components/layout/app-icon";
 import { CommandPalette } from "#/components/layout/command-palette";
 import { SidebarRecentsPopover } from "#/components/layout/sidebar-recents-popover";
 import {
@@ -351,18 +353,48 @@ export function AppSidebar() {
     label?: string;
   }) => (group.labelKey ? t(group.labelKey) : (group.label ?? group.id));
 
+  // Search lives in the sidebar header (top-right icon button, like the
+  // reference layout) instead of a menu entry under New Chat. It still
+  // only exists in the chat view — the palette searches chats.
+  const searchButton =
+    sidebarView === "chat" ? (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={() => setSearchOpen(true)}
+        aria-label={t("sidebar.search")}
+        title={t("sidebar.search")}
+      >
+        <SearchIcon />
+      </Button>
+    ) : null;
+
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
-        <div
-          className={
-            isCollapsed
-              ? "flex items-center justify-center"
-              : "flex items-center px-2"
-          }
-        >
-          <SidebarTrigger />
-        </div>
+        {isCollapsed ? (
+          <div className="flex flex-col items-center gap-1">
+            {/* Collapsed: the app icon occupies the trigger spot; hovering
+                (or keyboard-focusing) it swaps to the panel icon, and the
+                same button expands the sidebar. */}
+            <SidebarTrigger title={t("sidebar.expand")} className="relative">
+              <AppIcon className="size-6 transition-opacity group-hover/button:opacity-0 group-focus-visible/button:opacity-0" />
+              <PanelLeftIcon className="absolute inset-0 m-auto size-4 opacity-0 transition-opacity group-hover/button:opacity-100 group-focus-visible/button:opacity-100" />
+            </SidebarTrigger>
+            {searchButton}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 px-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <AppIcon className="size-6" />
+              <span className="truncate text-base font-semibold">Keryx</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              {searchButton}
+              <SidebarTrigger title={t("sidebar.collapse")} />
+            </div>
+          </div>
+        )}
         {isCollapsed ? null : (
           <SidebarViewToggle
             value={sidebarView}
@@ -385,15 +417,6 @@ export function AppSidebar() {
                 {isCollapsed ? null : (
                   <span className="font-medium">{t("sidebar.newChat")}</span>
                 )}
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                onClick={() => setSearchOpen(true)}
-                tooltip={t("sidebar.search")}
-              >
-                <SearchIcon className="size-4" />
-                {isCollapsed ? null : <span>{t("sidebar.search")}</span>}
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
