@@ -2,7 +2,7 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import * as React from "react";
 
 import { AppSidebar } from "#/components/layout/app-sidebar";
-import { MobileHeader } from "#/components/layout/mobile-header";
+import { TitleBar } from "#/components/layout/title-bar";
 import {
   SidebarInset,
   SidebarProvider,
@@ -92,7 +92,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             Without the height cap, the message scroller grows with its
             content and pushes the composer off screen. */}
         <SidebarInset className="h-svh min-w-0 overflow-hidden">
-          <MobileHeader />
+          <TitleBar />
           {children}
         </SidebarInset>
       </SidebarProvider>

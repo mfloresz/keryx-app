@@ -39,10 +39,9 @@ import {
 } from "#/components/ui/message-scroller";
 import { Sheet, SheetContent, SheetTitle } from "#/components/ui/sheet";
 import { Spinner } from "#/components/ui/spinner";
-import type { ChatBranchState } from "#/domain/chat/types";
+import type { ChatBranchState, ChatUsage } from "#/domain/chat/types";
 import { useChatBootstrap } from "#/hooks/use-chat-bootstrap";
 import { useI18n } from "#/i18n";
-
 import {
   cancelChatStream,
   steerChat,
@@ -112,6 +111,8 @@ interface LoadedChat {
   branches: Record<string, ChatBranchState> | undefined;
   /** True when the server has not generated a title yet. */
   titleIsEmpty: boolean;
+  /** Token accounting of the most recent run, for the title bar. */
+  lastUsage?: ChatUsage;
   /** "" for quick chats, "agent_home" for a bot's main thread, "task" for a task thread. */
   kind: string;
 }
@@ -177,6 +178,7 @@ function ChatPage() {
             votes,
             branches: chat.branches ?? undefined,
             titleIsEmpty: !chat.title,
+            lastUsage: chat.lastUsage,
             kind: chat.kind ?? "",
           });
         }
@@ -469,6 +471,14 @@ function ChatConversation({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pending?.pendingText]);
 
+  // Seed the title bar's context display from the loaded record: the
+  // chat list's index entry can lag behind another session's run.
+  React.useEffect(() => {
+    if (!loaded.lastUsage) return;
+    chatStore.updateChat(chatId, { lastUsage: loaded.lastUsage });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatId, loaded.lastUsage]);
+
   // Refresh the title and usage after a stream completes, without
   // re-hydrating the conversation (which would make it flicker).
   const previousStatus = React.useRef(status);
@@ -487,6 +497,7 @@ function ChatConversation({
           if (updated) {
             chatStore.updateChat(chatId, {
               label: updated.title || "Untitled",
+              lastUsage: updated.lastUsage,
             });
           }
         } catch {

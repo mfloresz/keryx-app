@@ -1,4 +1,29 @@
-import type { LanguageModelUsage } from "ai";
+/**
+ * Token accounting of a chat's most recent run, as persisted by the
+ * server (`lastUsage`), overwritten on every finished turn. The plain
+ * fields sum the turn's model→tool steps (what the turn cost); the
+ * `last*` fields mirror only the final step — its prompt is what
+ * actually occupied the context window, so occupancy is computed from
+ * those. Fields mirror the Go `ai.Usage` JSON shape; any of them may
+ * be absent when a provider does not report it, and `last*` is absent
+ * on usage recorded before it was tracked.
+ */
+export interface ChatUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  /** Final step's prompt tokens (window occupancy basis). */
+  lastInputTokens?: number;
+  /** Final step's completion tokens (window occupancy basis). */
+  lastOutputTokens?: number;
+  lastReasoningTokens?: number;
+  lastCacheReadTokens?: number;
+  lastCacheWriteTokens?: number;
+  /** Context window size (tokens) of the model that produced the usage. */
+  contextLimitTokens?: number;
+}
 
 /**
  * Minimal shape of a persisted chat message as served by the API.
@@ -44,7 +69,7 @@ export interface ChatRecord {
   approvalMode?: string | null;
   /** Persisted pinned MCP server ids for this chat. */
   pinnedPlugins?: string[] | null;
-  lastUsage?: LanguageModelUsage;
+  lastUsage?: ChatUsage;
   branches?: Record<string, ChatBranchState>;
   kind?: string;
   taskId?: string;
@@ -57,6 +82,8 @@ export interface ChatIndexEntry {
   title: string | null;
   visibility: "public" | "private";
   createdAt: string;
+  /** Token accounting of the chat's most recent run, when reported. */
+  lastUsage?: ChatUsage;
   agentId?: string;
   kind?: string;
   taskId?: string;
@@ -125,6 +152,8 @@ export interface ChatListItem {
   label: string;
   to: string;
   createdAt: string;
+  /** Token accounting of the chat's most recent run (title bar display). */
+  lastUsage?: ChatUsage;
   /** Sharing state; undefined is treated as private. */
   visibility?: "public" | "private";
   kind?: string;

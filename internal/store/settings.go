@@ -115,15 +115,16 @@ type ChatRecord struct {
 }
 
 type ChatIndexEntry struct {
-	ID         string `json:"id"`
-	Title      string `json:"title"`
-	Visibility string `json:"visibility"`
-	CreatedAt  string `json:"createdAt"`
-	AgentID    string `json:"agentId,omitempty"`
-	Kind       string `json:"kind,omitempty"`
-	TaskID     string `json:"taskId,omitempty"`
-	GroupID    string `json:"groupId,omitempty"`
-	SpaceID    string `json:"spaceId,omitempty"`
+	ID         string          `json:"id"`
+	Title      string          `json:"title"`
+	Visibility string          `json:"visibility"`
+	CreatedAt  string          `json:"createdAt"`
+	LastUsage  json.RawMessage `json:"lastUsage,omitempty"`
+	AgentID    string          `json:"agentId,omitempty"`
+	Kind       string          `json:"kind,omitempty"`
+	TaskID     string          `json:"taskId,omitempty"`
+	GroupID    string          `json:"groupId,omitempty"`
+	SpaceID    string          `json:"spaceId,omitempty"`
 }
 
 type FavoriteMessageEntry struct {

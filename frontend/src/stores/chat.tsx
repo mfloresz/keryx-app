@@ -131,6 +131,7 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
           label: chat.title || "Untitled",
           to: `/chat/${chat.id}`,
           createdAt: String(chat.createdAt),
+          lastUsage: chat.lastUsage,
           visibility:
             chat.visibility === "public"
               ? ("public" as const)

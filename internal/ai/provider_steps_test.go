@@ -57,9 +57,21 @@ func (m *compactionFakeModel) Generate(ctx context.Context, in []*schema.Message
 				ID:       "c1",
 				Function: schema.FunctionCall{Name: "echo", Arguments: "{}"},
 			}},
+			ResponseMeta: &schema.ResponseMeta{Usage: &schema.TokenUsage{
+				PromptTokens: 8000, CompletionTokens: 500,
+				PromptTokenDetails: schema.PromptTokenDetails{CachedTokens: 100},
+			}},
 		}, nil
 	}
-	return &schema.Message{Role: schema.Assistant, Content: "done"}, nil
+	return &schema.Message{
+		Role:    schema.Assistant,
+		Content: "done",
+		ResponseMeta: &schema.ResponseMeta{Usage: &schema.TokenUsage{
+			PromptTokens: 9500, CompletionTokens: 700,
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: 50},
+			PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: 200},
+		}},
+	}, nil
 }
 
 func (m *compactionFakeModel) Stream(ctx context.Context, in []*schema.Message, opts ...model.Option) (*schema.StreamReader[*schema.Message], error) {
@@ -105,6 +117,49 @@ func TestIntraLoopCompaction(t *testing.T) {
 	}
 	if result.Usage.InputTokens < 3 {
 		t.Fatalf("summarizer usage not accumulated: %+v", result.Usage)
+	}
+	// Occupancy tracks the final model step (9500 prompt + 700
+	// completion), not the loop sum and not the summarizer call in
+	// between; the totals still include every step (8000 + 3 + 9500).
+	if result.Usage.LastInputTokens != 9500 || result.Usage.LastOutputTokens != 700 ||
+		result.Usage.LastReasoningTokens != 50 || result.Usage.LastCacheReadTokens != 200 {
+		t.Fatalf("last-step usage = %+v, want last {9500 700 50 200}", result.Usage)
+	}
+	if result.Usage.InputTokens != 8000+3+9500 || result.Usage.OutputTokens != 500+2+700 {
+		t.Fatalf("turn totals = %+v, want input 17503 output 1202", result.Usage)
+	}
+}
+
+// The turn totals sum every step (quota accounting), while Last*
+// always mirrors the most recent model step (window occupancy).
+// Compaction summaries count toward the totals only, and folding in a
+// delegated run's usage never moves the parent's Last*.
+func TestUsageAddStepTracksLastStep(t *testing.T) {
+	meta := func(prompt, completion, reasoning, cacheRead int) *schema.ResponseMeta {
+		return &schema.ResponseMeta{Usage: &schema.TokenUsage{
+			PromptTokens: prompt, CompletionTokens: completion,
+			CompletionTokensDetails: schema.CompletionTokensDetails{ReasoningTokens: reasoning},
+			PromptTokenDetails:      schema.PromptTokenDetails{CachedTokens: cacheRead},
+		}}
+	}
+
+	var u Usage
+	u.addStep(meta(8000, 500, 10, 100))
+	u.add(meta(900, 40, 0, 0)) // compaction summary between steps
+	u.addStep(meta(9500, 700, 50, 200))
+
+	if u.InputTokens != 8000+900+9500 || u.OutputTokens != 500+40+700 {
+		t.Fatalf("totals = %+v, want input 18400 output 1240", u)
+	}
+	if u.LastInputTokens != 9500 || u.LastOutputTokens != 700 ||
+		u.LastReasoningTokens != 50 || u.LastCacheReadTokens != 200 {
+		t.Fatalf("last step = %+v, want last {9500 700 50 200}", u)
+	}
+
+	child := Usage{InputTokens: 3000, OutputTokens: 100, LastInputTokens: 3000, LastOutputTokens: 100}
+	u.Add(child)
+	if u.InputTokens != 18400+3000 || u.LastInputTokens != 9500 || u.LastOutputTokens != 700 {
+		t.Fatalf("after Add(child) = %+v, want totals grown but last step untouched", u)
 	}
 }
 

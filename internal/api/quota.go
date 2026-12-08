@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -38,13 +39,33 @@ func (s *Server) dailyQuotaExceeded(userID string) bool {
 	return used >= limit
 }
 
-func (s *Server) recordRunUsage(userID string, usage ai.Usage) {
+// recordRunUsage accounts a finished run: it adds the tokens to the
+// caller's daily quota and stores the breakdown as the chat's last usage
+// (when a chat is attached) for the title bar's context display, along
+// with the context window size the run targeted so the frontend can
+// show usage as a percentage. Both writes are best-effort — a failure
+// must never fail a completed turn.
+func (s *Server) recordRunUsage(chatID, userID string, usage ai.Usage, contextLimitTokens int) {
 	total := int64(usage.InputTokens + usage.OutputTokens)
 	if total <= 0 || userID == "" {
 		return
 	}
 	if err := s.Store.AddUserUsage(userID, total); err != nil {
 		slog.Error("daily quota: failed to record run usage", "error", err, "user", userID, "tokens", total)
+	}
+	if chatID == "" {
+		return
+	}
+	raw, err := json.Marshal(struct {
+		ai.Usage
+		ContextLimitTokens int `json:"contextLimitTokens,omitempty"`
+	}{Usage: usage, ContextLimitTokens: contextLimitTokens})
+	if err != nil {
+		slog.Error("daily quota: failed to encode run usage for chat", "error", err, "chat", chatID)
+		return
+	}
+	if _, err := s.Store.UpdateChatLastUsage(chatID, userID, raw); err != nil {
+		slog.Error("daily quota: failed to store last usage on chat", "error", err, "chat", chatID, "user", userID)
 	}
 }
 

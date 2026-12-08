@@ -21,8 +21,8 @@ vi.mock("#/components/layout/app-sidebar", () => ({
   AppSidebar: () => null,
 }));
 
-vi.mock("#/components/layout/mobile-header", () => ({
-  MobileHeader: () => null,
+vi.mock("#/components/layout/title-bar", () => ({
+  TitleBar: () => null,
 }));
 
 vi.mock("#/stores/chat", () => ({

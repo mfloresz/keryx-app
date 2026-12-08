@@ -70,16 +70,27 @@ type ChatStreamResult struct {
 
 // Usage is the token accounting for one request, including prompt-cache
 // hits when the provider reports them (e.g. OpenRouter usage.include).
+// The JSON tags are the wire shape persisted as a chat's lastUsage and
+// read by the frontend's context display.
 type Usage struct {
-	InputTokens      int
-	OutputTokens     int
-	ReasoningTokens  int
-	CacheReadTokens  int
-	CacheWriteTokens int
+	InputTokens      int `json:"inputTokens"`
+	OutputTokens     int `json:"outputTokens"`
+	ReasoningTokens  int `json:"reasoningTokens"`
+	CacheReadTokens  int `json:"cacheReadTokens"`
+	CacheWriteTokens int `json:"cacheWriteTokens"`
+	// Last* mirror the most recent model step (not the loop sum): the
+	// last prompt is what actually occupied the context window, and
+	// the persisted lastUsage uses it for the occupancy percentage.
+	LastInputTokens      int `json:"lastInputTokens,omitempty"`
+	LastOutputTokens     int `json:"lastOutputTokens,omitempty"`
+	LastReasoningTokens  int `json:"lastReasoningTokens,omitempty"`
+	LastCacheReadTokens  int `json:"lastCacheReadTokens,omitempty"`
+	LastCacheWriteTokens int `json:"lastCacheWriteTokens,omitempty"`
 }
 
 // Add accumulates another run's usage (e.g. a delegated sub-agent run)
-// into u so callers can account the total cost of a generation.
+// into u so callers can account the total cost of a generation. Only
+// the totals grow: u's Last* stay describing u's own most recent step.
 func (u *Usage) Add(other Usage) {
 	u.InputTokens += other.InputTokens
 	u.OutputTokens += other.OutputTokens
@@ -88,9 +99,21 @@ func (u *Usage) Add(other Usage) {
 	u.CacheWriteTokens += other.CacheWriteTokens
 }
 
-// add accumulates the token usage reported in a response meta (one step of
-// the model→tool loop).
+// add accumulates the token usage reported in a response meta into the
+// turn totals (used for quota accounting). Compaction summaries count
+// here; they are not model steps, so they never set the Last* fields.
 func (u *Usage) add(meta *schema.ResponseMeta) {
+	u.addMeta(meta, false)
+}
+
+// addStep is add for a model→tool loop step: it also records the step as
+// the most recent one, whose prompt + completion is the conversation's
+// actual context-window occupancy at the end of the turn.
+func (u *Usage) addStep(meta *schema.ResponseMeta) {
+	u.addMeta(meta, true)
+}
+
+func (u *Usage) addMeta(meta *schema.ResponseMeta, step bool) {
 	if meta == nil || meta.Usage == nil {
 		return
 	}
@@ -99,6 +122,13 @@ func (u *Usage) add(meta *schema.ResponseMeta) {
 	u.ReasoningTokens += meta.Usage.CompletionTokensDetails.ReasoningTokens
 	u.CacheReadTokens += meta.Usage.PromptTokenDetails.CachedTokens
 	u.CacheWriteTokens += meta.Usage.PromptTokenDetails.CacheWriteTokens
+	if step {
+		u.LastInputTokens = meta.Usage.PromptTokens
+		u.LastOutputTokens = meta.Usage.CompletionTokens
+		u.LastReasoningTokens = meta.Usage.CompletionTokensDetails.ReasoningTokens
+		u.LastCacheReadTokens = meta.Usage.PromptTokenDetails.CachedTokens
+		u.LastCacheWriteTokens = meta.Usage.PromptTokenDetails.CacheWriteTokens
+	}
 }
 
 // ToolCall carries a tool invocation in a chat message history.
@@ -626,7 +656,7 @@ func runToolLoopGenerate(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 		if err != nil {
 			return result, err
 		}
-		result.Usage.add(msg.ResponseMeta)
+		result.Usage.addStep(msg.ResponseMeta)
 		if len(msg.ToolCalls) == 0 || req.ToolExec == nil || step+1 >= stepLimit {
 			result.Text = strings.TrimSpace(msg.Content)
 			result.Reasoning = strings.TrimSpace(msg.ReasoningContent)
@@ -844,7 +874,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 		if err != nil {
 			return result, fmt.Errorf("concat stream chunks: %w", err)
 		}
-		result.Usage.add(final.ResponseMeta)
+		result.Usage.addStep(final.ResponseMeta)
 		if len(final.ToolCalls) > 0 && req.ToolExec != nil && step+1 < stepLimit {
 			msgs = append(msgs, final)
 			for _, tc := range final.ToolCalls {

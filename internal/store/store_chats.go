@@ -21,7 +21,7 @@ func (s *Store) ListChats(ownerID string) ([]ChatIndexEntry, error) {
 	}
 	out := make([]ChatIndexEntry, 0, len(records))
 	for _, r := range records {
-		out = append(out, ChatIndexEntry{
+		entry := ChatIndexEntry{
 			ID:         r.Id,
 			Title:      r.GetString("title"),
 			Visibility: r.GetString("visibility"),
@@ -31,7 +31,11 @@ func (s *Store) ListChats(ownerID string) ([]ChatIndexEntry, error) {
 			TaskID:     r.GetString("task_id"),
 			GroupID:    r.GetString("group_id"),
 			SpaceID:    r.GetString("space_id"),
-		})
+		}
+		if usage := r.GetString("last_usage"); usage != "" {
+			entry.LastUsage = json.RawMessage(usage)
+		}
+		out = append(out, entry)
 	}
 	return out, nil
 }
@@ -179,6 +183,26 @@ func (s *Store) UpdateChatTitle(chatID, ownerID, title string) (*ChatRecord, err
 		return nil, ErrNotFound
 	}
 	record.Set("title", title)
+	if err := s.App.Save(record); err != nil {
+		return nil, err
+	}
+	return chatFromRecord(record), nil
+}
+
+// UpdateChatLastUsage persists the token accounting of the chat's most
+// recent run (JSON object, see ai.Usage) so the title bar can show the
+// context the last turn used. A field-targeted update: a run finishing
+// must not clobber the record a concurrent save (title, messages) wrote.
+func (s *Store) UpdateChatLastUsage(chatID, ownerID string, usage json.RawMessage) (*ChatRecord, error) {
+	record, err := s.App.FindFirstRecordByFilter(
+		ChatsCollection,
+		"id = {:id} && owner = {:owner}",
+		dbx.Params{"id": chatID, "owner": ownerID},
+	)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	record.Set("last_usage", string(usage))
 	if err := s.App.Save(record); err != nil {
 		return nil, err
 	}

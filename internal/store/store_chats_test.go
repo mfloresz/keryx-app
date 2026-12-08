@@ -144,3 +144,59 @@ func TestChatPinnedPluginsPersist(t *testing.T) {
 		t.Fatalf("pinned plugins after clear = %v, want empty", got.PinnedPlugins)
 	}
 }
+
+// The last run's token accounting persists on the chat and rides the
+// list index, so the title bar can show the context the last turn used
+// without a per-chat fetch.
+func TestChatLastUsagePersists(t *testing.T) {
+	s := newProjectsTestStore(t)
+	const alice = "alicetestuser04"
+	s.createTestUser(t, alice, "alice4@test.local")
+
+	chat, err := s.SaveChat(&ChatRecord{Title: "usagecheck"}, alice)
+	if err != nil {
+		t.Fatalf("SaveChat: %v", err)
+	}
+
+	usage := json.RawMessage(`{"inputTokens":1234,"outputTokens":56,"reasoningTokens":7,"cacheReadTokens":8,"cacheWriteTokens":9}`)
+	updated, err := s.UpdateChatLastUsage(chat.ID, alice, usage)
+	if err != nil {
+		t.Fatalf("UpdateChatLastUsage: %v", err)
+	}
+	if string(updated.LastUsage) != string(usage) {
+		t.Fatalf("last usage after update = %s, want %s", updated.LastUsage, usage)
+	}
+
+	got, err := s.GetChat(chat.ID, alice)
+	if err != nil {
+		t.Fatalf("GetChat: %v", err)
+	}
+	if string(got.LastUsage) != string(usage) {
+		t.Fatalf("last usage = %s, want %s", got.LastUsage, usage)
+	}
+
+	index, err := s.ListChats(alice)
+	if err != nil {
+		t.Fatalf("ListChats: %v", err)
+	}
+	found := false
+	for _, entry := range index {
+		if entry.ID == chat.ID {
+			found = true
+			if string(entry.LastUsage) != string(usage) {
+				t.Fatalf("index last usage = %s, want %s", entry.LastUsage, usage)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("chat %s missing from list index %v", chat.ID, index)
+	}
+
+	// Unknown or foreign chats are not found, never created.
+	if _, err := s.UpdateChatLastUsage("nosuchchat0000", alice, usage); err == nil {
+		t.Fatalf("UpdateChatLastUsage on missing chat succeeded, want ErrNotFound")
+	}
+	if _, err := s.UpdateChatLastUsage(chat.ID, "aliceotheruser0", usage); err == nil {
+		t.Fatalf("UpdateChatLastUsage for another owner succeeded, want ErrNotFound")
+	}
+}
