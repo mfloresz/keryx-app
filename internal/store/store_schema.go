@@ -149,6 +149,8 @@ func (s *Store) ensureChatsCollection(users *core.Collection) (*core.Collection,
 	c.Fields.Add(&core.TextField{Name: "agent_id", Max: 80})
 	c.Fields.Add(&core.TextField{Name: "preset", Max: 30})
 	c.Fields.Add(&core.TextField{Name: "project_id", Max: 80})
+	c.Fields.Add(&core.TextField{Name: "approval_mode", Max: 20})
+	c.Fields.Add(&core.JSONField{Name: "pinned_plugins"})
 	c.Fields.Add(&core.TextField{Name: "summary", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "summary_through", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "kind", Max: 20})
@@ -161,6 +163,20 @@ func (s *Store) ensureChatsCollection(users *core.Collection) (*core.Collection,
 		return nil, err
 	}
 	return c, nil
+}
+
+// migrateChatsCollectionForApprovalMode adds approval_mode to an existing
+// chats collection: the chat's persisted composer permission choice
+// ("ask" | "full"; empty = unset, fall back to the agent/default mode).
+func (s *Store) migrateChatsCollectionForApprovalMode(c *core.Collection) error {
+	return s.ensureField(c, &core.TextField{Name: "approval_mode", Max: 20})
+}
+
+// migrateChatsCollectionForPinned adds the pinned_plugins JSON column
+// (the chat's persisted plugin selection) to an existing chats
+// collection.
+func (s *Store) migrateChatsCollectionForPinned(c *core.Collection) error {
+	return s.ensureField(c, &core.JSONField{Name: "pinned_plugins"})
 }
 
 // migrateChatsCollectionForSummary adds summary and summary_through to an

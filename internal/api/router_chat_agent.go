@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 )
 
 // handleUpdateChatAgent persists (or clears) the agent selection for a chat.
@@ -64,6 +65,81 @@ func (s *Server) handleUpdateChatPreset(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	jsonResponse(w, map[string]any{"success": true, "preset": chat.Preset}, http.StatusOK)
+}
+
+// handleUpdateChatApprovalMode persists the chat's composer permission
+// choice. Body: {"approvalMode": "ask"|"full"|""}. Owner-only, same
+// pattern as preset/agent. Empty clears back to unset (agent/default).
+func (s *Server) handleUpdateChatApprovalMode(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	chatID := r.PathValue("id")
+
+	var req struct {
+		ApprovalMode string `json:"approvalMode"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+
+	mode := strings.TrimSpace(req.ApprovalMode)
+	switch mode {
+	case "", "ask", "full":
+	default:
+		errorResponse(w, "Invalid approval mode", http.StatusBadRequest)
+		return
+	}
+
+	unlock := s.lockChat(chatID)
+	defer unlock()
+
+	chat, err := s.Store.UpdateChatApprovalMode(chatID, userID, mode)
+	if err != nil {
+		errorResponse(w, "Chat not found", http.StatusNotFound)
+		return
+	}
+	jsonResponse(w, map[string]any{"success": true, "approvalMode": chat.ApprovalMode}, http.StatusOK)
+}
+
+// normalizePinnedList trims entries, drops empties and duplicates.
+func normalizePinnedList(list []string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, item := range list {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
+}
+
+// handleUpdateChatPinnedPlugins persists the chat's pinned MCP server ids.
+// Body: {"pinnedPlugins": string[]}. Owner-only, same pattern as preset.
+func (s *Server) handleUpdateChatPinnedPlugins(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	chatID := r.PathValue("id")
+
+	var req struct {
+		PinnedPlugins []string `json:"pinnedPlugins"`
+	}
+	if err := readJSONBody(r, &req); err != nil {
+		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	pinned := normalizePinnedList(req.PinnedPlugins)
+
+	unlock := s.lockChat(chatID)
+	defer unlock()
+
+	chat, err := s.Store.UpdateChatPinnedPlugins(chatID, userID, pinned)
+	if err != nil {
+		errorResponse(w, "Chat not found", http.StatusNotFound)
+		return
+	}
+	jsonResponse(w, map[string]any{"success": true, "pinnedPlugins": chat.PinnedPlugins}, http.StatusOK)
 }
 
 // handleUpdateChatProject persists (or clears) the project workspace

@@ -20,6 +20,8 @@ declare module "@tanstack/history" {
     pendingPinnedSkills?: string[];
     /** Plugin (MCP server) ids pinned for that message (next-message-only). */
     pendingPinnedPlugins?: string[];
+    /** Approval choice for that message: "ask" | "full" (next-message-only). */
+    pendingApprovalMode?: string;
     /** Project preselected on the new-chat screen ("Ask about project"). */
     projectId?: string;
   }

@@ -40,6 +40,10 @@ export interface ChatRecord {
   agentId?: string | null;
   preset?: string | null;
   projectId?: string | null;
+  /** Persisted composer permission choice for this chat: "ask" | "full". */
+  approvalMode?: string | null;
+  /** Persisted pinned MCP server ids for this chat. */
+  pinnedPlugins?: string[] | null;
   lastUsage?: LanguageModelUsage;
   branches?: Record<string, ChatBranchState>;
   kind?: string;

@@ -105,6 +105,8 @@ interface LoadedChat {
   preset: string | null;
   agentId: string | null;
   projectId: string | null;
+  approvalMode: string | null;
+  pinnedPlugins: string[];
   votes: Record<string, boolean | null>;
   /** Branch snapshots for non-destructive regeneration. */
   branches: Record<string, ChatBranchState> | undefined;
@@ -168,6 +170,10 @@ function ChatPage() {
             preset: chat.preset ?? null,
             agentId: chat.agentId ?? null,
             projectId: chat.projectId ?? null,
+            approvalMode: chat.approvalMode ?? null,
+            pinnedPlugins: Array.isArray(chat.pinnedPlugins)
+              ? chat.pinnedPlugins
+              : [],
             votes,
             branches: chat.branches ?? undefined,
             titleIsEmpty: !chat.title,
@@ -245,6 +251,17 @@ function ChatConversation({
   const [selectedProjectId, setSelectedProjectId] = React.useState<
     string | null
   >(loaded.projectId);
+  // The chat's persisted permission choice ("ask" | "full"), saved again
+  // on every change below like the preset.
+  const [selectedApprovalMode, setSelectedApprovalMode] = React.useState(
+    loaded.approvalMode === "full" ? "full" : "ask",
+  );
+  // The chat's persisted pinned plugin selection, shown as chips and
+  // sent with every message of this chat until the user removes it.
+  // (Pinned skills stay per-message and are not loaded here.)
+  const [selectedPinnedPlugins, setSelectedPinnedPlugins] = React.useState(
+    () => [...loaded.pinnedPlugins],
+  );
   const [votes, setVotes] = React.useState<Record<string, boolean | null>>(
     loaded.votes,
   );
@@ -302,6 +319,7 @@ function ChatConversation({
           pendingFiles?: unknown[];
           pendingPinnedSkills?: string[];
           pendingPinnedPlugins?: string[];
+          pendingApprovalMode?: string;
         }
       | undefined,
   );
@@ -432,6 +450,7 @@ function ChatConversation({
           pending.pendingWebSearch ?? false,
           pending.pendingPinnedSkills ?? [],
           pending.pendingPinnedPlugins ?? [],
+          pending.pendingApprovalMode ?? "ask",
         ),
       },
     );
@@ -513,6 +532,41 @@ function ChatConversation({
     })();
   }, [selectedProjectId, chatId, chatRepository]);
 
+  // Persist pinned-plugin changes only (skip the mount echo): opening
+  // a chat must not rewrite its stored selection, but every user change
+  // (pin/unpin in the composer) is saved again, like the preset above.
+  const prevPinnedPluginsRef = React.useRef(selectedPinnedPlugins.join("\n"));
+  React.useEffect(() => {
+    const key = selectedPinnedPlugins.join("\n");
+    if (prevPinnedPluginsRef.current === key) return;
+    prevPinnedPluginsRef.current = key;
+    void (async () => {
+      try {
+        const repo = await chatRepository;
+        await repo.updatePinnedPlugins(chatId, selectedPinnedPlugins);
+      } catch {
+        // Non-fatal: the selection stays local for this session.
+      }
+    })();
+  }, [selectedPinnedPlugins, chatId, chatRepository]);
+
+  // Persist permission changes only (skip the mount echo): opening a
+  // chat must not rewrite its stored choice, but every user change is
+  // saved again, exactly like the preset above.
+  const prevApprovalModeRef = React.useRef(selectedApprovalMode);
+  React.useEffect(() => {
+    if (prevApprovalModeRef.current === selectedApprovalMode) return;
+    prevApprovalModeRef.current = selectedApprovalMode;
+    void (async () => {
+      try {
+        const repo = await chatRepository;
+        await repo.updateApprovalMode(chatId, selectedApprovalMode);
+      } catch {
+        // Non-fatal: the selection stays local for this session.
+      }
+    })();
+  }, [selectedApprovalMode, chatId, chatRepository]);
+
   // ---- Tool approvals ----
   // The backend holds the stream open while a write is pending approval.
   // Answering resumes it; the SDK then continues the model turn.
@@ -546,7 +600,8 @@ function ChatConversation({
     (
       webSearch: boolean,
       pinnedSkills: string[] = [],
-      pinnedPlugins: string[] = [],
+      pinnedPlugins: string[] = selectedPinnedPlugins,
+      approvalMode: string = selectedApprovalMode,
     ) =>
       buildChatRequestBody({
         preset: selectedPreset,
@@ -557,6 +612,7 @@ function ChatConversation({
         projectId: selectedProjectId,
         pinnedSkills,
         pinnedPlugins,
+        approvalMode,
       }),
     [
       selectedPreset,
@@ -565,6 +621,8 @@ function ChatConversation({
       userEmail,
       selectedAgentId,
       selectedProjectId,
+      selectedApprovalMode,
+      selectedPinnedPlugins,
     ],
   );
 
@@ -577,12 +635,14 @@ function ChatConversation({
       webSearch,
       pinnedSkills,
       pinnedPlugins,
+      approvalMode,
     }: {
       text: string;
       files: PendingAttachment[];
       webSearch: boolean;
       pinnedSkills: string[];
       pinnedPlugins: string[];
+      approvalMode: string;
     }) => {
       void (async () => {
         try {
@@ -612,7 +672,12 @@ function ChatConversation({
           void sendMessage(
             { parts: userMessageParts(text, fileParts, pinnedSkills) },
             {
-              body: buildRequestBody(webSearch, pinnedSkills, pinnedPlugins),
+              body: buildRequestBody(
+                webSearch,
+                pinnedSkills,
+                pinnedPlugins,
+                approvalMode,
+              ),
             },
           );
         } catch (err) {
@@ -637,9 +702,17 @@ function ChatConversation({
         files: [],
         webSearch: webSearchGloballyEnabled,
         pinnedSkills: [],
-        pinnedPlugins: [],
+        pinnedPlugins: selectedPinnedPlugins,
+        // Widget sends ride the chat's persisted plugin selection and
+        // permission choice too.
+        approvalMode: selectedApprovalMode,
       }),
-    [handleSubmit, webSearchGloballyEnabled],
+    [
+      handleSubmit,
+      webSearchGloballyEnabled,
+      selectedApprovalMode,
+      selectedPinnedPlugins,
+    ],
   );
 
   const handleRegenerate = React.useCallback(
@@ -868,7 +941,7 @@ function ChatConversation({
               <PanelRightIcon className="size-4" />
             </button>
           ) : null}
-          <MessageScrollerProvider>
+          <MessageScrollerProvider autoScroll>
             <MessageScroller className="min-h-0 flex-1">
               <MessageScrollerViewport>
                 <MessageScrollerContent className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6">
@@ -940,8 +1013,8 @@ function ChatConversation({
                     </MessageScrollerItem>
                   ) : null}
                 </MessageScrollerContent>
-                <MessageScrollerButton />
               </MessageScrollerViewport>
+              <MessageScrollerButton />
             </MessageScroller>
           </MessageScrollerProvider>
 
@@ -952,6 +1025,10 @@ function ChatConversation({
             webSearchGloballyEnabled={webSearchGloballyEnabled}
             projects={projectsStore.projects}
             projectId={selectedProjectId}
+            approvalMode={selectedApprovalMode}
+            onApprovalModeChange={setSelectedApprovalMode}
+            pinnedPlugins={selectedPinnedPlugins}
+            onPinnedPluginsChange={setSelectedPinnedPlugins}
             prefill={prefill}
             onSubmit={handleSubmit}
             onSteer={(text) => {

@@ -120,6 +120,14 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
           (id): id is string => typeof id === "string" && id !== "",
         )
       : [];
+    // For plugins, presence distinguishes "explicitly cleared" (empty
+    // array, sent) from "not specified" (field absent): the backend
+    // falls back to the chat's persisted selection only in the latter
+    // case. Skills are per-message and simply omitted when empty.
+    const hasPinnedPlugins = Array.isArray(request.pinnedPlugins);
+    // Per-message approval choice: only "full" is meaningful on the wire
+    // ("ask" is the backend default); anything else is dropped.
+    const approvalMode = request.approvalMode === "full" ? "full" : undefined;
 
     // Convert UIMessage[] to backend ChatMessage[] (role + content + files).
     // Messages with neither text content nor file attachments are skipped:
@@ -263,7 +271,8 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
         agentId: (request.agentId as string) ?? "",
         projectId: (request.projectId as string) ?? "",
         ...(pinnedSkills.length ? { pinnedSkills } : {}),
-        ...(pinnedPlugins.length ? { pinnedPlugins } : {}),
+        ...(hasPinnedPlugins ? { pinnedPlugins } : {}),
+        ...(approvalMode ? { approvalMode } : {}),
         userMessage: lastUserMessage,
       }),
       signal: options.abortSignal,

@@ -40,7 +40,7 @@ describe("buildChatRequestBody", () => {
     expect(body.projectId).toBe("project-1");
   });
 
-  it("omits pinnedSkills when empty", () => {
+  it("omits pinnedSkills when empty (per-message selection)", () => {
     const body = buildChatRequestBody({ ...base, pinnedSkills: [] });
     expect("pinnedSkills" in body).toBe(false);
   });
@@ -53,9 +53,22 @@ describe("buildChatRequestBody", () => {
     expect(body.pinnedSkills).toEqual(["summarize", "translate"]);
   });
 
-  it("omits pinnedPlugins when empty", () => {
+  it("omits pinnedPlugins when unspecified, sends it when explicitly empty", () => {
+    expect("pinnedPlugins" in buildChatRequestBody(base)).toBe(false);
     const body = buildChatRequestBody({ ...base, pinnedPlugins: [] });
-    expect("pinnedPlugins" in body).toBe(false);
+    expect(body.pinnedPlugins).toEqual([]);
+  });
+
+  it("omits approvalMode unless it is full", () => {
+    expect("approvalMode" in buildChatRequestBody(base)).toBe(false);
+    expect(
+      "approvalMode" in buildChatRequestBody({ ...base, approvalMode: "ask" }),
+    ).toBe(false);
+  });
+
+  it("includes approvalMode when full access was chosen", () => {
+    const body = buildChatRequestBody({ ...base, approvalMode: "full" });
+    expect(body.approvalMode).toBe("full");
   });
 
   it("includes pinnedPlugins when the user pinned plugins", () => {

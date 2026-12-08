@@ -19,6 +19,58 @@ var toolsRequiringApproval = map[string]bool{
 	"remember":   true,
 }
 
+// approvalModeRank orders approval modes from strictest to loosest. The
+// composer vocabulary ("ask"/"full") and the agent vocabulary
+// ("ask"/"auto"/"never") share one scale: "full" is the agent's "never".
+func approvalModeRank(mode string) int {
+	switch mode {
+	case "auto":
+		return 1
+	case "never", "full":
+		return 2
+	default: // "ask" and anything unknown
+		return 0
+	}
+}
+
+func approvalModeName(rank int) string {
+	switch rank {
+	case 1:
+		return "auto"
+	case 2:
+		return "never"
+	default:
+		return "ask"
+	}
+}
+
+// effectiveApprovalMode resolves an interactive chat run's approval
+// mode. Precedence: the composer's current choice (requestMode:
+// "ask" | "full"), then the chat's persisted choice (chatMode: same
+// vocabulary, "" = unset), then the agent's configured mode
+// (agentMode: "ask" | "auto" | "never", "" = unset), then "ask".
+//
+// The per-chat choice wins in interactive chats — including over an
+// agent's configured mode — because it is the chat owner's explicit,
+// persistent decision for this conversation ("full access" must work in
+// a chat with an agent, or it would be pointless there). Agent modes
+// still govern non-composer runs (tasks/automations, which never pass
+// request/chat modes).
+func effectiveApprovalMode(requestMode, chatMode, agentMode string) string {
+	if requestMode == "ask" || requestMode == "full" {
+		return approvalModeName(approvalModeRank(requestMode))
+	}
+	if chatMode == "ask" || chatMode == "full" {
+		return approvalModeName(approvalModeRank(chatMode))
+	}
+	switch agentMode {
+	case "ask", "auto", "never":
+		return agentMode
+	default:
+		return "ask"
+	}
+}
+
 // approvalTimeout bounds how long a tool call waits for the user's answer.
 // When it expires the tool is denied: a write never happens without an
 // explicit approval.

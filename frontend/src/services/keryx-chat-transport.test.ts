@@ -402,6 +402,7 @@ describe("KeryxChatTransport", () => {
         projectId: "proj-1",
         pinnedSkills: ["feynman"],
         pinnedPlugins: ["srv-github"],
+        approvalMode: "full",
       },
     });
 
@@ -420,13 +421,14 @@ describe("KeryxChatTransport", () => {
     expect(body.pinnedSkills).toEqual(["feynman"]);
     // Pinned plugins likewise: only those MCP servers' tools are offered.
     expect(body.pinnedPlugins).toEqual(["srv-github"]);
+    expect(body.approvalMode).toBe("full");
     expect(body.messages).toHaveLength(1);
     expect(body.messages[0]).toMatchObject({ role: "user", content: "Hi" });
 
     fetchSpy.mockRestore();
   });
 
-  it("omits pinnedPlugins from the request body when none are pinned", async () => {
+  it("omits pinnedPlugins from the request body when the field is absent", async () => {
     const { transport, fetchSpy } = transportFor(
       sseResponse([JSON.stringify({ type: "finish" })]),
     );
@@ -443,19 +445,21 @@ describe("KeryxChatTransport", () => {
         } as never,
       ],
       abortSignal: undefined,
-      body: { preset: "fast", pinnedPlugins: [] },
+      body: { preset: "fast", approvalMode: "ask" },
     });
 
     const body = JSON.parse(
       (fetchSpy.mock.calls[0][1] as RequestInit).body as string,
     );
-    // Absent means the backend's opt-in default: no MCP tools at all.
+    // Absent lets the backend fall back to the chat's persisted selection.
     expect("pinnedPlugins" in body).toBe(false);
+    // "ask" never travels: it is the backend default.
+    expect("approvalMode" in body).toBe(false);
 
     fetchSpy.mockRestore();
   });
 
-  it("omits pinnedSkills from the request body when none are pinned", async () => {
+  it("forwards an explicitly empty pinnedPlugins list (cleared selection)", async () => {
     const { transport, fetchSpy } = transportFor(
       sseResponse([JSON.stringify({ type: "finish" })]),
     );
@@ -472,7 +476,39 @@ describe("KeryxChatTransport", () => {
         } as never,
       ],
       abortSignal: undefined,
-      body: { preset: "fast", pinnedSkills: [] },
+      body: { preset: "fast", pinnedSkills: [], pinnedPlugins: [] },
+    });
+
+    const body = JSON.parse(
+      (fetchSpy.mock.calls[0][1] as RequestInit).body as string,
+    );
+    // Explicit [] must reach the backend so it overrides (clears) the
+    // chat's persisted plugin selection instead of falling back to it.
+    // Skills are per-message: empty is simply omitted.
+    expect("pinnedSkills" in body).toBe(false);
+    expect(body.pinnedPlugins).toEqual([]);
+
+    fetchSpy.mockRestore();
+  });
+
+  it("omits pinnedSkills from the request body when the field is absent", async () => {
+    const { transport, fetchSpy } = transportFor(
+      sseResponse([JSON.stringify({ type: "finish" })]),
+    );
+
+    await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [
+        {
+          id: "m1",
+          role: "user",
+          parts: [{ type: "text", text: "Hi" }],
+        } as never,
+      ],
+      abortSignal: undefined,
+      body: { preset: "fast" },
     });
 
     const body = JSON.parse(

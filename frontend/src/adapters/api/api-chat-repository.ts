@@ -166,6 +166,28 @@ export const apiChatRepository: ChatRepository = {
     );
   },
 
+  async updateApprovalMode(chatId, approvalMode) {
+    return sanitizeChatMessages(
+      await readJson<ChatRecord>(
+        await apiFetch(`/api/chats/${chatId}/approval-mode`, {
+          method: "PATCH",
+          body: JSON.stringify({ approvalMode }),
+        }),
+      ),
+    );
+  },
+
+  async updatePinnedPlugins(chatId, pinnedPlugins) {
+    return sanitizeChatMessages(
+      await readJson<ChatRecord>(
+        await apiFetch(`/api/chats/${chatId}/pinned-plugins`, {
+          method: "PATCH",
+          body: JSON.stringify({ pinnedPlugins }),
+        }),
+      ),
+    );
+  },
+
   async listFavorites() {
     return readJson(await apiFetch("/api/favorites"));
   },

@@ -19,6 +19,12 @@ export interface ChatRequestBodyParams {
    * tools at all for the run.
    */
   pinnedPlugins?: string[];
+  /**
+   * Per-message approval choice from the composer: "ask" (default) or
+   * "full" (run without asking). Only sent when "full"; the backend can
+   * still tighten it when an agent configured a stricter mode.
+   */
+  approvalMode?: string;
   /** Injectable for tests; defaults to now. */
   now?: () => Date;
   timezone?: string;
@@ -35,6 +41,7 @@ export function buildChatRequestBody(params: ChatRequestBodyParams): {
   projectId?: string;
   pinnedSkills?: string[];
   pinnedPlugins?: string[];
+  approvalMode?: string;
 } {
   const body = {
     preset: params.preset,
@@ -47,14 +54,20 @@ export function buildChatRequestBody(params: ChatRequestBodyParams): {
       (Intl.DateTimeFormat().resolvedOptions().timeZone || ""),
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
-    // Omitted when empty: only present messages carry pinned skills.
+    // Skills are per-message: omitted when empty. Plugin presence
+    // matters: an explicit list (even empty) is the chat's current
+    // selection; omitting it lets the backend fall back to the
+    // selection persisted on the chat.
     ...(params.pinnedSkills?.length
       ? { pinnedSkills: params.pinnedSkills }
       : {}),
-    // Omitted when empty: the backend treats that as "no plugins pinned",
-    // which (opt-in) already means no MCP tools for the run.
-    ...(params.pinnedPlugins?.length
+    ...(params.pinnedPlugins !== undefined
       ? { pinnedPlugins: params.pinnedPlugins }
+      : {}),
+    // Only "full" travels: "ask" is the backend default (and an agent's
+    // configured mode still applies when the field is absent).
+    ...(params.approvalMode === "full"
+      ? { approvalMode: params.approvalMode }
       : {}),
   };
   return body;

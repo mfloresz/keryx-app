@@ -688,6 +688,11 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		// no plugin tools are offered to the model at all (saving tokens);
 		// unknown ids are ignored by the tool-set filter.
 		PinnedPlugins []string `json:"pinnedPlugins"`
+		// ApprovalMode is the composer's per-message permission choice
+		// ("ask" | "full"); empty/invalid keeps the agent's configured
+		// mode. It can tighten but never loosen beyond that mode (see
+		// effectiveApprovalMode).
+		ApprovalMode string `json:"approvalMode"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -813,12 +818,26 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Skills stay per-message (stamped on the user message); plugins
+	// resolve per chat: an explicit list in the request (even empty)
+	// wins, an absent field falls back to the chat's persisted
+	// selection, so a pinned MCP stays usable across messages of the
+	// same chat until the user removes it in the composer.
+	pinnedSkills := req.PinnedSkills
+	pinnedPlugins := req.PinnedPlugins
+	if pinnedPlugins == nil {
+		pinnedPlugins = chat.PinnedPlugins
+	}
+	if pinnedPlugins == nil {
+		pinnedPlugins = []string{}
+	}
+
 	// Persist the new user message and the web-search flag BEFORE streaming,
 	// so the user's input is durable even if the stream fails or the client
 	// disconnects mid-response. Upsert by message id keeps edit/regenerate
 	// flows from duplicating the message. Preset and agent selection travel
 	// with every stream so closing/reopening a chat restores them.
-	userMessageID := s.persistUserMessage(chatID, userID, req.UserMessage, req.WebSearch, req.Preset, req.AgentID, req.ProjectID, req.PinnedSkills)
+	userMessageID := s.persistUserMessage(chatID, userID, req.UserMessage, req.WebSearch, req.Preset, req.AgentID, req.ProjectID, pinnedSkills, req.ApprovalMode, pinnedPlugins)
 	assistantMessageID := generateID()
 
 	// The OpenCode session groups a chat's requests for prompt-cache
@@ -858,9 +877,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 		systemPrompt += s.Store.UserMemoryPromptSection(userID, scopeID)
 	}
-	// Client-pinned skills: user-requested preloads for this run only.
-	if len(req.PinnedSkills) > 0 {
-		systemPrompt += renderSkillSections(s.resolveAgentSkills(userID, req.PinnedSkills), skillHeaderPinned)
+	// Client-pinned skills for this message: preloads.
+	if len(pinnedSkills) > 0 {
+		systemPrompt += renderSkillSections(s.resolveAgentSkills(userID, pinnedSkills), skillHeaderPinned)
 	}
 	fetchActive := webSearchActive || (ag != nil && slices.Contains(ag.Tools, store.AgentToolFetchURL))
 	if webSearchActive {
@@ -939,16 +958,18 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// The run's parameters: the tool set and dispatcher are finalized inside
 	// startChatRun, where the activeStream exists (citations, artifacts and
 	// the approval hook broadcast through it).
-	chatMode := "ask"
+	// Approval precedence in interactive chats: the composer's current
+	// choice, then the chat's persisted choice, then the agent's mode.
+	// The per-chat choice is the owner's explicit permission for this
+	// conversation, so "full" works in agent chats too.
+	agentApprovalMode := ""
 	if ag != nil {
-		chatMode = approvalModeOf(ag)
+		agentApprovalMode = ag.ApprovalMode
 	}
-	// MCP tools are opt-in per run: only the servers the user pinned in
-	// the composer are offered (none pinned = no MCP tools, no token cost).
-	pinnedPlugins := req.PinnedPlugins
-	if pinnedPlugins == nil {
-		pinnedPlugins = []string{}
-	}
+	chatMode := effectiveApprovalMode(req.ApprovalMode, chat.ApprovalMode, agentApprovalMode)
+	// MCP tools are opt-in per chat: only the servers pinned in the
+	// composer (request or persisted selection) are offered (none
+	// pinned = no MCP tools for the model, no token cost).
 	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), userID, chatMode != "auto", pinnedPlugins)
 	if len(mcpDefs) > 0 {
 		systemPrompt += buildMcpSystemPrompt()
@@ -1293,7 +1314,7 @@ func languageName(lang string) string {
 // and records the web-search flag, model preset, agent and project
 // selection. Returns the persisted message id (empty when nothing was
 // persisted). Serialized per chat via the chat lock.
-func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, webSearch bool, preset, agentID, projectID string, pinnedSkills []string) string {
+func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, webSearch bool, preset, agentID, projectID string, pinnedSkills []string, approvalMode string, pinnedPlugins []string) string {
 	unlock := s.lockChat(chatID)
 	defer unlock()
 
@@ -1319,6 +1340,19 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 	// The project selection is persisted only when valid (checked by the
 	// caller); an invalid one degrades to a plain chat for the stream.
 	chat.ProjectID = projectID
+	// The composer's permission choice persists per chat (like preset):
+	// only valid values overwrite, absent keeps the stored choice.
+	if approvalMode == "ask" || approvalMode == "full" {
+		chat.ApprovalMode = approvalMode
+	}
+	// The plugin selection persists per chat: a non-nil resolved list
+	// (explicit request wins, absent field resolved to the stored one by
+	// the caller) overwrites; deduped so retries cannot double it.
+	// (Skills are not persisted: they ride each message and are stamped
+	// onto it below.)
+	if pinnedPlugins != nil {
+		chat.PinnedPlugins = normalizePinnedList(pinnedPlugins)
+	}
 
 	messageID := ""
 	if len(raw) > 0 {
@@ -2105,13 +2139,15 @@ func (s *Server) handleForkChat(w http.ResponseWriter, r *http.Request) {
 	// ignores the Messages field — the forked messages are imported into the
 	// chat_messages collection right after.
 	newChat := &store.ChatRecord{
-		Title:      srcChat.Title,
-		Visibility: store.VisibilityPrivate,
-		WebSearch:  srcChat.WebSearch,
-		AgentID:    srcChat.AgentID,
-		Preset:     srcChat.Preset,
-		Votes:      json.RawMessage("[]"),
-		Branches:   json.RawMessage("{}"),
+		Title:         srcChat.Title,
+		Visibility:    store.VisibilityPrivate,
+		WebSearch:     srcChat.WebSearch,
+		AgentID:       srcChat.AgentID,
+		Preset:        srcChat.Preset,
+		ApprovalMode:  srcChat.ApprovalMode,
+		PinnedPlugins: srcChat.PinnedPlugins,
+		Votes:         json.RawMessage("[]"),
+		Branches:      json.RawMessage("{}"),
 	}
 
 	saved, err := s.Store.SaveChat(newChat, userID)

@@ -43,6 +43,14 @@ function NewChat() {
 
   const { presets, webSearchGloballyEnabled } = useChatBootstrap(t);
   const [selectedPreset, setSelectedPreset] = React.useState("fast");
+  // The permission choice persists onto the created chat (like the
+  // preset, it is saved again whenever the user changes it in the chat).
+  const [selectedApprovalMode, setSelectedApprovalMode] =
+    React.useState("ask");
+  // The pinned plugin selection starts empty and persists onto the chat.
+  const [selectedPinnedPlugins, setSelectedPinnedPlugins] = React.useState<
+    string[]
+  >([]);
   // "Ask about project" arrives via router state, not the URL: the
   // selection is transient entry intent, and the created chat persists
   // it in DB (baseChat.projectId below).
@@ -69,12 +77,14 @@ function NewChat() {
     webSearch,
     pinnedSkills,
     pinnedPlugins,
+    approvalMode,
   }: {
     text: string;
     files: PendingAttachment[];
     webSearch: boolean;
     pinnedSkills: string[];
     pinnedPlugins: string[];
+    approvalMode: string;
   }) {
     if (isSubmitting) return;
     setIsSubmitting(true);
@@ -97,6 +107,8 @@ function NewChat() {
         webSearch: Boolean(webSearch),
         preset: selectedPreset,
         projectId: selectedProjectId ?? undefined,
+        approvalMode,
+        pinnedPlugins,
         spaceId: getActiveSpaceId() || undefined,
       };
       const saved = await repo.createChat(baseChat);
@@ -139,6 +151,7 @@ function NewChat() {
           pendingFiles,
           pendingPinnedSkills: pinnedSkills,
           pendingPinnedPlugins: pinnedPlugins,
+          pendingApprovalMode: approvalMode,
         },
       });
     } catch (err) {
@@ -197,6 +210,10 @@ function NewChat() {
             webSearchGloballyEnabled={webSearchGloballyEnabled}
             projects={projectsStore.projects}
             projectId={selectedProjectId}
+            approvalMode={selectedApprovalMode}
+            onApprovalModeChange={setSelectedApprovalMode}
+            pinnedPlugins={selectedPinnedPlugins}
+            onPinnedPluginsChange={setSelectedPinnedPlugins}
             onSubmit={(payload) => void handleSubmit(payload)}
             onStop={() => {}}
             onPresetChange={setSelectedPreset}

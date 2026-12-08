@@ -121,6 +121,36 @@ func TestToolApprovalRequiresAuth(t *testing.T) {
 	}
 }
 
+// TestEffectiveApprovalMode pins the precedence for interactive chats:
+// the composer's current choice wins, then the chat's persisted choice,
+// then the agent's configured mode. Unknown values are ignored at each
+// level, and "full" is the agent vocabulary's "never".
+func TestEffectiveApprovalMode(t *testing.T) {
+	cases := []struct {
+		request string
+		chat    string
+		agent   string
+		want    string
+	}{
+		{"full", "", "ask", "never"},      // composer full wins over agent ask
+		{"ask", "", "never", "ask"},       // composer ask wins over agent never
+		{"full", "ask", "ask", "never"},   // request beats persisted
+		{"", "full", "ask", "never"},      // persisted chat choice applies
+		{"", "ask", "never", "ask"},       // persisted chat choice applies
+		{"", "", "auto", "auto"},          // agent fallback
+		{"", "", "never", "never"},        // agent fallback
+		{"", "", "", "ask"},               // nothing set: default ask
+		{"bogus", "full", "ask", "never"}, // unknown request ignored
+		{"", "bogus", "auto", "auto"},     // unknown chat value ignored
+		{"", "", "bogus", "ask"},          // unknown agent value ignored
+	}
+	for _, c := range cases {
+		if got := effectiveApprovalMode(c.request, c.chat, c.agent); got != c.want {
+			t.Fatalf("effectiveApprovalMode(%q, %q, %q) = %q, want %q", c.request, c.chat, c.agent, got, c.want)
+		}
+	}
+}
+
 // TestToolApprovalRejectsForeignChat makes sure one user cannot answer
 // another user's approval.
 func TestToolApprovalRejectsForeignChat(t *testing.T) {

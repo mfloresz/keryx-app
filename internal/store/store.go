@@ -68,6 +68,14 @@ func (s *Store) EnsureSchema() error {
 	if err := s.migrateChatsCollectionForSummary(chats); err != nil {
 		return fmt.Errorf("migrate chats summary: %w", err)
 	}
+	// chats.approval_mode: the chat's persisted permission choice.
+	if err := s.migrateChatsCollectionForApprovalMode(chats); err != nil {
+		return fmt.Errorf("migrate chats approval_mode: %w", err)
+	}
+	// chats.pinned_plugins: persisted plugin selection.
+	if err := s.migrateChatsCollectionForPinned(chats); err != nil {
+		return fmt.Errorf("migrate chats pinned selections: %w", err)
+	}
 	if _, err := s.ensureChatMessagesCollection(chats); err != nil {
 		return fmt.Errorf("ensure chat messages: %w", err)
 	}

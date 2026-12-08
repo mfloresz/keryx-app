@@ -47,6 +47,11 @@ export interface ChatRepository {
   updatePreset(chatId: string, preset: string): Promise<ChatRecord>;
   updateAgent(chatId: string, agentId: string | null): Promise<ChatRecord>;
   updateProject(chatId: string, projectId: string | null): Promise<ChatRecord>;
+  updateApprovalMode(chatId: string, approvalMode: string): Promise<ChatRecord>;
+  updatePinnedPlugins(
+    chatId: string,
+    pinnedPlugins: string[],
+  ): Promise<ChatRecord>;
   listFavorites(): Promise<FavoriteMessageEntry[]>;
   getVotes(chatId: string): Promise<ChatVote[]>;
   saveVote(

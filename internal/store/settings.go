@@ -81,16 +81,25 @@ type AuthResult struct {
 }
 
 type ChatRecord struct {
-	ID             string          `json:"id"`
-	OwnerID        string          `json:"ownerId,omitempty"`
-	Title          string          `json:"title"`
-	Visibility     string          `json:"visibility"`
-	Messages       json.RawMessage `json:"messages"`
-	Votes          json.RawMessage `json:"votes"`
-	WebSearch      bool            `json:"webSearch"`
-	AgentID        string          `json:"agentId,omitempty"`
-	Preset         string          `json:"preset,omitempty"`
-	ProjectID      string          `json:"projectId,omitempty"`
+	ID         string          `json:"id"`
+	OwnerID    string          `json:"ownerId,omitempty"`
+	Title      string          `json:"title"`
+	Visibility string          `json:"visibility"`
+	Messages   json.RawMessage `json:"messages"`
+	Votes      json.RawMessage `json:"votes"`
+	WebSearch  bool            `json:"webSearch"`
+	AgentID    string          `json:"agentId,omitempty"`
+	Preset     string          `json:"preset,omitempty"`
+	ProjectID  string          `json:"projectId,omitempty"`
+	// ApprovalMode is the chat's persisted per-chat permission choice
+	// from the composer ("ask" | "full"; "" = unset, agent/default mode).
+	ApprovalMode string `json:"approvalMode,omitempty"`
+	// PinnedPlugins is the chat's persisted composer selection (MCP
+	// server ids), so pinned plugins stay usable across messages of the
+	// chat. Nil = unset (older chats); an explicit empty list means the
+	// user cleared them. (Skills stay per-message: they are stamped on
+	// each user message instead.)
+	PinnedPlugins  []string        `json:"pinnedPlugins,omitempty"`
 	Branches       json.RawMessage `json:"branches"`
 	LastUsage      json.RawMessage `json:"lastUsage,omitempty"`
 	Summary        string          `json:"summary,omitempty"`

@@ -432,6 +432,12 @@
       "remove": "Remove plugin",
       "noMatches": "No plugins match “{query}”"
     },
+    "approval": {
+      "ask": "Always ask",
+      "askDesc": "Confirm before risky changes",
+      "full": "Full access",
+      "fullDesc": "Run without asking for confirmation"
+    },
     "removeAttachment": "Remove attachment",
     "dropFiles": "Drop files to attach"
   },

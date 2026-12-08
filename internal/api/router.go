@@ -55,6 +55,13 @@ type Server struct {
 	accountLimiter    *rateLimiter
 	adminLimiter      *rateLimiter
 
+	// braveLimiter paces outbound Brave Search calls. Unlike the limiters
+	// above (inbound HTTP, per user/IP, reject-on-excess) it is global —
+	// every chat/run shares the one Brave API key — and it queues instead
+	// of rejecting. Lazily built by braveSearchGate (see web_search.go).
+	braveLimiter   *pacingLimiter
+	braveLimiterMu sync.Mutex
+
 	// artifacts holds published HTML preview documents (short-lived,
 	// capability-URL addressed; see artifacts.go).
 	artifacts *artifactStore
@@ -228,6 +235,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/chats/{id}/agent", s.withAuth(s.handleUpdateChatAgent))
 	mux.HandleFunc("PATCH /api/chats/{id}/preset", s.withAuth(s.handleUpdateChatPreset))
 	mux.HandleFunc("PATCH /api/chats/{id}/project", s.withAuth(s.handleUpdateChatProject))
+	mux.HandleFunc("PATCH /api/chats/{id}/approval-mode", s.withAuth(s.handleUpdateChatApprovalMode))
+	mux.HandleFunc("PATCH /api/chats/{id}/pinned-plugins", s.withAuth(s.handleUpdateChatPinnedPlugins))
 	mux.HandleFunc("GET /api/chats/{id}/stream", s.withAuth(s.handleReconnectStream))
 	mux.HandleFunc("POST /api/chats/{id}/tool-approval", s.withAuth(s.handleToolApproval))
 	mux.HandleFunc("POST /api/chats/{id}/attachments", s.withAuth(s.handleUploadAttachments))

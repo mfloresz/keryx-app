@@ -1,5 +1,6 @@
 import {
   CheckIcon,
+  ChevronDownIcon,
   FlaskConicalIcon,
   FolderIcon,
   GlobeIcon,
@@ -7,6 +8,8 @@ import {
   PlugIcon,
   PlusIcon,
   SearchIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
   SquareIcon,
   XIcon,
 } from "lucide-react";
@@ -156,12 +159,28 @@ export interface ChatPromptInputProps {
   prefill?: { text: string; nonce: number } | null;
   /** Called when the user sends a message while a run is streaming (steering). */
   onSteer?: (text: string) => void;
+  /**
+   * The chat's persisted permission choice ("ask" | "full"). Controlled
+   * when the parent passes it (it persists it per chat, like the preset);
+   * without a prop the composer keeps its own state for the session.
+   */
+  approvalMode?: string;
+  onApprovalModeChange?: (mode: string) => void;
+  /**
+   * The chat's persisted pinned plugin selection (MCP server
+   * ids). Controlled when the parent passes them (it persists every
+   * change per chat); without props the composer keeps its own state.
+   */
+  pinnedPlugins?: string[];
+  onPinnedPluginsChange?: (plugins: string[]) => void;
   onSubmit: (payload: {
     text: string;
     files: PendingAttachment[];
     webSearch: boolean;
     pinnedSkills: string[];
     pinnedPlugins: string[];
+    /** The chat's approval choice: "ask" (default) or "full". */
+    approvalMode: string;
   }) => void;
   onStop: () => void;
   onPresetChange: (preset: string) => void;
@@ -178,6 +197,10 @@ export function ChatPromptInput({
   projects,
   projectId,
   prefill,
+  approvalMode: approvalModeProp,
+  onApprovalModeChange,
+  pinnedPlugins: pinnedPluginsProp,
+  onPinnedPluginsChange,
   onSubmit,
   onSteer,
   onStop,
@@ -189,15 +212,36 @@ export function ChatPromptInput({
   const [text, setText] = React.useState("");
   const [files, setFiles] = React.useState<PendingAttachment[]>([]);
   const [useWebSearch, setUseWebSearch] = React.useState(webSearch ?? false);
-  // Skills are fetched once and cached; pinned ones apply to the next
-  // message only and are cleared after each send.
+  // Skills are fetched once and cached. Pinned skills are per-message:
+  // they ride the next send, are stamped on that user message, and clear
+  // afterwards. (Plugins below persist per chat instead.)
   const [skills, setSkills] = React.useState<SkillInfo[]>([]);
   const [pinnedSkills, setPinnedSkills] = React.useState<string[]>([]);
   // Configured MCP servers (plugins), fetched once like the skills. Only
   // enabled ones are offered; Telegram is a builtin plugin with its own
   // config endpoint (not an MCP server), so it never appears here.
   const [plugins, setPlugins] = React.useState<McpServerInfo[]>([]);
-  const [pinnedPlugins, setPinnedPlugins] = React.useState<string[]>([]);
+  const [uncontrolledPinnedPlugins, setUncontrolledPinnedPlugins] =
+    React.useState<string[]>([]);
+  const pinnedPlugins = pinnedPluginsProp ?? uncontrolledPinnedPlugins;
+  function pickPinnedPlugins(next: string[]) {
+    setUncontrolledPinnedPlugins(next);
+    onPinnedPluginsChange?.(next);
+  }
+  // Permission choice, offered only while a plugin is pinned (below).
+  // It persists per chat (the parent owns the persisted value via the
+  // approvalMode prop, like the preset); the internal state is only the
+  // fallback for uncontrolled use.
+  const [uncontrolledApprovalMode, setUncontrolledApprovalMode] =
+    React.useState<"ask" | "full">("ask");
+  const approvalMode: "ask" | "full" =
+    approvalModeProp === "full" || approvalModeProp === "ask"
+      ? approvalModeProp
+      : uncontrolledApprovalMode;
+  function pickApprovalMode(mode: "ask" | "full") {
+    setUncontrolledApprovalMode(mode);
+    onApprovalModeChange?.(mode);
+  }
   // Search text inside the `+` menu's skills/plugins submenus.
   const [skillQuery, setSkillQuery] = React.useState("");
   const [pluginQuery, setPluginQuery] = React.useState("");
@@ -412,10 +456,10 @@ export function ChatPromptInput({
 
   /** Toggles a plugin (MCP server id) from the `+` menu. */
   function togglePinnedPlugin(id: string) {
-    setPinnedPlugins((current) =>
-      current.includes(id)
-        ? current.filter((plugin) => plugin !== id)
-        : [...current, id],
+    pickPinnedPlugins(
+      pinnedPlugins.includes(id)
+        ? pinnedPlugins.filter((plugin) => plugin !== id)
+        : [...pinnedPlugins, id],
     );
   }
 
@@ -454,12 +498,14 @@ export function ChatPromptInput({
       webSearch: useWebSearch,
       pinnedSkills,
       pinnedPlugins,
+      // The chat's persisted permission choice rides every send.
+      approvalMode,
     });
     setText("");
     setFiles([]);
-    // Pinned skills/plugins apply to the next message only.
+    // Pinned skills are per-message (stamped on the sent message);
+    // pinned plugins and the permission choice persist for the chat.
     setPinnedSkills([]);
-    setPinnedPlugins([]);
   }
 
   function handlePresetChange(value: string) {
@@ -798,6 +844,64 @@ export function ChatPromptInput({
                 <GlobeIcon className="size-4" />
                 {t("chat.search")}
               </Button>
+            ) : null}
+
+            {/* Permission choice for this chat — only offered while a
+                plugin is pinned, like the toggle in other composers.
+                "full" auto-approves the gated tools (project writes,
+                destructive MCP) in this chat until the user changes it
+                back; the parents persist it per chat like the preset. */}
+            {pinnedPlugins.length > 0 ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className={isBusy ? "pointer-events-none opacity-50" : ""}
+                    />
+                  }
+                >
+                  {approvalMode === "full" ? (
+                    <ShieldCheckIcon className="size-4" />
+                  ) : (
+                    <ShieldAlertIcon className="size-4" />
+                  )}
+                  {t(
+                    approvalMode === "full"
+                      ? "chat.approval.full"
+                      : "chat.approval.ask",
+                  )}
+                  <ChevronDownIcon className="size-3" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-64">
+                  <DropdownMenuItem onClick={() => pickApprovalMode("ask")}>
+                    <ShieldAlertIcon className="mr-2 size-4 shrink-0" />
+                    <span className="flex min-w-0 flex-col">
+                      <span>{t("chat.approval.ask")}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {t("chat.approval.askDesc")}
+                      </span>
+                    </span>
+                    {approvalMode === "ask" ? (
+                      <CheckIcon className="ms-auto size-4 shrink-0" />
+                    ) : null}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => pickApprovalMode("full")}>
+                    <ShieldCheckIcon className="mr-2 size-4 shrink-0" />
+                    <span className="flex min-w-0 flex-col">
+                      <span>{t("chat.approval.full")}</span>
+                      <span className="text-xs text-muted-foreground">
+                        {t("chat.approval.fullDesc")}
+                      </span>
+                    </span>
+                    {approvalMode === "full" ? (
+                      <CheckIcon className="ms-auto size-4 shrink-0" />
+                    ) : null}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             ) : null}
 
             {/* Selections for the next message ride in this existing

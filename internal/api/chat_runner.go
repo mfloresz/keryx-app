@@ -144,7 +144,7 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 		case "web_search":
 			// Each citation is streamed to the clients so the answer
 			// can carry a clickable source list.
-			return execWebSearchTool(p.braveAPIKey, p.chatID, p.userID, input, func(title, url string) {
+			return execWebSearchTool(ctx, s.braveSearchGate(), p.braveAPIKey, p.chatID, p.userID, input, func(title, url string) {
 				extra := map[string]string{
 					"title": title,
 					"url":   url,

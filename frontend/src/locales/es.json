@@ -432,6 +432,12 @@
       "remove": "Quitar plugin",
       "noMatches": "Ningún plugin coincide con «{query}»"
     },
+    "approval": {
+      "ask": "Preguntar siempre",
+      "askDesc": "Confirmar antes de cambios arriesgados",
+      "full": "Acceso completo",
+      "fullDesc": "Ejecutar sin pedir confirmación"
+    },
     "removeAttachment": "Quitar adjunto",
     "dropFiles": "Suelta los archivos para adjuntarlos"
   },

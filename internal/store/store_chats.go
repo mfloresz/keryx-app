@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
@@ -123,6 +124,12 @@ func (s *Store) SaveChat(chat *ChatRecord, ownerID string) (*ChatRecord, error) 
 	}
 	if v := record.Collection().Fields.GetByName("project_id"); v != nil {
 		record.Set("project_id", chat.ProjectID)
+	}
+	if v := record.Collection().Fields.GetByName("approval_mode"); v != nil {
+		record.Set("approval_mode", chat.ApprovalMode)
+	}
+	if v := record.Collection().Fields.GetByName("pinned_plugins"); v != nil && chat.PinnedPlugins != nil {
+		record.Set("pinned_plugins", marshalStringList(chat.PinnedPlugins))
 	}
 	if v := record.Collection().Fields.GetByName("summary"); v != nil {
 		record.Set("summary", chat.Summary)
@@ -296,6 +303,29 @@ func (s *Store) ListFavorites(ownerID string) ([]FavoriteMessageEntry, error) {
 	return favorites, nil
 }
 
+// marshalStringList renders a string slice as the JSON text the
+// pinned_plugins column stores.
+func marshalStringList(list []string) string {
+	b, err := json.Marshal(list)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// stringListFromJSON parses a pinned_* column back into a slice; empty or
+// malformed values stay nil (unset).
+func stringListFromJSON(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil
+	}
+	return list
+}
+
 func chatFromRecord(r *core.Record) *ChatRecord {
 	c := &ChatRecord{
 		ID:             r.Id,
@@ -306,6 +336,8 @@ func chatFromRecord(r *core.Record) *ChatRecord {
 		AgentID:        r.GetString("agent_id"),
 		Preset:         r.GetString("preset"),
 		ProjectID:      r.GetString("project_id"),
+		ApprovalMode:   r.GetString("approval_mode"),
+		PinnedPlugins:  stringListFromJSON(r.GetString("pinned_plugins")),
 		Summary:        r.GetString("summary"),
 		SummaryThrough: r.GetString("summary_through"),
 		Kind:           r.GetString("kind"),

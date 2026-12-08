@@ -63,3 +63,84 @@ func TestSaveChatDoesNotWriteMessagesColumn(t *testing.T) {
 		t.Fatalf("GetChat(empty) messages = %q, %v", gotEmpty.Messages, err)
 	}
 }
+
+// The chat's approval mode persists like the preset: written at creation,
+// round-trips through GetChat, and updates in place.
+func TestChatApprovalModePersists(t *testing.T) {
+	s := newProjectsTestStore(t)
+	const alice = "alicetestuser02"
+	s.createTestUser(t, alice, "alice2@test.local")
+
+	chat, err := s.SaveChat(&ChatRecord{Title: "permcheck", ApprovalMode: "full"}, alice)
+	if err != nil {
+		t.Fatalf("SaveChat: %v", err)
+	}
+	got, err := s.GetChat(chat.ID, alice)
+	if err != nil {
+		t.Fatalf("GetChat: %v", err)
+	}
+	if got.ApprovalMode != "full" {
+		t.Fatalf("approval mode = %q, want full", got.ApprovalMode)
+	}
+
+	updated, err := s.UpdateChatApprovalMode(chat.ID, alice, "ask")
+	if err != nil {
+		t.Fatalf("UpdateChatApprovalMode: %v", err)
+	}
+	if updated.ApprovalMode != "ask" {
+		t.Fatalf("updated approval mode = %q, want ask", updated.ApprovalMode)
+	}
+	got, err = s.GetChat(chat.ID, alice)
+	if err != nil {
+		t.Fatalf("GetChat after update: %v", err)
+	}
+	if got.ApprovalMode != "ask" {
+		t.Fatalf("approval mode after update = %q, want ask", got.ApprovalMode)
+	}
+}
+
+// The composer's pinned plugin selection persists per chat like the
+// preset: written at creation, round-tripped, updated and cleared in
+// place. (Skills stay per-message and are not stored on the chat.)
+func TestChatPinnedPluginsPersist(t *testing.T) {
+	s := newProjectsTestStore(t)
+	const alice = "alicetestuser03"
+	s.createTestUser(t, alice, "alice3@test.local")
+
+	chat, err := s.SaveChat(&ChatRecord{
+		Title:         "pincheck",
+		PinnedPlugins: []string{"srv-canva"},
+	}, alice)
+	if err != nil {
+		t.Fatalf("SaveChat: %v", err)
+	}
+	got, err := s.GetChat(chat.ID, alice)
+	if err != nil {
+		t.Fatalf("GetChat: %v", err)
+	}
+	if len(got.PinnedPlugins) != 1 || got.PinnedPlugins[0] != "srv-canva" {
+		t.Fatalf("pinned plugins = %v, want [srv-canva]", got.PinnedPlugins)
+	}
+
+	if _, err := s.UpdateChatPinnedPlugins(chat.ID, alice, []string{"srv-box", "srv-canva"}); err != nil {
+		t.Fatalf("UpdateChatPinnedPlugins: %v", err)
+	}
+	got, err = s.GetChat(chat.ID, alice)
+	if err != nil {
+		t.Fatalf("GetChat after update: %v", err)
+	}
+	if len(got.PinnedPlugins) != 2 || got.PinnedPlugins[0] != "srv-box" {
+		t.Fatalf("pinned plugins after update = %v, want [srv-box srv-canva]", got.PinnedPlugins)
+	}
+
+	if _, err := s.UpdateChatPinnedPlugins(chat.ID, alice, []string{}); err != nil {
+		t.Fatalf("UpdateChatPinnedPlugins clear: %v", err)
+	}
+	got, err = s.GetChat(chat.ID, alice)
+	if err != nil {
+		t.Fatalf("GetChat after clear: %v", err)
+	}
+	if len(got.PinnedPlugins) != 0 {
+		t.Fatalf("pinned plugins after clear = %v, want empty", got.PinnedPlugins)
+	}
+}

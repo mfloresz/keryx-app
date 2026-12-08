@@ -222,7 +222,7 @@ func TestPersistUserMessageStampsPinnedSkills(t *testing.T) {
 	}
 
 	raw := json.RawMessage(`{"id":"msg_stamp","role":"user","parts":[{"type":"text","text":"Explica Juan 3:16"}]}`)
-	id := env.server.persistUserMessage(saved.ID, u.User.ID, raw, false, "", "", "", []string{"estudio-biblia", "estudio-biblia", "feynman"})
+	id := env.server.persistUserMessage(saved.ID, u.User.ID, raw, false, "", "", "", []string{"estudio-biblia", "estudio-biblia", "feynman"}, "", nil)
 	if id != "msg_stamp" {
 		t.Fatalf("persisted message id = %q, want msg_stamp", id)
 	}
@@ -252,7 +252,7 @@ func TestPersistUserMessageStampsPinnedSkills(t *testing.T) {
 	// Re-persisting the same message (retry/edit upsert) with the part
 	// already sent by the client must not duplicate it.
 	raw2 := json.RawMessage(`{"id":"msg_stamp","role":"user","parts":[{"type":"data-skill","data":{"skills":["estudio-biblia","feynman"]}},{"type":"text","text":"Explica Juan 3:16"}]}`)
-	if id := env.server.persistUserMessage(saved.ID, u.User.ID, raw2, false, "", "", "", []string{"estudio-biblia", "feynman"}); id != "msg_stamp" {
+	if id := env.server.persistUserMessage(saved.ID, u.User.ID, raw2, false, "", "", "", []string{"estudio-biblia", "feynman"}, "", nil); id != "msg_stamp" {
 		t.Fatalf("re-persisted message id = %q, want msg_stamp", id)
 	}
 	assertStamped("re-persist")

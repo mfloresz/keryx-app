@@ -299,6 +299,67 @@ describe("ChatPromptInput add-tools menu", () => {
         text: "hola",
         pinnedSkills: [],
         pinnedPlugins: ["srv-github"],
+        approvalMode: "ask",
+      }),
+    );
+  });
+
+  it("offers the permission toggle only with a plugin pinned and sends full access", async () => {
+    const user = userEvent.setup();
+    const { onSubmit } = renderComposer();
+
+    // No plugin pinned: no permission control anywhere.
+    expect(
+      screen.queryByRole("button", { name: /Always ask/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Full access/ }),
+    ).not.toBeInTheDocument();
+
+    await openAddMenu(user);
+    await user.hover(screen.getByRole("menuitem", { name: /Plugins/ }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /GitHub/ }));
+    await user.keyboard("{Escape}");
+
+    // With the plugin pinned the toggle appears, defaulting to ask.
+    const trigger = await screen.findByRole("button", { name: /Always ask/ });
+    await user.click(trigger);
+    await user.click(
+      await screen.findByRole("menuitem", { name: /Full access/ }),
+    );
+    expect(
+      screen.getByRole("button", { name: /Full access/ }),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByRole("textbox", { name: /would you like/ }),
+      "hola{Enter}",
+    );
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "hola",
+        pinnedPlugins: ["srv-github"],
+        approvalMode: "full",
+      }),
+    );
+
+    // Pins and permission choice persist for the chat (like the
+    // preset): after sending, the plugin chip and the toggle are still
+    // there, and the next send carries both without re-pinning.
+    expect(selectionChips()).toHaveTextContent("GitHub");
+    expect(
+      screen.getByRole("button", { name: /Full access/ }),
+    ).toBeInTheDocument();
+
+    await user.type(
+      screen.getByRole("textbox", { name: /would you like/ }),
+      "otro{Enter}",
+    );
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "otro",
+        pinnedPlugins: ["srv-github"],
+        approvalMode: "full",
       }),
     );
   });
