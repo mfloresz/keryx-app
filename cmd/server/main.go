@@ -13,7 +13,7 @@ import (
 	"keryx-server/internal/store"
 )
 
-var Version = "0.13.0"
+var Version = "0.14.0"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print version and exit")
