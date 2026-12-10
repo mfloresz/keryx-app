@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/disintegration/imaging"
-	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/filesystem"
 
 	"keryx-server/internal/store"
 )

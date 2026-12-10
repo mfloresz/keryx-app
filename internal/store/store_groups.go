@@ -1,8 +1,8 @@
 package store
 
 import (
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // Bot groups (rakazo-style rooms): a master bot coordinates a set of

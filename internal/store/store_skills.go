@@ -4,8 +4,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // Skill visibility rules (direct PocketBase API): a skill is visible to its

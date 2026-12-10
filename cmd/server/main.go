@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/pocketbase/pocketbase"
+	"ganigeorgiev.com/pocketbase/pocketbase"
 	"keryx-server/internal/api"
 	"keryx-server/internal/config"
 	"keryx-server/internal/store"

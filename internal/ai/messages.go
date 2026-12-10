@@ -100,7 +100,7 @@ func userSchemaMessage(m ChatMessage, inlineFileParts bool) *schema.Message {
 			parts = append(parts, schema.MessageInputPart{
 				Type: schema.ChatMessagePartTypeImageURL,
 				Image: &schema.MessageInputImage{
-					MessagePartCommon: schema.MessagePartCommon{URL: &dataURL},
+					URL: &dataURL,
 				},
 			})
 			continue

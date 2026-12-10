@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/filesystem"
 	"golang.org/x/net/html"
 
 	"keryx-server/internal/store"

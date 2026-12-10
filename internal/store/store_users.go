@@ -1,16 +1,15 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"io"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
-	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/filesystem"
 )
 
 func (s *Store) GetUserByID(userID string) (*User, error) {
@@ -207,7 +206,7 @@ func (s *Store) ChangePassword(userID, tokenKey, currentPassword, newPassword, c
 		user.SetPassword(newPassword)
 		// Apply the collection's actual password policy (min/max/pattern),
 		// not just the length checks above.
-		if err := user.Collection().Fields.GetByName(core.FieldNamePassword).ValidateValue(context.Background(), tx, user); err != nil {
+		if err := user.Collection().Fields.GetByName(core.FieldNamePassword).ValidateValue(tx, user); err != nil {
 			return ErrInvalid
 		}
 		user.RefreshTokenKey()

@@ -1,7 +1,7 @@
 package store
 
 import (
-	"github.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/dbx"
 )
 
 // UpdateChatAgent persists (or clears) the selected agent for a chat.

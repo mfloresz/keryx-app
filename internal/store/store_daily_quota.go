@@ -1,7 +1,7 @@
 package store
 
 import (
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // Daily token quota setting (singleton): when a record exists its value

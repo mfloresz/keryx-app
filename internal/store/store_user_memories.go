@@ -1,11 +1,12 @@
 package store
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/pocketbase/dbx"
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // Durable per-user memories: facts/preferences the agent keeps across
@@ -19,9 +20,9 @@ const (
 )
 
 type UserMemory struct {
-	ID string `json:"id"`
-	Content   string `json:"content"`
-	ChatID    string `json:"chatId,omitempty"`
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	ChatID  string `json:"chatId,omitempty"`
 	// AgentID scopes the memory to one bot ("" = global user memory).
 	AgentID   string `json:"agentId,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
@@ -195,8 +196,8 @@ func (s *Store) UserMemoryPromptSection(userID, agentID string) string {
 	var b strings.Builder
 	b.WriteString("\n\n### User memory\nDurable facts and preferences the user asked you (in earlier chats) to remember:\n")
 	used := 0
-	for i := len(all) - 1; i >= 0; i-- {
-		line := "- " + all[i].Content + "\n"
+	for _, a := range slices.Backward(all) {
+		line := "- " + a.Content + "\n"
 		if used+len(line) > userMemoryPromptChars {
 			continue
 		}

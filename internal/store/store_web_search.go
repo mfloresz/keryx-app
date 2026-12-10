@@ -1,7 +1,7 @@
 package store
 
 import (
-	"github.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 // GetWebSearchConfig retrieves the web search config (Brave API key + enabled flag).

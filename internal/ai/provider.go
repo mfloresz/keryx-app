@@ -535,8 +535,8 @@ func compactLoopMessages(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 	suffixBudget := budgetChars / 2
 	start := len(rest)
 	acc := 0
-	for i := len(rest) - 1; i >= 0; i-- {
-		acc += schemaMessageSize(rest[i])
+	for i, r := range slices.Backward(rest) {
+		acc += schemaMessageSize(r)
 		start = i
 		if acc >= suffixBudget {
 			break
