@@ -11,6 +11,8 @@ export const Route = createRootRoute({
     const isPublic =
       pathname === "/login" ||
       pathname.startsWith("/invite/") ||
+      pathname === "/reset-password" ||
+      pathname.startsWith("/reset-password/") ||
       pathname.startsWith("/share/");
 
     const auth = await getAuthAdapter();

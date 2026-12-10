@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	_ "image/gif"
 	"image/jpeg"
@@ -304,8 +305,9 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		CurrentPassword string `json:"currentPassword"`
-		NewPassword     string `json:"newPassword"`
+		CurrentPassword    string `json:"currentPassword"`
+		NewPassword        string `json:"newPassword"`
+		NewPasswordConfirm string `json:"newPasswordConfirm"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -314,24 +316,29 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 
 	req.CurrentPassword = strings.TrimSpace(req.CurrentPassword)
 	req.NewPassword = strings.TrimSpace(req.NewPassword)
+	req.NewPasswordConfirm = strings.TrimSpace(req.NewPasswordConfirm)
 
-	if req.CurrentPassword == "" || req.NewPassword == "" {
-		errorResponse(w, "Current and new password are required", http.StatusBadRequest)
+	if req.CurrentPassword == "" || req.NewPassword == "" || req.NewPasswordConfirm == "" {
+		errorResponse(w, "Current, new and confirming passwords are required", http.StatusBadRequest)
 		return
 	}
 
-	if len(req.NewPassword) < 8 {
-		errorResponse(w, "New password must be at least 8 characters", http.StatusBadRequest)
-		return
-	}
-
-	token, err := s.Store.ChangePassword(userID, req.CurrentPassword, req.NewPassword)
+	// The tokenKey recheck inside the store transaction prevents a request
+	// authenticated before a concurrent password change from reviving a
+	// revoked session.
+	tokenKey, _ := r.Context().Value(contextKeyUserTokenKey).(string)
+	token, err := s.Store.ChangePassword(userID, tokenKey, req.CurrentPassword, req.NewPassword, req.NewPasswordConfirm)
 	if err != nil {
-		if err == store.ErrForbidden {
+		switch {
+		case errors.Is(err, store.ErrInvalidCurrentPassword):
 			errorResponse(w, "Current password is incorrect", http.StatusForbidden)
-			return
+		case errors.Is(err, store.ErrInvalid):
+			errorResponse(w, "New password must be at least 8 characters, different from the current one, and match its confirmation", http.StatusBadRequest)
+		case errors.Is(err, store.ErrForbidden), errors.Is(err, store.ErrNotFound):
+			errorResponse(w, "Session is no longer valid, sign in again", http.StatusUnauthorized)
+		default:
+			internalError(w, r, "Failed to change password", err)
 		}
-		errorResponse(w, "Failed to change password", http.StatusInternalServerError)
 		return
 	}
 

@@ -195,11 +195,9 @@ export const apiAuthAdapter: AuthAdapter = {
     });
 
     if (!response.ok) {
-      const err = await response
-        .json()
-        .catch(() => ({
-          message: translateCurrent("settings.account.profileUpdateFailed"),
-        }));
+      const err = await response.json().catch(() => ({
+        message: translateCurrent("settings.account.profileUpdateFailed"),
+      }));
       throw new Error(err.message);
     }
 
@@ -210,19 +208,21 @@ export const apiAuthAdapter: AuthAdapter = {
     return session;
   },
 
-  async changePassword(currentPassword, newPassword) {
+  async changePassword(currentPassword, newPassword, newPasswordConfirm) {
     const response = await fetch("/api/auth/password", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ currentPassword, newPassword }),
+      body: JSON.stringify({
+        currentPassword,
+        newPassword,
+        newPasswordConfirm,
+      }),
     });
 
     if (!response.ok) {
-      const err = await response
-        .json()
-        .catch(() => ({
-          message: translateCurrent("settings.account.passwordChangeFailed"),
-        }));
+      const err = await response.json().catch(() => ({
+        message: translateCurrent("settings.account.passwordChangeFailed"),
+      }));
       throw new Error(err.message);
     }
   },

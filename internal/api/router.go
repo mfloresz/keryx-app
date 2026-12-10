@@ -15,8 +15,9 @@ import (
 type contextKey string
 
 const (
-	contextKeyUserID   contextKey = "userID"
-	contextKeyUserRole contextKey = "userRole"
+	contextKeyUserID      contextKey = "userID"
+	contextKeyUserRole    contextKey = "userRole"
+	contextKeyUserTokenKey contextKey = "userTokenKey"
 )
 
 type Server struct {
@@ -135,6 +136,8 @@ func (s *Server) Handler() http.Handler {
 	// Invitation routes (some public, some admin)
 	mux.HandleFunc("POST /api/invitations/validate", s.withRateLimit(s.invitationLimiter, clientIP, s.handleInvitationValidate))
 	mux.HandleFunc("POST /api/invitations/accept", s.withRateLimit(s.invitationLimiter, clientIP, s.handleInvitationAccept))
+	mux.HandleFunc("POST /api/auth/password-reset/validate", s.withRateLimit(s.invitationLimiter, clientIP, s.handlePasswordResetValidate))
+	mux.HandleFunc("POST /api/auth/password-reset/accept", s.withRateLimit(s.invitationLimiter, clientIP, s.handlePasswordResetAccept))
 
 	// Public chat routes
 	mux.HandleFunc("GET /api/public/chats/{id}", s.handleGetPublicChat)
@@ -251,6 +254,7 @@ func (s *Server) Handler() http.Handler {
 	// Admin routes
 	mux.HandleFunc("GET /api/admin/users", s.adminRoute(s.handleAdminListUsers))
 	mux.HandleFunc("PATCH /api/admin/users/{id}", s.adminRoute(s.handleAdminUpdateUserRole))
+	mux.HandleFunc("POST /api/admin/users/{id}/password-resets", s.adminRoute(s.handleAdminCreatePasswordReset))
 	mux.HandleFunc("GET /api/admin/models", s.adminRoute(s.handleAdminListModels))
 	mux.HandleFunc("PATCH /api/admin/models/{id}", s.adminRoute(s.handleAdminUpdateModel))
 	mux.HandleFunc("GET /api/admin/models/catalog", s.adminRoute(s.handleAdminModelCatalog))
@@ -388,6 +392,7 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 
 		ctx := context.WithValue(r.Context(), contextKeyUserID, record.Id)
 		ctx = context.WithValue(ctx, contextKeyUserRole, record.GetString("role"))
+		ctx = context.WithValue(ctx, contextKeyUserTokenKey, record.TokenKey())
 		next(w, r.WithContext(ctx))
 	}
 }

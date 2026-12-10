@@ -559,6 +559,14 @@
       "roleUser": "Usuario",
       "roleAdmin": "Administrador"
     },
+    "users": {
+      "resetPassword": "Restablecer contraseña",
+      "resetLinkLabel": "Enlace de restablecimiento de contraseña",
+      "copyResetLink": "Copiar enlace",
+      "resetLinkCopied": "Enlace copiado",
+      "resetLinkCopyFailed": "No se pudo copiar el enlace",
+      "resetLinkFailed": "No se pudo crear el enlace de restablecimiento"
+    },
     "invitations": {
       "emailRequired": "El email es obligatorio",
       "emailInvalid": "Introduce un email válido",
@@ -889,6 +897,35 @@
       "confirmPasswordRequired": "Por favor confirma tu contraseña.",
       "acceptButton": "Crear cuenta",
       "loadError": "No se pudo cargar la invitación"
+    },
+    "passwordReset": {
+      "title": "Cambiar contraseña",
+      "subtitle": "Elige una contraseña nueva para tu cuenta.",
+      "emailLine": "Restablecer acceso para {email}",
+      "sessionsWarning": "Se cerrarán todas tus sesiones, incluidos otros dispositivos. Tendrás que iniciar sesión de nuevo.",
+      "password": "Nueva contraseña",
+      "confirmPassword": "Repetir nueva contraseña",
+      "invalidLink": "Este enlace de restablecimiento no es válido, ya fue usado o ha expirado.",
+      "invalidHint": "Pide uno nuevo al administrador.",
+      "backToLogin": "Volver al inicio de sesión",
+      "passwordMinLength": "La contraseña debe tener al menos 8 caracteres.",
+      "passwordsDoNotMatch": "Las contraseñas no coinciden.",
+      "passwordRequired": "La contraseña es obligatoria.",
+      "confirmPasswordRequired": "Por favor confirma tu contraseña.",
+      "submitButton": "Cambiar contraseña e iniciar sesión",
+      "success": "Contraseña cambiada. Todas las sesiones se cerraron. Inicia sesión de nuevo.",
+      "error": "No se pudo cambiar la contraseña",
+      "requestTimedOut": "La solicitud agotó el tiempo de espera. Por favor inténtalo de nuevo.",
+      "loadError": "No se pudo validar el enlace de restablecimiento",
+      "manualTitle": "¿Cómo funciona?",
+      "manualStep1": "Un administrador te envía un enlace de recuperación.",
+      "manualStep2": "Pégalo aquí: validamos que no esté vencido ni usado.",
+      "manualStep3": "Elige una contraseña nueva.",
+      "linkLabel": "Enlace o código",
+      "linkPlaceholder": "https://…/reset-password/…",
+      "linkRequired": "Introduce un enlace o código de recuperación",
+      "validateButton": "Validar enlace",
+      "useAnotherLink": "Usar otro enlace"
     },
     "validation": {
       "emailRequired": "El email es obligatorio",

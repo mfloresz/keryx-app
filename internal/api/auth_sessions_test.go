@@ -119,8 +119,9 @@ func TestPasswordChangeRevokesOtherSessions(t *testing.T) {
 	}
 
 	assertStatus(t, doJSONRequest(t, env.handler, "POST", "/api/auth/password", u.Token, map[string]string{
-		"currentPassword": "secret123",
-		"newPassword":     "newsecret456",
+		"currentPassword":    "secret123",
+		"newPassword":        "newsecret456",
+		"newPasswordConfirm": "newsecret456",
 	}), http.StatusOK)
 
 	// Old tokens (the caller's and the other device's) are dead.

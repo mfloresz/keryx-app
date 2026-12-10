@@ -127,6 +127,31 @@ func (s *Store) ensureInvitationsCollection(users *core.Collection) (*core.Colle
 	return c, nil
 }
 
+// ensurePasswordResetsCollection mirrors the invitations collection: only
+// admins can list/view resets through the API; create/update/delete have no
+// rules (superuser only) because resets are issued and consumed exclusively
+// through the store layer.
+func (s *Store) ensurePasswordResetsCollection(users *core.Collection) (*core.Collection, error) {
+	if existing, err := s.App.FindCollectionByNameOrId(PasswordResetsCollection); err == nil {
+		return existing, nil
+	}
+	c := core.NewBaseCollection(PasswordResetsCollection)
+	adminOnly := adminRule
+	c.ListRule = new(adminOnly)
+	c.ViewRule = new(adminOnly)
+	c.Fields.Add(&core.RelationField{Name: "user", Required: true, CollectionId: users.Id, MaxSelect: 1})
+	c.Fields.Add(&core.TextField{Name: "token_hash", Required: true, Max: 128})
+	c.Fields.Add(&core.DateField{Name: "expires_at", Required: true})
+	c.Fields.Add(&core.DateField{Name: "used_at"})
+	c.Fields.Add(&core.RelationField{Name: "created_by", CollectionId: users.Id, MaxSelect: 1})
+	addSystemDateFields(c)
+	c.AddIndex("idx_password_resets_token_hash", true, "token_hash", "")
+	if err := s.App.Save(c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
 func (s *Store) ensureChatsCollection(users *core.Collection) (*core.Collection, error) {
 	if existing, err := s.App.FindCollectionByNameOrId(ChatsCollection); err == nil {
 		return existing, nil

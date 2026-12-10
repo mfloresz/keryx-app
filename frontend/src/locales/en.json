@@ -559,6 +559,14 @@
       "roleUser": "User",
       "roleAdmin": "Admin"
     },
+    "users": {
+      "resetPassword": "Reset password",
+      "resetLinkLabel": "Password reset link",
+      "copyResetLink": "Copy link",
+      "resetLinkCopied": "Reset link copied",
+      "resetLinkCopyFailed": "Unable to copy the reset link",
+      "resetLinkFailed": "Unable to create the reset link"
+    },
     "invitations": {
       "emailRequired": "Email is required",
       "emailInvalid": "Please enter a valid email address",
@@ -889,6 +897,35 @@
       "confirmPasswordRequired": "Please confirm your password.",
       "acceptButton": "Create account",
       "loadError": "Could not load the invitation"
+    },
+    "passwordReset": {
+      "title": "Change password",
+      "subtitle": "Choose a new password for your account.",
+      "emailLine": "Resetting access for {email}",
+      "sessionsWarning": "All your sessions will be closed, including other devices. You will need to sign in again.",
+      "password": "New password",
+      "confirmPassword": "Repeat new password",
+      "invalidLink": "This reset link is invalid, already used or expired.",
+      "invalidHint": "Ask an administrator for a new link.",
+      "backToLogin": "Back to login",
+      "passwordMinLength": "Password must be at least 8 characters.",
+      "passwordsDoNotMatch": "Passwords do not match.",
+      "passwordRequired": "Password is required.",
+      "confirmPasswordRequired": "Please confirm your password.",
+      "submitButton": "Change password and go to login",
+      "success": "Password changed. All sessions were closed. Sign in again.",
+      "error": "Unable to change the password",
+      "requestTimedOut": "The request timed out. Please try again.",
+      "loadError": "Could not validate the reset link",
+      "manualTitle": "How it works?",
+      "manualStep1": "An administrator sends you a recovery link.",
+      "manualStep2": "Paste it here: we validate that it has not expired or been used.",
+      "manualStep3": "Choose a new password.",
+      "linkLabel": "Link or code",
+      "linkPlaceholder": "https://…/reset-password/…",
+      "linkRequired": "Enter a recovery link or code",
+      "validateButton": "Validate link",
+      "useAnotherLink": "Use another link"
     },
     "validation": {
       "emailRequired": "Email is required",

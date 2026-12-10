@@ -1,12 +1,15 @@
 package store
 
 import (
-	"fmt"
+	"context"
+	"errors"
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
 )
 
@@ -174,29 +177,70 @@ func (s *Store) GetUserAvatarData(userID string) ([]byte, string, error) {
 	return data, mediaType, nil
 }
 
-// ChangePassword validates the current password and sets the new one,
-// rotating the auth tokenKey in the same save so every outstanding session
-// token is invalidated. It returns a fresh token for the calling session;
-// all other devices must log in again.
-func (s *Store) ChangePassword(userID, currentPassword, newPassword string) (string, error) {
+// ErrInvalidCurrentPassword is returned when the current password supplied
+// to ChangePassword does not match the stored one.
+var ErrInvalidCurrentPassword = errors.New("invalid current password")
+
+// ChangePassword changes only the authenticated user's password. tokenKey
+// is the key of the session that authenticated the request, rechecked
+// inside the transaction so a request authenticated before a concurrent
+// password change cannot revive a revoked session. The rotation also
+// invalidates every outstanding session token, and any outstanding
+// admin-issued password reset links for the user are consumed in the same
+// transaction. It returns a fresh token for the calling session; all other
+// devices must log in again.
+func (s *Store) ChangePassword(userID, tokenKey, currentPassword, newPassword, confirmation string) (string, error) {
+	if currentPassword == "" || newPassword == "" || newPassword != confirmation || currentPassword == newPassword || len(newPassword) < 8 || len(newPassword) > 72 {
+		return "", ErrInvalid
+	}
+	err := s.App.RunInTransaction(func(tx core.App) error {
+		user, err := tx.FindRecordById(UsersCollection, userID)
+		if err != nil {
+			return ErrNotFound
+		}
+		if user.TokenKey() != tokenKey {
+			return ErrForbidden
+		}
+		if !user.ValidatePassword(currentPassword) {
+			return ErrInvalidCurrentPassword
+		}
+		user.SetPassword(newPassword)
+		// Apply the collection's actual password policy (min/max/pattern),
+		// not just the length checks above.
+		if err := user.Collection().Fields.GetByName(core.FieldNamePassword).ValidateValue(context.Background(), tx, user); err != nil {
+			return ErrInvalid
+		}
+		user.RefreshTokenKey()
+		if err := tx.Save(user); err != nil {
+			return err
+		}
+		// Outstanding reset links must not restore access after a
+		// self-service change. Consume only this user's unused links
+		// atomically, always starting at offset zero as each batch leaves
+		// the filter.
+		for {
+			resets, err := tx.FindRecordsByFilter(PasswordResetsCollection, "user = {:user} && used_at = ''", "", 500, 0, dbx.Params{"user": userID})
+			if err != nil {
+				return err
+			}
+			if len(resets) == 0 {
+				break
+			}
+			for _, reset := range resets {
+				reset.Set("used_at", time.Now().UTC())
+				if err := tx.Save(reset); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
 	record, err := s.App.FindRecordById(UsersCollection, userID)
 	if err != nil {
-		return "", ErrNotFound
-	}
-	if !record.ValidatePassword(currentPassword) {
-		return "", ErrForbidden
-	}
-	if len(newPassword) < 8 {
-		return "", fmt.Errorf("password must be at least 8 characters")
-	}
-	record.SetPassword(newPassword)
-	record.RefreshTokenKey()
-	if err := s.App.Save(record); err != nil {
 		return "", err
 	}
-	token, err := record.NewAuthToken()
-	if err != nil {
-		return "", err
-	}
-	return token, nil
+	return record.NewAuthToken()
 }

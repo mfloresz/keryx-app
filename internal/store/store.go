@@ -40,6 +40,9 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureInvitationsCollection(users); err != nil {
 		return fmt.Errorf("ensure invitations: %w", err)
 	}
+	if _, err := s.ensurePasswordResetsCollection(users); err != nil {
+		return fmt.Errorf("ensure password_resets: %w", err)
+	}
 	agents, err := s.ensureAgentsCollection(users)
 	if err != nil {
 		return fmt.Errorf("ensure agents: %w", err)

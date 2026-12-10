@@ -1,6 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   BotIcon,
+  CopyIcon,
+  KeyRoundIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -35,6 +37,7 @@ import { useI18n } from "#/i18n";
 import {
   createAdminAgent,
   createAdminInvitation,
+  createAdminPasswordReset,
   deleteAdminAgent,
   deleteAdminInvitation,
   deleteProviderKey,
@@ -135,6 +138,37 @@ export function AdminConsole() {
     }
   }
 
+  // Admin-issued password reset links, keyed by user id. The plaintext URL
+  // is only returned once at creation, so it is kept in state for the admin
+  // to copy and share out of band.
+  const [resetLinks, setResetLinks] = React.useState<Record<string, string>>(
+    {},
+  );
+  const [resetBusyId, setResetBusyId] = React.useState<string | null>(null);
+
+  async function handleCreateResetLink(userId: string) {
+    setResetBusyId(userId);
+    try {
+      const result = await createAdminPasswordReset(userId);
+      setResetLinks((prev) => ({ ...prev, [userId]: result.resetUrl }));
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.users.resetLinkFailed"),
+      );
+    } finally {
+      setResetBusyId(null);
+    }
+  }
+
+  async function handleCopyResetLink(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success(t("admin.users.resetLinkCopied"));
+    } catch {
+      toast.error(t("admin.users.resetLinkCopyFailed"));
+    }
+  }
+
   return (
     <Tabs value={tab} onValueChange={(value) => setTab(value as AdminTab)}>
       <TabsList>
@@ -160,50 +194,80 @@ export function AdminConsole() {
           ) : (
             <div className="divide-y rounded-lg border">
               {(users.data ?? []).map((user) => (
-                <div
-                  key={user.id}
-                  className="flex items-center justify-between gap-4 px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">
-                      {user.name || user.email}
-                    </p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {user.email}
-                    </p>
+                <div key={user.id} className="px-4 py-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">
+                        {user.name || user.email}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {user.email}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={resetBusyId === user.id}
+                        onClick={() => void handleCreateResetLink(user.id)}
+                      >
+                        <KeyRoundIcon className="size-3.5" />
+                        {t("admin.users.resetPassword")}
+                      </Button>
+                      <Select
+                        items={{
+                          user: t("admin.shared.roleUser"),
+                          admin: t("admin.shared.roleAdmin"),
+                        }}
+                        value={user.role}
+                        onValueChange={async (value) => {
+                          try {
+                            await updateAdminUserRole(user.id, String(value));
+                            await invalidate([["admin", "users"]]);
+                          } catch (err) {
+                            toast.error(
+                              err instanceof Error
+                                ? err.message
+                                : t("admin.shared.loadError"),
+                            );
+                          }
+                        }}
+                        disabled={user.role === "admin" && adminCount === 1}
+                      >
+                        <SelectTrigger size="sm" className="w-32">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="user">
+                            {t("admin.shared.roleUser")}
+                          </SelectItem>
+                          <SelectItem value="admin">
+                            {t("admin.shared.roleAdmin")}
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
-                  <Select
-                    items={{
-                      user: t("admin.shared.roleUser"),
-                      admin: t("admin.shared.roleAdmin"),
-                    }}
-                    value={user.role}
-                    onValueChange={async (value) => {
-                      try {
-                        await updateAdminUserRole(user.id, String(value));
-                        await invalidate([["admin", "users"]]);
-                      } catch (err) {
-                        toast.error(
-                          err instanceof Error
-                            ? err.message
-                            : t("admin.shared.loadError"),
-                        );
-                      }
-                    }}
-                    disabled={user.role === "admin" && adminCount === 1}
-                  >
-                    <SelectTrigger size="sm" className="w-32">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="user">
-                        {t("admin.shared.roleUser")}
-                      </SelectItem>
-                      <SelectItem value="admin">
-                        {t("admin.shared.roleAdmin")}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                  {resetLinks[user.id] ? (
+                    <div className="mt-3 flex items-center gap-2">
+                      <Input
+                        readOnly
+                        value={resetLinks[user.id]}
+                        aria-label={t("admin.users.resetLinkLabel")}
+                        className="flex-1 text-xs"
+                      />
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          void handleCopyResetLink(resetLinks[user.id])
+                        }
+                      >
+                        <CopyIcon className="size-3.5" />
+                        {t("admin.users.copyResetLink")}
+                      </Button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>

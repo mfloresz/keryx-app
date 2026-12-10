@@ -13,6 +13,7 @@ const (
 	ModelsCollection                = "models"
 	UserModelAccessCollection       = "user_model_access"
 	InvitationsCollection           = "invitations"
+	PasswordResetsCollection        = "password_resets"
 	AttachmentsCollection           = "attachments"
 	ProviderKeysCollection          = "provider_keys"
 	TitleGenerationPolicyCollection = "title_generation_policy"
@@ -157,6 +158,20 @@ type InvitationRecord struct {
 	CreatedBy          string   `json:"createdBy"`
 	CreatedAt          string   `json:"createdAt"`
 	InitialModelAccess []string `json:"initialModelAccess"`
+}
+
+// PasswordResetRecord is an admin-issued, single-use password reset link.
+// Only the SHA-256 hash of the token is stored; the plaintext travels once
+// in the URL handed to the admin.
+type PasswordResetRecord struct {
+	ID        string  `json:"id"`
+	UserID    string  `json:"userId"`
+	Email     string  `json:"email,omitempty"`
+	TokenHash string  `json:"tokenHash"`
+	ExpiresAt string  `json:"expiresAt"`
+	UsedAt    *string `json:"usedAt"`
+	CreatedBy string  `json:"createdBy"`
+	CreatedAt string  `json:"createdAt"`
 }
 
 // TitleGenerationMode defines how the chat title is generated.

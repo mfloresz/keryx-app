@@ -42,9 +42,9 @@ import {
 import { useTheme, type Theme } from "#/composables/use-theme";
 import { useI18n } from "#/i18n";
 import { getAuthAdapter } from "#/services/runtime";
+import { useAgentsStore } from "#/stores/agents";
 import { useAuth } from "#/stores/auth";
 import { useChatStore } from "#/stores/chat";
-import { useAgentsStore } from "#/stores/agents";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -220,7 +220,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
 
     setIsChangingPassword(true);
     try {
-      await changePassword(currentPassword, newPassword);
+      await changePassword(currentPassword, newPassword, confirmPassword);
       setPasswordSuccess(t("settings.account.passwordChanged"));
       setCurrentPassword("");
       setNewPassword("");
@@ -543,6 +543,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                         <Input
                           id="settings-current-password"
                           type="password"
+                          autoComplete="current-password"
                           value={currentPassword}
                           placeholder={t(
                             "settings.account.currentPasswordPlaceholder",
@@ -560,6 +561,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                         <Input
                           id="settings-new-password"
                           type="password"
+                          autoComplete="new-password"
                           value={newPassword}
                           placeholder={t(
                             "settings.account.newPasswordPlaceholder",
@@ -577,6 +579,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                         <Input
                           id="settings-confirm-password"
                           type="password"
+                          autoComplete="new-password"
                           value={confirmPassword}
                           placeholder={t(
                             "settings.account.confirmNewPasswordPlaceholder",

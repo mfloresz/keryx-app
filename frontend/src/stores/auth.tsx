@@ -20,6 +20,7 @@ interface AuthContextValue {
   changePassword: (
     currentPassword: string,
     newPassword: string,
+    newPasswordConfirm: string,
   ) => Promise<void>;
   logout: () => Promise<void>;
 }
@@ -45,11 +46,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const updateProfile = React.useCallback(
-    async (data: {
-      name?: string;
-      avatar?: File;
-      removeAvatar?: boolean;
-    }) => {
+    async (data: { name?: string; avatar?: File; removeAvatar?: boolean }) => {
       const auth = await getAuthAdapter();
       setSessionState(await auth.updateProfile(data));
     },
@@ -57,9 +54,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const changePassword = React.useCallback(
-    async (currentPassword: string, newPassword: string) => {
+    async (
+      currentPassword: string,
+      newPassword: string,
+      newPasswordConfirm: string,
+    ) => {
       const auth = await getAuthAdapter();
-      await auth.changePassword(currentPassword, newPassword);
+      await auth.changePassword(
+        currentPassword,
+        newPassword,
+        newPasswordConfirm,
+      );
     },
     [],
   );

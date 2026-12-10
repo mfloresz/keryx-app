@@ -25,10 +25,14 @@ function stubAuthFetch() {
   let loggedIn = true;
   let deferNextMe = false;
   let resolveDeferred: ((response: Response) => void) | null = null;
+  let lastPasswordChange: {
+    currentPassword?: string;
+    newPassword?: string;
+  } | null = null;
 
   const fetchMock = vi.fn<
     (input: string, init?: RequestInit) => Promise<Response>
-  >(async (input) => {
+  >(async (input, init) => {
     const url = input;
     if (url === "/api/auth/me") {
       if (deferNextMe) {
@@ -44,6 +48,13 @@ function stubAuthFetch() {
     if (url === "/api/auth/logout") {
       loggedIn = false;
       return json(200, { ok: true });
+    }
+    if (url === "/api/auth/password") {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      lastPasswordChange = body;
+      return body.currentPassword === "secret123"
+        ? json(200, { success: true })
+        : json(403, { message: "Current password is incorrect" });
     }
     return json(404, { message: "Not found" });
   });
@@ -62,6 +73,7 @@ function stubAuthFetch() {
     },
     meCallCount: () =>
       fetchMock.mock.calls.filter(([input]) => input === "/api/auth/me").length,
+    lastPasswordChange: () => lastPasswordChange,
   };
 }
 
@@ -132,5 +144,29 @@ describe("apiAuthAdapter session cache", () => {
 
     await expect(auth.getSession()).resolves.toBeNull();
     expect(server.meCallCount()).toBe(2);
+  });
+
+  describe("changePassword", () => {
+    it("posts current, new and confirming passwords to /api/auth/password", async () => {
+      const server = stubAuthFetch();
+      const auth = await loadAdapter();
+
+      await auth.changePassword("secret123", "newsecret456", "newsecret456");
+
+      expect(server.lastPasswordChange()).toEqual({
+        currentPassword: "secret123",
+        newPassword: "newsecret456",
+        newPasswordConfirm: "newsecret456",
+      });
+    });
+
+    it("propagates the server error when the current password is wrong", async () => {
+      stubAuthFetch();
+      const auth = await loadAdapter();
+
+      await expect(
+        auth.changePassword("wrong", "newsecret456", "newsecret456"),
+      ).rejects.toThrow("Current password is incorrect");
+    });
   });
 });

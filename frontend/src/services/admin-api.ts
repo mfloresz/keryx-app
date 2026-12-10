@@ -89,6 +89,18 @@ export const updateAdminUserRole = (id: string, role: string) =>
     body: JSON.stringify({ role }),
   }).then((r) => readJson<Record<string, unknown>>(r));
 
+export interface CreatePasswordResetResponse {
+  resetUrl: string;
+  expiresAt: string;
+}
+
+/** Issues a single-use password reset link for the user (valid 24h). */
+export const createAdminPasswordReset = (userId: string) =>
+  adminFetch(`/api/admin/users/${userId}/password-resets`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  }).then((r) => readJson<CreatePasswordResetResponse>(r));
+
 // ---- Invitations ----
 export const listAdminInvitations = () =>
   adminFetch("/api/admin/invitations").then((r) =>
@@ -245,5 +257,3 @@ export const setDailyQuota = (tokens: number) =>
     method: "PUT",
     body: JSON.stringify({ tokens }),
   }).then((r) => readJson<DailyQuota>(r));
-
-
