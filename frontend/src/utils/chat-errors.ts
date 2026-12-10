@@ -17,6 +17,11 @@ interface ErrorPattern {
 
 const ERROR_PATTERNS: ErrorPattern[] = [
   {
+    category: "unknown",
+    patterns: [/not found/i],
+    i18nKey: "errors.notFound",
+  },
+  {
     category: "network",
     patterns: [
       /fetch/i,

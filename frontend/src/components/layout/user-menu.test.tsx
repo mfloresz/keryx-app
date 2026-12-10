@@ -50,15 +50,65 @@ describe("UserMenu", () => {
 
     render(<UserMenu onOpenSettings={() => {}} onOpenAdmin={() => {}} />);
 
-    await user.click(screen.getByRole("button", { name: "User menu" }));
+    await user.click(screen.getByRole("button", { name: "sidebar.userMenu" }));
 
     expect(
-      await screen.findByRole("menuitem", { name: "Settings" }),
+      await screen.findByRole("menuitem", { name: "sidebar.settings" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "Admin" })).toBeInTheDocument();
     expect(
-      screen.getByRole("menuitem", { name: "Log out" }),
+      screen.getByRole("menuitem", { name: "sidebar.logout" }),
     ).toBeInTheDocument();
+    // The language toggle lives in Settings, not in this menu.
+    expect(screen.queryByText("Español")).not.toBeInTheDocument();
+    expect(screen.queryByText("English")).not.toBeInTheDocument();
+    // Desktop keeps the fly-out to the right of the sidebar rail.
+    expect(
+      document.querySelector('[data-slot="dropdown-menu-content"]'),
+    ).toHaveAttribute("data-side", "right");
+  });
+
+  it("opens upwards on a mobile viewport so the menu stays on screen", async () => {
+    // Regression: with side="right" on mobile the 16rem menu opens past the
+    // right edge of a ~375px viewport (the sidebar sheet is already ~3/4 of
+    // it), leaving items unreachable and expanding the document width.
+    const user = userEvent.setup();
+    Object.defineProperty(window, "innerWidth", {
+      value: 375,
+      configurable: true,
+    });
+
+    try {
+      render(
+        <UserMenu
+          onOpenSettings={() => {}}
+          spaces={[{ id: "space-1", name: "Personal" }]}
+          activeSpaceId="space-1"
+          onSelectSpace={() => {}}
+        />,
+      );
+
+      await user.click(screen.getByRole("button", { name: "sidebar.userMenu" }));
+      await screen.findByRole("menuitem", { name: "sidebar.settings" });
+      expect(
+        document.querySelector('[data-slot="dropdown-menu-content"]'),
+      ).toHaveAttribute("data-side", "top");
+
+      await user.hover(
+        screen.getByRole("menuitem", { name: /sidebar\.workspaces/ }),
+      );
+      expect(
+        await screen.findByRole("menuitem", { name: "Personal" }),
+      ).toBeInTheDocument();
+      expect(
+        document.querySelector('[data-slot="dropdown-menu-sub-content"]'),
+      ).toHaveAttribute("data-side", "bottom");
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        value: 1024,
+        configurable: true,
+      });
+    }
   });
 
   it("navigates to Skills & plugins from the menu", async () => {
@@ -66,7 +116,7 @@ describe("UserMenu", () => {
 
     render(<UserMenu onOpenSettings={() => {}} onOpenAdmin={() => {}} />);
 
-    await user.click(screen.getByRole("button", { name: "User menu" }));
+    await user.click(screen.getByRole("button", { name: "sidebar.userMenu" }));
 
     await user.click(
       await screen.findByRole("menuitem", { name: "sidebar.skillsPlugins" }),
@@ -93,7 +143,7 @@ describe("UserMenu", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "User menu" }));
+    await user.click(screen.getByRole("button", { name: "sidebar.userMenu" }));
 
     const trigger = await screen.findByRole("menuitem", {
       name: /sidebar\.workspaces/,
@@ -136,7 +186,7 @@ describe("UserMenu", () => {
       />,
     );
 
-    await user.click(screen.getByRole("button", { name: "User menu" }));
+    await user.click(screen.getByRole("button", { name: "sidebar.userMenu" }));
 
     await user.hover(
       await screen.findByRole("menuitem", { name: /sidebar\.workspaces/ }),

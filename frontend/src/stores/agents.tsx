@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import type { ChatAgent } from "#/domain/chat/types";
+import { translateCurrent } from "#/i18n";
 import { apiFetch } from "#/services/http";
 
 export type Agent = ChatAgent;
@@ -51,7 +52,10 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         const payload = await res.json().catch(() => null);
         throw new Error(
-          payload?.message || `Failed to load agents: ${res.status}`,
+          payload?.message ||
+          translateCurrent("agents.loadFailedWithStatus", {
+            status: res.status,
+          }),
         );
       }
       const data = (await res.json()) as Agent[];
@@ -77,7 +81,7 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await apiFetch(`/api/agents/${encodeURIComponent(id)}`);
       if (res.status === 404) return null;
-      if (!res.ok) throw new Error("Failed to get agent");
+      if (!res.ok) throw new Error(translateCurrent("agents.getFailed"));
       const data = (await res.json()) as Agent;
       setAgents((current) => {
         const index = current.findIndex((a) => a.id === data.id);
@@ -103,7 +107,10 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         const payloadError = await res.json().catch(() => null);
         throw new Error(
-          payloadError?.message || `Failed to create agent: ${res.status}`,
+          payloadError?.message ||
+          translateCurrent("agents.createFailedWithStatus", {
+            status: res.status,
+          }),
         );
       }
       const created = (await res.json()) as Agent;
@@ -122,7 +129,10 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         const payloadError = await res.json().catch(() => null);
         throw new Error(
-          payloadError?.message || `Failed to update agent: ${res.status}`,
+          payloadError?.message ||
+          translateCurrent("agents.updateFailedWithStatus", {
+            status: res.status,
+          }),
         );
       }
       const updated = (await res.json()) as Agent;
@@ -141,7 +151,10 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
     if (!res.ok) {
       const payload = await res.json().catch(() => null);
       throw new Error(
-        payload?.message || `Failed to delete agent: ${res.status}`,
+        payload?.message ||
+        translateCurrent("agents.deleteFailedWithStatus", {
+          status: res.status,
+        }),
       );
     }
     setAgents((current) => current.filter((a) => a.id !== id));
@@ -156,7 +169,10 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
       if (!res.ok) {
         const payload = await res.json().catch(() => null);
         throw new Error(
-          payload?.message || `Failed to duplicate agent: ${res.status}`,
+          payload?.message ||
+          translateCurrent("agents.duplicateFailedWithStatus", {
+            status: res.status,
+          }),
         );
       }
       const created = (await res.json()) as Agent;

@@ -102,11 +102,11 @@ function AgentEditorPage() {
         approvalMode,
         spaceId: loadedAgent?.spaceId ?? "",
       });
-      toast.success("Agent saved");
+      toast.success(t("agents.saved"));
       void navigate({ to: "/agents" });
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to update agent",
+        err instanceof Error ? err.message : t("agents.updateFailed"),
       );
     } finally {
       setIsSaving(false);
@@ -119,7 +119,7 @@ function AgentEditorPage() {
       void navigate({ to: "/agents/$id", params: { id: created.id } });
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to duplicate agent",
+        err instanceof Error ? err.message : t("agents.duplicateFailed"),
       );
     }
   }
@@ -131,7 +131,7 @@ function AgentEditorPage() {
       void navigate({ to: "/agents" });
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to delete agent",
+        err instanceof Error ? err.message : t("agents.deleteFailed"),
       );
       setIsDeleting(false);
       setDeleteOpen(false);
@@ -195,7 +195,9 @@ function AgentEditorPage() {
         />
 
         <div className="space-y-1.5">
-          <Label htmlFor="agent-prompt">System prompt</Label>
+          <Label htmlFor="agent-prompt">
+            {t("admin.agents.promptLabel")}
+          </Label>
           <textarea
             id="agent-prompt"
             value={systemPrompt}

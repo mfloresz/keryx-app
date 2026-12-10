@@ -125,7 +125,7 @@ function LoginPage() {
 
         {needsSetup ? (
           <div className="space-y-2">
-            <Label htmlFor="login-name">Name</Label>
+            <Label htmlFor="login-name">{t("auth.setup.name")}</Label>
             <Input
               id="login-name"
               value={name}
@@ -136,7 +136,7 @@ function LoginPage() {
         ) : null}
 
         <div className="space-y-2">
-          <Label htmlFor="login-email">Email</Label>
+          <Label htmlFor="login-email">{t("auth.login.email")}</Label>
           <Input
             id="login-email"
             type="email"
@@ -151,7 +151,7 @@ function LoginPage() {
         </div>
 
         <div className="space-y-2">
-          <Label htmlFor="login-password">Password</Label>
+          <Label htmlFor="login-password">{t("auth.login.password")}</Label>
           <Input
             id="login-password"
             type="password"
@@ -168,7 +168,9 @@ function LoginPage() {
 
         {needsSetup ? (
           <div className="space-y-2">
-            <Label htmlFor="login-confirm-password">Confirm password</Label>
+            <Label htmlFor="login-confirm-password">
+              {t("auth.setup.confirmPassword")}
+            </Label>
             <Input
               id="login-confirm-password"
               type="password"

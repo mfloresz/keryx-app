@@ -1146,7 +1146,9 @@ function ChatConversation({
             </DialogHeader>
             <div className="space-y-3">
               <div className="space-y-1.5">
-                <Label htmlFor="new-project-name">Name</Label>
+                <Label htmlFor="new-project-name">
+                  {t("projects.nameLabel")}
+                </Label>
                 <Input
                   id="new-project-name"
                   value={newProjectName}
@@ -1154,7 +1156,9 @@ function ChatConversation({
                 />
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="new-project-description">Description</Label>
+                <Label htmlFor="new-project-description">
+                  {t("projects.descriptionLabel")}
+                </Label>
                 <Input
                   id="new-project-description"
                   value={newProjectDescription}

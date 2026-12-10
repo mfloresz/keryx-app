@@ -116,7 +116,7 @@ function ProjectDetailPage() {
       setOpenFile(file);
       setFileContent(content);
     } catch {
-      toast.error("Failed to read file");
+      toast.error(t("projects.readFileFailed"));
     }
   }
 
@@ -126,9 +126,9 @@ function ProjectDetailPage() {
     try {
       await putFile(id, openFile.path, fileContent);
       await refreshFiles();
-      toast.success("File saved");
+      toast.success(t("projects.fileSaved"));
     } catch {
-      toast.error("Failed to write file");
+      toast.error(t("projects.writeFileFailed"));
     } finally {
       setIsSaving(false);
     }
@@ -143,7 +143,7 @@ function ProjectDetailPage() {
       setCreateOpen(false);
       setNewFilePath("");
     } catch {
-      toast.error("Failed to create file");
+      toast.error(t("projects.createFileFailed"));
     }
   }
 
@@ -158,7 +158,7 @@ function ProjectDetailPage() {
       await refreshFiles();
       setRenameTarget(null);
     } catch {
-      toast.error("Failed to rename file");
+      toast.error(t("projects.renameFileFailed"));
     }
   }
 
@@ -180,7 +180,7 @@ function ProjectDetailPage() {
       await refreshFiles();
       setDeleteTarget(null);
     } catch {
-      toast.error("Failed to delete file");
+      toast.error(t("projects.deleteFileFailed"));
     }
   }
 
@@ -190,7 +190,7 @@ function ProjectDetailPage() {
       setDeleteProjectOpen(false);
       void navigate({ to: "/projects" });
     } catch {
-      toast.error("Failed to delete project");
+      toast.error(t("projects.deleteFailed"));
     }
   }
 
@@ -311,7 +311,7 @@ function ProjectDetailPage() {
                   <Button
                     variant="ghost"
                     size="icon-xs"
-                    aria-label="Download"
+                    aria-label={t("projects.downloadFile")}
                     onClick={() => {
                       void handleDownload(file);
                     }}
@@ -369,10 +369,10 @@ function ProjectDetailPage() {
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>New file</DialogTitle>
+            <DialogTitle>{t("projects.newFile")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-1.5">
-            <Label htmlFor="new-file-path">Path</Label>
+            <Label htmlFor="new-file-path">{t("projects.pathLabel")}</Label>
             <Input
               id="new-file-path"
               value={newFilePath}
@@ -404,7 +404,9 @@ function ProjectDetailPage() {
             <DialogTitle>{t("projects.edit")}</DialogTitle>
           </DialogHeader>
           <div className="space-y-1.5">
-            <Label htmlFor="rename-file-path">Path</Label>
+            <Label htmlFor="rename-file-path">
+              {t("projects.pathLabel")}
+            </Label>
             <Input
               id="rename-file-path"
               value={renameValue}
@@ -428,8 +430,10 @@ function ProjectDetailPage() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={t("projects.deleteTitle")}
-        description={deleteTarget?.path}
+        title={t("projects.deleteFileTitle", {
+          path: deleteTarget?.path ?? "",
+        })}
+        description={t("projects.deleteFileDescription")}
         confirmLabel={t("app.delete")}
         destructive
         onConfirm={() => void handleDeleteFile()}
@@ -438,7 +442,7 @@ function ProjectDetailPage() {
       <ConfirmDialog
         open={deleteProjectOpen}
         onOpenChange={setDeleteProjectOpen}
-        title={t("projects.deleteTitle")}
+        title={t("projects.deleteTitle", { name: project?.name ?? "" })}
         description={t("projects.deleteDescription")}
         confirmLabel={t("app.delete")}
         destructive

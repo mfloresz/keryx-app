@@ -473,7 +473,7 @@ function InvitationsCard({
             </div>
             {createdLink ? (
               <div className="space-y-1.5">
-                <Label>Link</Label>
+                <Label>{t("admin.invitations.linkLabel")}</Label>
                 <div className="flex gap-2">
                   <Input readOnly value={createdLink} />
                   <Button
@@ -542,7 +542,7 @@ function ProviderKeysCard({
   isLoading: boolean;
   onChanged: () => Promise<unknown>;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [target, setTarget] = React.useState<ProviderKey | null>(null);
   const [apiKey, setApiKey] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
@@ -589,7 +589,9 @@ function ProviderKeysCard({
                     ? `${t("admin.connections.configured")}${
                         key.updatedAt
                           ? ` · ${t("admin.connections.updatedAt", {
-                              date: new Date(key.updatedAt).toLocaleString(),
+                              date: new Date(key.updatedAt).toLocaleString(
+                                locale,
+                              ),
                             })}`
                           : ""
                       }`
@@ -648,7 +650,9 @@ function ProviderKeysCard({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-1.5">
-            <Label htmlFor="provider-key">API Key</Label>
+            <Label htmlFor="provider-key">
+              {t("admin.providerKeys.keyLabel")}
+            </Label>
             <Input
               id="provider-key"
               type="password"
@@ -1351,7 +1355,7 @@ function GlobalAgentDialog({
         </DialogHeader>
         <div className="space-y-3">
           <div className="space-y-1.5">
-            <Label htmlFor="agent-name">Name</Label>
+            <Label htmlFor="agent-name">{t("admin.agents.nameLabel")}</Label>
             <Input
               id="agent-name"
               maxLength={80}
@@ -1360,7 +1364,9 @@ function GlobalAgentDialog({
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="agent-desc">Description</Label>
+            <Label htmlFor="agent-desc">
+              {t("admin.agents.descriptionLabel")}
+            </Label>
             <Input
               id="agent-desc"
               maxLength={300}
@@ -1369,7 +1375,7 @@ function GlobalAgentDialog({
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="agent-icon">Icon</Label>
+            <Label htmlFor="agent-icon">{t("admin.agents.iconLabel")}</Label>
             <Input
               id="agent-icon"
               maxLength={40}
@@ -1378,7 +1384,9 @@ function GlobalAgentDialog({
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="agent-prompt">System Prompt</Label>
+            <Label htmlFor="agent-prompt">
+              {t("admin.agents.promptLabel")}
+            </Label>
             <textarea
               id="agent-prompt"
               value={systemPrompt}

@@ -2,7 +2,6 @@ import { useNavigate } from "@tanstack/react-router";
 import {
   CheckIcon,
   FolderIcon,
-  LanguagesIcon,
   LogOutIcon,
   MonitorIcon,
   MoonIcon,
@@ -27,6 +26,7 @@ import {
   DropdownMenuTrigger,
 } from "#/components/ui/dropdown-menu";
 import { useTheme, type Theme } from "#/composables/use-theme";
+import { useIsMobile } from "#/hooks/use-mobile";
 import { useI18n } from "#/i18n";
 import type { Space } from "#/services/workspaces";
 import { useAuth } from "#/stores/auth";
@@ -48,11 +48,11 @@ const EMPTY_SPACES: Space[] = [];
 const THEME_OPTIONS: Array<{
   value: Theme;
   icon: typeof SunIcon;
-  label: string;
+  labelKey: string;
 }> = [
-  { value: "light", icon: SunIcon, label: "Light" },
-  { value: "dark", icon: MoonIcon, label: "Dark" },
-  { value: "system", icon: MonitorIcon, label: "System" },
+  { value: "light", icon: SunIcon, labelKey: "settings.themeLight" },
+  { value: "dark", icon: MoonIcon, labelKey: "settings.themeDark" },
+  { value: "system", icon: MonitorIcon, labelKey: "settings.themeSystem" },
 ];
 
 export function UserMenu({
@@ -65,11 +65,12 @@ export function UserMenu({
 }: UserMenuProps) {
   const { session, userName, userEmail, avatarUrl, logout } = useAuth();
   const { theme, setTheme } = useTheme();
-  const { t, locale, toggleLocale } = useI18n();
+  const { t } = useI18n();
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
 
   const displayName =
-    userName || (userEmail ? userEmail.split("@")[0] : "") || "User";
+    userName || (userEmail ? userEmail.split("@")[0] : "") || t("sidebar.user");
   const initial = displayName.charAt(0).toUpperCase();
   const activeSpaceLabel =
     spaces.find((space) => space.id === activeSpaceId)?.name ??
@@ -81,7 +82,7 @@ export function UserMenu({
         render={
           <button
             type="button"
-            aria-label="User menu"
+            aria-label={t("sidebar.userMenu")}
             className="group flex w-full items-center gap-2.5 rounded-md p-2 text-left transition-colors group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0 hover:bg-sidebar-accent focus-visible:ring-1 focus-visible:ring-sidebar-ring focus-visible:outline-none"
           />
         }
@@ -100,7 +101,14 @@ export function UserMenu({
         </span>
       </DropdownMenuTrigger>
 
-      <DropdownMenuContent side="right" align="start" className="w-64">
+      {/* On mobile the trigger sits at the bottom-left of the sheet, so
+          "right" pushes the menu past the viewport edge (and off-click);
+          open upwards instead. Desktop keeps the fly-out to the right. */}
+      <DropdownMenuContent
+        side={isMobile ? "top" : "right"}
+        align="start"
+        className="w-64"
+      >
         <DropdownMenuGroup>
           <DropdownMenuLabel className="flex items-center gap-2.5 font-normal">
             <Avatar className="size-9 shrink-0">
@@ -121,7 +129,7 @@ export function UserMenu({
 
         <DropdownMenuItem onClick={onOpenSettings}>
           <SettingsIcon className="mr-2 size-4" />
-          Settings
+          {t("sidebar.settings")}
         </DropdownMenuItem>
         {onOpenAdmin ? (
           <DropdownMenuItem onClick={onOpenAdmin}>
@@ -142,7 +150,10 @@ export function UserMenu({
                 {activeSpaceLabel}
               </span>
             </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="w-56">
+            <DropdownMenuSubContent
+              side={isMobile ? "bottom" : "right"}
+              className="w-56"
+            >
               {onOpenSpaceDialog ? (
                 <DropdownMenuItem onClick={onOpenSpaceDialog}>
                   <PlusIcon className="mr-2 size-4" />
@@ -174,21 +185,13 @@ export function UserMenu({
           </DropdownMenuSub>
         ) : null}
         <DropdownMenuItem
-          onClick={() => {
-            toggleLocale();
-          }}
-        >
-          <LanguagesIcon className="mr-2 size-4" />
-          {locale === "en" ? "Español" : "English"}
-        </DropdownMenuItem>
-        <DropdownMenuItem
           className="text-destructive focus:text-destructive"
           onClick={() => {
             void logout().then(() => navigate({ to: "/login" }));
           }}
         >
           <LogOutIcon className="mr-2 size-4" />
-          Log out
+          {t("sidebar.logout")}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
 
@@ -197,8 +200,8 @@ export function UserMenu({
             <button
               key={option.value}
               type="button"
-              title={option.label}
-              aria-label={option.label}
+              title={t(option.labelKey)}
+              aria-label={t(option.labelKey)}
               aria-pressed={theme === option.value}
               onClick={() => setTheme(option.value)}
               className={

@@ -177,7 +177,9 @@ function InvitePage() {
             ) : null}
 
             <div className="space-y-2">
-              <Label htmlFor="invite-password">Password</Label>
+              <Label htmlFor="invite-password">
+                {t("auth.invite.password")}
+              </Label>
               <Input
                 id="invite-password"
                 type="password"
@@ -188,7 +190,9 @@ function InvitePage() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="invite-confirm-password">Confirm password</Label>
+              <Label htmlFor="invite-confirm-password">
+                {t("auth.invite.confirmPassword")}
+              </Label>
               <Input
                 id="invite-confirm-password"
                 type="password"

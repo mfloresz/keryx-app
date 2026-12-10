@@ -255,7 +255,9 @@ function ProjectsPage() {
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <Label htmlFor="project-name">Name</Label>
+              <Label htmlFor="project-name">
+                {t("projects.nameLabel")}
+              </Label>
               <Input
                 id="project-name"
                 value={name}
@@ -263,7 +265,9 @@ function ProjectsPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="project-description">Description</Label>
+              <Label htmlFor="project-description">
+                {t("projects.descriptionLabel")}
+              </Label>
               <Input
                 id="project-description"
                 value={description}
@@ -295,7 +299,9 @@ function ProjectsPage() {
           </DialogHeader>
           <div className="space-y-3">
             <div className="space-y-1.5">
-              <Label htmlFor="edit-project-name">Name</Label>
+              <Label htmlFor="edit-project-name">
+                {t("projects.nameLabel")}
+              </Label>
               <Input
                 id="edit-project-name"
                 value={name}
@@ -303,7 +309,9 @@ function ProjectsPage() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="edit-project-description">Description</Label>
+              <Label htmlFor="edit-project-description">
+                {t("projects.descriptionLabel")}
+              </Label>
               <Input
                 id="edit-project-description"
                 value={description}
@@ -328,7 +336,9 @@ function ProjectsPage() {
       <ConfirmDialog
         open={deleteTarget !== null}
         onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={t("projects.deleteTitle")}
+        title={t("projects.deleteTitle", {
+          name: deleteTarget?.name ?? "",
+        })}
         description={t("projects.deleteDescription")}
         confirmLabel={t("app.delete")}
         destructive

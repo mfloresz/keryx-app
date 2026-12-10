@@ -43,6 +43,7 @@ type oauthFlowOutcome struct {
 type oauthFlow struct {
 	serverID  string
 	ownerID   string
+	lang      string
 	createdAt time.Time
 
 	done chan oauthFlowOutcome
@@ -98,7 +99,7 @@ type oauthFlowRegistry struct {
 	flows map[string]*oauthFlow
 }
 
-func (r *oauthFlowRegistry) begin(serverID, ownerID string) (*oauthFlow, bool) {
+func (r *oauthFlowRegistry) begin(serverID, ownerID, lang string) (*oauthFlow, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.flows == nil {
@@ -110,6 +111,7 @@ func (r *oauthFlowRegistry) begin(serverID, ownerID string) (*oauthFlow, bool) {
 	f := &oauthFlow{
 		serverID:  serverID,
 		ownerID:   ownerID,
+		lang:      lang,
 		createdAt: time.Now(),
 		done:      make(chan oauthFlowOutcome, 1),
 	}
@@ -136,8 +138,10 @@ func (r *oauthFlowRegistry) last(serverID string) *oauthFlow {
 	return r.flows[serverID]
 }
 
-// finish marks a flow completed (success err==nil or failure) and removes
-// it from the pending map if it is still the current flow for the server.
+// finish marks a flow completed (success err==nil or failure). The flow
+// stays in the map so the status endpoint can surface the outcome of the
+// last attempt (see last); pending() already ignores finished flows, and
+// begin replaces the entry on the next login.
 func (r *oauthFlowRegistry) finish(f *oauthFlow, err error) {
 	f.mu.Lock()
 	f.finished = true
@@ -145,11 +149,6 @@ func (r *oauthFlowRegistry) finish(f *oauthFlow, err error) {
 		f.errMsg = err.Error()
 	}
 	f.mu.Unlock()
-	r.mu.Lock()
-	if r.flows[f.serverID] == f {
-		delete(r.flows, f.serverID)
-	}
-	r.mu.Unlock()
 }
 
 // mcpOAuthFetcher is the SDK fetcher for one server: it only parks when the
@@ -173,6 +172,14 @@ func (s *Server) mcpOAuthFetcher(srv store.McpServer) sdkauth.AuthorizationCodeF
 }
 
 // --- Token persistence ---
+
+// staticTokenSource always serves the same token. Used for servers that
+// issued an access token without a refresh token: there is nothing to
+// refresh with, so the stored token is sent as-is and a server-side
+// rejection (401) falls back to the browser fetcher's login hint.
+type staticTokenSource struct{ tok *oauth2.Token }
+
+func (s staticTokenSource) Token() (*oauth2.Token, error) { return s.tok, nil }
 
 // persistingTokenSource wraps an oauth2.TokenSource and saves the token
 // (including refresh rotations) whenever it changes.
@@ -221,9 +228,13 @@ func (s *Server) mcpOAuthSaver(serverID, redirectURL string, ocfg *oauth2.Config
 }
 
 // mcpOAuthHandler builds the SDK authorization-code handler for a server.
-// When a refresh token is already stored, it is injected as the initial
-// token source so connects refresh silently and never trigger the browser
-// fetcher; the fetcher only parks for flows an admin started explicitly.
+// When a token is already stored, it is injected as the initial token
+// source so connects never trigger the browser fetcher; the fetcher only
+// parks for flows an admin started explicitly. Servers that issue
+// access-token-only responses (no refresh token, e.g. MakeBox) reuse the
+// stored access token as-is — if the server rejects it, the ensuing 401
+// routes through the fetcher, which fails fast with a login hint when no
+// explicit flow is pending.
 func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkauth.OAuthHandler {
 	hcfg := &sdkauth.AuthorizationCodeHandlerConfig{
 		DynamicClientRegistrationConfig: &sdkauth.DynamicClientRegistrationConfig{
@@ -251,7 +262,7 @@ func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkaut
 		},
 	}
 
-	if stored, _ := s.Store.GetMcpOAuthState(srv.ID); stored != nil && stored.RefreshToken != "" {
+	if stored, _ := s.Store.GetMcpOAuthState(srv.ID); stored != nil && stored.AccessToken != "" {
 		ocfg := &oauth2.Config{
 			ClientID:     stored.ClientID,
 			ClientSecret: stored.ClientSecret,
@@ -267,8 +278,14 @@ func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkaut
 			RefreshToken: stored.RefreshToken,
 			Expiry:       stored.Expiry,
 		}
+		var underlying oauth2.TokenSource
+		if stored.RefreshToken != "" {
+			underlying = oauth2.ReuseTokenSource(storedTok, ocfg.TokenSource(context.Background(), storedTok))
+		} else {
+			underlying = staticTokenSource{storedTok}
+		}
 		hcfg.InitialTokenSource = &persistingTokenSource{
-			underlying:  oauth2.ReuseTokenSource(storedTok, ocfg.TokenSource(context.Background(), storedTok)),
+			underlying:  underlying,
 			save:        s.mcpOAuthSaver(srv.ID, redirectURL, ocfg),
 			lastAccess:  stored.AccessToken,
 			lastRefresh: stored.RefreshToken,
@@ -354,9 +371,15 @@ func (s *Server) findMcpServerForOAuth(w http.ResponseWriter, r *http.Request) (
 	return srv, true
 }
 
+// mcpOAuthConnected reports whether a usable access token is stored.
+// Some authorization servers issue access-token-only responses (no refresh
+// token, no expires_in — e.g. MakeBox); requiring a refresh token would
+// report such servers as permanently disconnected despite a successful
+// login. The server list already uses this definition (a stored state
+// blob, which the saver only writes alongside an access token).
 func (s *Server) mcpOAuthConnected(serverID string) bool {
 	st, _ := s.Store.GetMcpOAuthState(serverID)
-	return st != nil && st.RefreshToken != ""
+	return st != nil && st.AccessToken != ""
 }
 
 // handleMcpOAuthLogin starts (or returns the in-flight) browser sign-in
@@ -371,7 +394,7 @@ func (s *Server) handleMcpOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, map[string]any{"connected": true}, http.StatusOK)
 		return
 	}
-	flow, created := s.oauthFlows.begin(srv.ID, srv.OwnerID)
+	flow, created := s.oauthFlows.begin(srv.ID, srv.OwnerID, mcpOAuthCallbackCopyForRequest(r).lang)
 	if created {
 		go s.runMcpOAuthLogin(*srv, s.mcpOAuthRedirectURLFromRequest(r, *srv), flow)
 	}
@@ -492,6 +515,13 @@ var mcpOAuthCallbackCopyES = mcpOAuthCallbackCopy{
 	closeTab:         "Cerrar esta pestaña",
 	closeManually:    "Si la pestaña sigue abierta, ciérrala manualmente y vuelve a Keryx.",
 	autoClose:        "Esta pestaña se cerrará automáticamente.",
+}
+
+func mcpOAuthCallbackCopyForLang(lang string) mcpOAuthCallbackCopy {
+	if lang == "es" {
+		return mcpOAuthCallbackCopyES
+	}
+	return mcpOAuthCallbackCopyEN
 }
 
 func mcpOAuthCallbackCopyForRequest(r *http.Request) mcpOAuthCallbackCopy {
@@ -718,6 +748,11 @@ func (s *Server) handleMcpOAuthCallback(w http.ResponseWriter, r *http.Request) 
 	q := r.URL.Query()
 	pageCopy := mcpOAuthCallbackCopyForRequest(r)
 	flow := s.oauthFlows.pending(serverID)
+	if flow != nil && flow.lang != "" {
+		// Prefer the language the user picked in the app when starting the
+		// flow over the browser language of this redirect request.
+		pageCopy = mcpOAuthCallbackCopyForLang(flow.lang)
+	}
 	if flow == nil {
 		writeMcpOAuthCallbackPage(w, http.StatusConflict, false, pageCopy, pageCopy.errorTitle, pageCopy.noPending)
 		return

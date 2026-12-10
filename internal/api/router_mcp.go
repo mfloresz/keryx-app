@@ -119,6 +119,7 @@ func (s *Server) handleCreateMcpServer(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateMcpCacheForUser(userID, created.ID)
 	auditLog(r, "mcp_server.create", created.ID, "name", created.Name)
+	s.syncMcpIcon(r.Context(), userID, created, "")
 	jsonResponse(w, created.Info(), http.StatusCreated)
 }
 
@@ -152,6 +153,7 @@ func (s *Server) handleUpdateMcpServer(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateMcpCacheForUser(userID, updated.ID)
 	auditLog(r, "mcp_server.update", updated.ID, "name", updated.Name)
+	s.syncMcpIcon(r.Context(), userID, updated, existing.URL)
 	jsonResponse(w, updated.Info(), http.StatusOK)
 }
 

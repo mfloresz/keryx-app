@@ -175,6 +175,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/mcp-servers/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUpdateMcpServer)))
 	mux.HandleFunc("DELETE /api/mcp-servers/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteMcpServer)))
 	mux.HandleFunc("POST /api/mcp-servers/{id}/test", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleTestMcpServer)))
+	mux.HandleFunc("GET /api/mcp-servers/{id}/icon", s.withAuth(s.handleGetMcpIcon))
 	// MCP OAuth browser login flow (see mcp_oauth.go). The callback is
 	// deliberately public (browser redirect, no bearer available there); it
 	// is gated by the unguessable per-flow state parameter instead. The

@@ -17,6 +17,8 @@ export interface McpServerInfo {
   headerNames?: string[];
   envNames?: string[];
   oauthConnected?: boolean;
+  /** Favicon fetched by the backend from the server URL's origin, when found. */
+  iconUrl?: string;
   instructions?: string;
   disabledTools?: string[];
 }
@@ -120,6 +122,8 @@ export interface McpPreset {
   name: string;
   url: string;
   instructions: string;
+  /** Local brand SVG (frontend/public/icons), shown on the preset card. */
+  icon?: string;
 }
 
 export const MCP_PRESETS: McpPreset[] = [
@@ -127,6 +131,7 @@ export const MCP_PRESETS: McpPreset[] = [
     id: "canva",
     name: "Canva",
     url: "https://mcp.canva.com/mcp",
+    icon: "/icons/canva.svg",
     instructions:
       "Canva design workflows are often asynchronous: when a tool returns a job id, poll its status tool until the job reaches a terminal state. Once a design exists, reply with its edit URL so the user can open it in Canva. Exported/thumbnail URLs are signed and expire quickly — surface them promptly.",
   },

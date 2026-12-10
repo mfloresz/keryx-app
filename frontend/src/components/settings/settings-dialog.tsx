@@ -155,7 +155,9 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       setProfileSuccess(t("settings.account.profileSaved"));
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to update profile",
+        err instanceof Error
+          ? err.message
+          : t("settings.account.profileUpdateFailed"),
       );
     } finally {
       setIsSavingProfile(false);
@@ -170,7 +172,9 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       setProfileSuccess(t("settings.account.avatarRemoved"));
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to remove avatar",
+        err instanceof Error
+          ? err.message
+          : t("settings.account.avatarRemoveFailed"),
       );
     }
   }
@@ -182,7 +186,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     const file = input.files?.[0];
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) {
-      toast.error("Image must be under 5MB");
+      toast.error(t("settings.account.imageTooLarge"));
       input.value = "";
       return;
     }
@@ -202,15 +206,15 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     setPasswordError("");
     setPasswordSuccess("");
     if (!currentPassword || !newPassword) {
-      setPasswordError("All fields are required");
+      setPasswordError(t("settings.account.allFieldsRequired"));
       return;
     }
     if (newPassword.length < 8) {
-      setPasswordError("Password must be at least 8 characters");
+      setPasswordError(t("settings.account.passwordTooShort"));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordError("Passwords do not match");
+      setPasswordError(t("settings.account.passwordsDoNotMatch"));
       return;
     }
 
@@ -223,7 +227,9 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       setConfirmPassword("");
     } catch (err) {
       setPasswordError(
-        err instanceof Error ? err.message : "Failed to change password",
+        err instanceof Error
+          ? err.message
+          : t("settings.account.passwordChangeFailed"),
       );
     } finally {
       setIsChangingPassword(false);
@@ -239,7 +245,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
       onOpenChange(false);
       void navigate({ to: "/" });
     } catch {
-      toast.error("Failed to delete all chats");
+      toast.error(t("settings.account.deleteAllChatsFailed"));
     } finally {
       setIsDeletingAll(false);
     }
@@ -261,7 +267,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
     appFonts.map((font) => [font.value, font.label]),
   );
   const fontSizeItems: Record<string, string> = Object.fromEntries(
-    appFontSizes.map((size) => [size.value, size.label]),
+    appFontSizes.map((size) => [size.value, t(size.labelKey)]),
   );
 
   return (
@@ -382,7 +388,7 @@ export function SettingsDialog({ open, onOpenChange }: SettingsDialogProps) {
                         <SelectContent>
                           {appFontSizes.map((size) => (
                             <SelectItem key={size.value} value={size.value}>
-                              {size.label}
+                              {t(size.labelKey)}
                             </SelectItem>
                           ))}
                         </SelectContent>

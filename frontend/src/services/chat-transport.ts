@@ -1,3 +1,4 @@
+import { translateCurrent } from "#/i18n";
 import { getAuthAdapter } from "#/services/runtime";
 
 export function getChatStreamApi(chatId: string): string {
@@ -39,7 +40,9 @@ export async function steerChat(chatId: string, text: string): Promise<void> {
     body: JSON.stringify({ text }),
   });
   if (!res.ok) {
-    throw new Error(`steer failed: ${res.status}`);
+    throw new Error(
+      translateCurrent("errors.requestFailed", { status: res.status }),
+    );
   }
 }
 
@@ -53,6 +56,8 @@ export async function clearChatMessages(chatId: string): Promise<void> {
     headers: await getChatTransportHeaders(),
   });
   if (!res.ok) {
-    throw new Error(`clear failed: ${res.status}`);
+    throw new Error(
+      translateCurrent("errors.requestFailed", { status: res.status }),
+    );
   }
 }

@@ -6,6 +6,7 @@
  * parent's DOM, cookies or storage: the document is served from a separate
  * origin without `allow-same-origin`.
  */
+import { translateCurrent } from "#/i18n";
 import { getChatTransportHeaders } from "#/services/chat-transport";
 
 export interface PublishedArtifact {
@@ -25,7 +26,9 @@ export async function publishArtifact(html: string): Promise<PublishedArtifact> 
     throw new Error(
       typeof payload?.message === "string"
         ? payload.message
-        : `Failed to publish artifact (${response.status})`,
+        : translateCurrent("artifact.publishFailedWithStatus", {
+            status: response.status,
+          }),
     );
   }
 
@@ -62,7 +65,7 @@ export async function fetchChatArtifact(
   );
 
   if (!response.ok) {
-    throw new Error(`Failed to fetch artifact (${response.status})`);
+    throw new Error(translateCurrent("artifact.fetchError"));
   }
 
   return (await response.json()) as ChatArtifact;

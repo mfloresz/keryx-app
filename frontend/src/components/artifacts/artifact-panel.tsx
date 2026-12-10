@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "#/components/ui/select";
-import { useI18n } from "#/i18n";
+import { translateCurrent, useI18n } from "#/i18n";
 import {
   fetchChatArtifact,
   publishArtifact,
@@ -47,7 +47,7 @@ async function publishVerifiedArtifact(
       // Network error: fall through to the republish / error path.
     }
   }
-  throw new Error("Failed to publish artifact preview");
+  throw new Error(translateCurrent("artifact.publishError"));
 }
 
 /**
@@ -162,7 +162,7 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
       .catch((err) => {
         if (!cancelled) {
           setPublishError(
-            err instanceof Error ? err.message : "Failed to publish preview",
+            err instanceof Error ? err.message : t("artifact.publishError"),
           );
         }
       })
@@ -173,6 +173,7 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, active, activeIsModel, activeType, effectiveCode]);
 
   if (!isOpen) return null;
@@ -217,7 +218,7 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
     <aside
       data-slot="artifact-panel"
       className="fixed inset-0 z-50 flex flex-col bg-background lg:static lg:z-auto lg:h-full lg:w-[480px] lg:min-w-[380px] lg:max-w-[50%] lg:shrink-0 lg:border-l lg:border-border"
-      aria-label={t("artifact.openPanel")}
+      aria-label={t("artifact.openPanel", { count: all.length })}
     >
       {/* Header */}
       <div className="flex items-center gap-1 border-b px-2 py-2">
@@ -428,7 +429,7 @@ export function ArtifactPanel({ chatId }: { chatId: string }) {
           </div>
         ) : publishedUrl ? (
           <iframe
-            title={t("artifact.openPanel")}
+            title={t("artifact.openPanel", { count: all.length })}
             src={publishedUrl}
             sandbox="allow-scripts allow-forms allow-modals allow-popups"
             referrerPolicy="no-referrer"

@@ -64,11 +64,14 @@ export const appFonts: Array<{ value: AppFont; label: string }> = [
   { value: "ubuntu-sans", label: "Ubuntu Sans" },
 ];
 
-export const appFontSizes: Array<{ value: AppFontSize; label: string }> = [
-  { value: "sm", label: "Small" },
-  { value: "md", label: "Medium" },
-  { value: "lg", label: "Large" },
-  { value: "xl", label: "Extra Large" },
+export const appFontSizes: Array<{
+  value: AppFontSize;
+  labelKey: string;
+}> = [
+  { value: "sm", labelKey: "settings.appFontSizeSm" },
+  { value: "md", labelKey: "settings.appFontSizeMd" },
+  { value: "lg", labelKey: "settings.appFontSizeLg" },
+  { value: "xl", labelKey: "settings.appFontSizeXl" },
 ];
 
 function isAppFont(value: string | null): value is AppFont {

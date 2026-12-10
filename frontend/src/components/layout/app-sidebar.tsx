@@ -693,7 +693,9 @@ export function AppSidebar() {
                                   }
                                 >
                                   <MoreHorizontalIcon className="size-3" />
-                                  <span className="sr-only">Actions</span>
+                                  <span className="sr-only">
+                                    {t("sidebar.actions")}
+                                  </span>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent align="end">
                                   <DropdownMenuItem

@@ -3,11 +3,15 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/filesystem"
 )
 
 // MCP servers (per-user configured): streamable HTTP endpoints or local stdio
@@ -62,6 +66,10 @@ type McpServer struct {
 	// OAuthConnected reports whether an OAuth state blob is stored (the
 	// tokens themselves are only available via GetMcpOAuthState).
 	OAuthConnected bool `json:"-"`
+	// Icon is the stored favicon filename (fetched from the server URL's
+	// origin at create/update time; empty when none was found). The wire
+	// shape only exposes IconURL.
+	Icon string `json:"-"`
 }
 
 type McpServerInfo struct {
@@ -79,6 +87,7 @@ type McpServerInfo struct {
 	OAuthConnected bool     `json:"oauthConnected"`
 	Instructions   string   `json:"instructions,omitempty"`
 	DisabledTools  []string `json:"disabledTools,omitempty"`
+	IconURL        string   `json:"iconUrl,omitempty"`
 }
 
 // McpOAuthState is the encrypted per-server OAuth client+token state. It is
@@ -138,6 +147,7 @@ func (s *Store) ensureMcpServersCollection(users *core.Collection) (*core.Collec
 	c.Fields.Add(&core.TextField{Name: "env_encrypted", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "instructions", Max: maxLongTextChars})
 	c.Fields.Add(&core.TextField{Name: "disabled_tools", Max: maxLongTextChars})
+	c.Fields.Add(&core.FileField{Name: "icon", MaxSelect: 1, MaxSize: mcpIconMaxBytes})
 	addSystemDateFields(c)
 	c.AddIndex("idx_mcp_servers_owner", false, "owner", "")
 	c.AddIndex("idx_mcp_servers_owner_name_unique", true, "owner, name", "")
@@ -223,6 +233,9 @@ func (s *Store) migrateMcpServersCollection(c *core.Collection, users *core.Coll
 	if err := s.ensureField(c, &core.TextField{Name: "disabled_tools", Max: maxLongTextChars}); err != nil {
 		return err
 	}
+	if err := s.ensureField(c, &core.FileField{Name: "icon", MaxSelect: 1, MaxSize: mcpIconMaxBytes}); err != nil {
+		return err
+	}
 	if field, ok := c.Fields.GetByName("url").(*core.TextField); ok && field.Required {
 		field.Required = false
 		return s.App.Save(c)
@@ -266,6 +279,7 @@ func mcpFromRecord(s *Store, r *core.Record) *McpServer {
 		Headers:        s.mcpHeadersDecrypted(r),
 		Env:            s.mcpMapDecrypted(r, "env_encrypted"),
 		OAuthConnected: r.GetString("oauth_encrypted") != "",
+		Icon:           r.GetString("icon"),
 	}
 }
 
@@ -289,6 +303,9 @@ func (m *McpServer) Info() McpServerInfo {
 	}
 	info.Instructions = m.Instructions
 	info.DisabledTools = m.DisabledTools
+	if m.Icon != "" {
+		info.IconURL = "/api/mcp-servers/" + m.ID + "/icon"
+	}
 	return info
 }
 
@@ -299,6 +316,7 @@ const (
 	maxMcpInstructions    = 8000
 	maxMcpDisabledTools   = 200
 	maxMcpDisabledToolLen = 200
+	mcpIconMaxBytes       = 256 << 10
 )
 
 func validateMcpServer(srv *McpServer) error {
@@ -616,4 +634,71 @@ func (s *Store) DeleteMcpServer(ownerID, id string) error {
 		return ErrNotFound
 	}
 	return s.App.Delete(record)
+}
+
+// SetMcpIcon stores the favicon fetched for a server (owner-scoped).
+func (s *Store) SetMcpIcon(ownerID, id string, file *filesystem.File) error {
+	record, err := s.App.FindRecordById(McpServersCollection, id)
+	if err != nil || record.GetString("owner") != ownerID {
+		return ErrNotFound
+	}
+	record.Set("icon", file)
+	return s.App.Save(record)
+}
+
+// ClearMcpIcon removes a server's stored favicon (owner-scoped).
+func (s *Store) ClearMcpIcon(ownerID, id string) error {
+	record, err := s.App.FindRecordById(McpServersCollection, id)
+	if err != nil || record.GetString("owner") != ownerID {
+		return ErrNotFound
+	}
+	record.Set("icon", nil)
+	return s.App.Save(record)
+}
+
+// GetMcpIconData returns the stored favicon bytes and media type
+// (owner-scoped; ErrNotFound when the server has no icon).
+func (s *Store) GetMcpIconData(ownerID, id string) ([]byte, string, error) {
+	record, err := s.App.FindRecordById(McpServersCollection, id)
+	if err != nil || record.GetString("owner") != ownerID {
+		return nil, "", ErrNotFound
+	}
+	icon := record.GetString("icon")
+	if icon == "" {
+		return nil, "", ErrNotFound
+	}
+	fsys, err := s.App.NewFilesystem()
+	if err != nil {
+		return nil, "", err
+	}
+	defer fsys.Close()
+	reader, err := fsys.GetReader(record.BaseFilesPath() + "/" + icon)
+	if err != nil {
+		return nil, "", err
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, "", err
+	}
+	mediaType := ""
+	switch strings.ToLower(filepath.Ext(icon)) {
+	case ".jpg", ".jpeg":
+		mediaType = "image/jpeg"
+	case ".png":
+		mediaType = "image/png"
+	case ".gif":
+		mediaType = "image/gif"
+	case ".webp":
+		mediaType = "image/webp"
+	case ".svg":
+		mediaType = "image/svg+xml"
+	case ".ico":
+		mediaType = "image/x-icon"
+	case ".avif":
+		mediaType = "image/avif"
+	default:
+		mediaType = http.DetectContentType(data)
+	}
+	return data, mediaType, nil
 }

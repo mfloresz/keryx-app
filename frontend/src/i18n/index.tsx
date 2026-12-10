@@ -41,6 +41,18 @@ function lookup(messages: Messages, key: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/**
+ * Translator for non-React code (stores, services) that builds error
+ * messages outside components: resolves the locale persisted by
+ * `setLocale` (or the browser) at call time.
+ */
+export function translateCurrent(
+  key: string,
+  params?: Record<string, string | number>,
+): string {
+  return createTranslator(resolveInitialLocale())(key, params);
+}
+
 export function createTranslator(locale: Locale): Translate {
   const primary = MESSAGES[locale] ?? MESSAGES.en;
   const fallback = MESSAGES.en;

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,9 @@ type fakeOAuthAS struct {
 	mu          sync.Mutex
 	challenge   string
 	redirectURI string
+	// omitRefresh makes the token endpoint issue an access-token-only
+	// response (no refresh_token, no expires_in), like MakeBox does.
+	omitRefresh bool
 }
 
 func (f *fakeOAuthAS) base(r *http.Request) string { return "http://" + r.Host }
@@ -145,10 +149,17 @@ func newFakeOAuthAS(t *testing.T) *fakeOAuthAS {
 				f.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
 				return
 			}
-			f.writeJSON(w, http.StatusOK, map[string]any{
+			resp := map[string]any{
 				"access_token": "good-token", "token_type": "Bearer",
-				"expires_in": 3600, "refresh_token": "refresh-1",
-			})
+			}
+			f.mu.Lock()
+			omitRefresh := f.omitRefresh
+			f.mu.Unlock()
+			if !omitRefresh {
+				resp["expires_in"] = 3600
+				resp["refresh_token"] = "refresh-1"
+			}
+			f.writeJSON(w, http.StatusOK, resp)
 		case "refresh_token":
 			if r.Form.Get("refresh_token") != "refresh-1" && r.Form.Get("refresh_token") != "refresh-2" {
 				f.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
@@ -375,5 +386,126 @@ func TestWriteMcpOAuthCallbackPage(t *testing.T) {
 	req.Header.Set("Accept-Language", "es-MX,es;q=0.9")
 	if got := mcpOAuthCallbackCopyForRequest(req); got.lang != "es" {
 		t.Fatalf("es preference resolved to lang %q, want es", got.lang)
+	}
+}
+
+// TestMcpOAuthLoginFlowAccessTokenOnly covers authorization servers that
+// issue an access-token-only response (no refresh_token, no expires_in —
+// e.g. MakeBox). Regression: connected used to require a refresh token,
+// so status never reported the successful login and the UI polling it
+// declared OAuth failed right after the callback page said connected;
+// unattended connects also ignored the stored access token entirely.
+func TestMcpOAuthLoginFlowAccessTokenOnly(t *testing.T) {
+	env := newAPITestEnv(t)
+	admin := testUser(t, env, "oauth-access-only@example.com")
+	if err := env.store.UpdateUserRole(admin.User.ID, store.RoleAdmin); err != nil {
+		t.Fatalf("promote admin: %v", err)
+	}
+	fake := newFakeOAuthAS(t)
+	fake.mu.Lock()
+	fake.omitRefresh = true
+	fake.mu.Unlock()
+
+	rec := doJSONRequest(t, env.handler, "POST", "/api/mcp-servers", admin.Token, map[string]any{
+		"name": "makebox-fake", "auth": "oauth", "url": fake.ts.URL + "/mcp", "enabled": true,
+	})
+	assertStatus(t, rec, http.StatusCreated)
+	var info struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatalf("decode create response: %v (%s)", err, rec.Body.String())
+	}
+	id := info.ID
+
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/oauth/login", admin.Token, nil)
+	assertStatus(t, rec, http.StatusOK)
+	var login struct {
+		AuthorizationURL string `json:"authorizationUrl"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &login); err != nil || login.AuthorizationURL == "" {
+		t.Fatalf("login response = %v (%s)", err, rec.Body.String())
+	}
+
+	browser := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := browser.Get(login.AuthorizationURL)
+	if err != nil {
+		t.Fatalf("GET authorization URL: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("authorize status = %d, want 302", resp.StatusCode)
+	}
+	callbackReq := httptest.NewRequest("GET", resp.Header.Get("Location"), nil)
+	callbackRec := httptest.NewRecorder()
+	env.handler.ServeHTTP(callbackRec, callbackReq)
+	assertStatus(t, callbackRec, http.StatusOK)
+
+	// Status must report connected on the strength of the access token.
+	type statusResp struct {
+		OAuthConnected bool   `json:"oauthConnected"`
+		Pending        bool   `json:"pending"`
+		Error          string `json:"error"`
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	connected := false
+	for time.Now().Before(deadline) && !connected {
+		rec = doJSONRequest(t, env.handler, "GET", "/api/mcp-servers/"+id+"/oauth/status", admin.Token, nil)
+		assertStatus(t, rec, http.StatusOK)
+		var st statusResp
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		connected = st.OAuthConnected
+		if !connected {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if !connected {
+		t.Fatalf("access-token-only login never reported connected")
+	}
+
+	stored, err := env.store.GetMcpOAuthState(id)
+	if err != nil || stored == nil {
+		t.Fatalf("stored oauth state = %+v, %v", stored, err)
+	}
+	if stored.AccessToken != "good-token" || stored.RefreshToken != "" {
+		t.Fatalf("stored oauth state = %+v", stored)
+	}
+
+	// An unattended connect (no pending flow) must reuse the stored
+	// access token instead of demanding a fresh browser login.
+	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/test", admin.Token, nil)
+	assertStatus(t, rec, http.StatusOK)
+	if !strings.Contains(rec.Body.String(), `"echo"`) {
+		t.Fatalf("test endpoint tools = %s", rec.Body.String())
+	}
+}
+
+// TestOAuthFlowFinishRetainsOutcome checks that a finished flow stays
+// reachable via last() so the status endpoint can surface its error,
+// while pending() stops reporting it and begin replaces it.
+func TestOAuthFlowFinishRetainsOutcome(t *testing.T) {
+	var r oauthFlowRegistry
+	flow, created := r.begin("srv", "owner", "en")
+	if !created {
+		t.Fatalf("begin did not create a flow")
+	}
+	r.finish(flow, errors.New("boom"))
+	if r.pending("srv") != nil {
+		t.Fatalf("finished flow still pending")
+	}
+	last := r.last("srv")
+	if last == nil {
+		t.Fatalf("finished flow not retained for status")
+	}
+	if _, _, errMsg, finished := last.snapshot(); !finished || errMsg != "boom" {
+		t.Fatalf("last outcome = finished:%v err:%q, want true/%q", finished, errMsg, "boom")
+	}
+	next, created := r.begin("srv", "owner", "en")
+	if !created || next == flow {
+		t.Fatalf("begin after finish = created:%v same:%v, want fresh flow", created, next == flow)
 	}
 }

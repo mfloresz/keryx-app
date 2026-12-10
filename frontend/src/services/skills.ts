@@ -1,3 +1,4 @@
+import { translateCurrent } from "#/i18n";
 import { getAuthAdapter } from "#/services/runtime";
 
 /** Public shape of GET /api/skills (Go: skillSummary in
@@ -20,7 +21,11 @@ export async function listSkills(): Promise<SkillSummary[]> {
     headers: await auth.getAuthorizationHeaders(),
   });
   if (!res.ok) {
-    throw new Error(`Failed to load skills: ${res.status}`);
+    throw new Error(
+      translateCurrent("capabilities.loadSkillsFailed", {
+        status: res.status,
+      }),
+    );
   }
   return (await res.json()) as SkillSummary[];
 }

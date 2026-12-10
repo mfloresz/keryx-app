@@ -65,7 +65,7 @@ function NewAgentPage() {
       void navigate({ to: "/agents/$id", params: { id: created.id } });
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to create agent",
+        err instanceof Error ? err.message : t("agents.createFailed"),
       );
     } finally {
       setIsSaving(false);
@@ -101,7 +101,9 @@ function NewAgentPage() {
         />
 
         <div className="space-y-1.5">
-          <Label htmlFor="agent-prompt">System prompt</Label>
+          <Label htmlFor="agent-prompt">
+            {t("admin.agents.promptLabel")}
+          </Label>
           <textarea
             id="agent-prompt"
             value={systemPrompt}

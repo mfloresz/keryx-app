@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import type { ChatIndexEntry, ChatListItem } from "#/domain/chat/types";
+import { useI18n } from "#/i18n";
 import { getChatRepository } from "#/services/runtime";
 
 export type { ChatListItem };
@@ -41,7 +42,7 @@ function startOfDay(date: Date): number {
  * Groups chats by age the way the sidebar does: today, yesterday, the last
  * 7 days, the last 30 days, then one group per calendar month.
  */
-function groupChats(chats: ChatListItem[]): ChatGroup[] {
+function groupChats(chats: ChatListItem[], locale: string): ChatGroup[] {
   const now = new Date();
   const todayStart = startOfDay(now);
   const yesterdayStart = todayStart - DAY_MS;
@@ -52,13 +53,22 @@ function groupChats(chats: ChatListItem[]): ChatGroup[] {
   const yesterday: ChatListItem[] = [];
   const lastWeek: ChatListItem[] = [];
   const lastMonth: ChatListItem[] = [];
-  const older: Record<string, ChatListItem[]> = {};
+  const older = new Map<
+    string,
+    { labelKey?: string; label?: string; sort: number; items: ChatListItem[] }
+  >();
 
   for (const chat of chats) {
     const time = new Date(chat.createdAt).getTime();
     if (Number.isNaN(time)) {
-      older["Older"] ??= [];
-      older["Older"].push(chat);
+      const existing = older.get("older");
+      if (existing) existing.items.push(chat);
+      else
+        older.set("older", {
+          labelKey: "activity.older",
+          sort: Number.NEGATIVE_INFINITY,
+          items: [chat],
+        });
       continue;
     }
 
@@ -71,20 +81,27 @@ function groupChats(chats: ChatListItem[]): ChatGroup[] {
     } else if (time >= monthStart) {
       lastMonth.push(chat);
     } else {
-      const monthYear = new Date(time).toLocaleDateString("en-US", {
-        month: "long",
-        year: "numeric",
-      });
-      older[monthYear] ??= [];
-      older[monthYear].push(chat);
+      const date = new Date(time);
+      const id = `${date.getFullYear()}-${date.getMonth()}`;
+      const existing = older.get(id);
+      if (existing) {
+        existing.items.push(chat);
+      } else {
+        older.set(id, {
+          label: date.toLocaleDateString(locale, {
+            month: "long",
+            year: "numeric",
+          }),
+          sort: new Date(date.getFullYear(), date.getMonth(), 1).getTime(),
+          items: [chat],
+        });
+      }
     }
   }
 
-  const sortedMonthYears = Object.keys(older).sort((a, b) => {
-    const dateA = new Date(a).getTime();
-    const dateB = new Date(b).getTime();
-    return dateB - dateA;
-  });
+  const sortedOlder = [...older.entries()].toSorted(
+    (a, b) => b[1].sort - a[1].sort,
+  );
 
   const groups: ChatGroup[] = [];
   if (today.length)
@@ -107,9 +124,14 @@ function groupChats(chats: ChatListItem[]): ChatGroup[] {
       labelKey: "sidebar.last30Days",
       items: lastMonth,
     });
-  for (const monthYear of sortedMonthYears) {
-    if (older[monthYear]?.length) {
-      groups.push({ id: monthYear, label: monthYear, items: older[monthYear] });
+  for (const [id, group] of sortedOlder) {
+    if (group.items.length) {
+      groups.push({
+        id,
+        labelKey: group.labelKey,
+        label: group.label,
+        items: group.items,
+      });
     }
   }
 
@@ -117,6 +139,7 @@ function groupChats(chats: ChatListItem[]): ChatGroup[] {
 }
 
 export function ChatProvider({ children }: { children: React.ReactNode }) {
+  const { locale } = useI18n();
   const [chats, setChats] = React.useState<ChatListItem[]>([]);
   const [isLoading, setIsLoading] = React.useState(false);
 
@@ -177,7 +200,10 @@ export function ChatProvider({ children }: { children: React.ReactNode }) {
     setChats([]);
   }, []);
 
-  const groups = React.useMemo(() => groupChats(chats), [chats]);
+  const groups = React.useMemo(
+    () => groupChats(chats, locale),
+    [chats, locale],
+  );
 
   const value = React.useMemo<ChatContextValue>(
     () => ({

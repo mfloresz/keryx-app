@@ -1,5 +1,6 @@
 import * as React from "react";
 
+import { translateCurrent } from "#/i18n";
 import { apiFetch, readError } from "#/services/http";
 
 export interface ProjectSummary {
@@ -61,7 +62,8 @@ export function ProjectsProvider({
     setError(null);
     try {
       const res = await apiFetch("/api/projects");
-      if (!res.ok) throw await readError(res, "Failed to load projects");
+      if (!res.ok)
+        throw await readError(res, translateCurrent("projects.loadFailed"));
       setProjects((await res.json()) as ProjectSummary[]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -77,7 +79,11 @@ export function ProjectsProvider({
         method: "POST",
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw await readError(res, "Failed to create project");
+      if (!res.ok)
+        throw await readError(
+          res,
+          translateCurrent("projects.createFailed"),
+        );
       const created = (await res.json()) as ProjectSummary;
       created.fileCount = 0;
       created.totalSize = 0;
@@ -93,7 +99,11 @@ export function ProjectsProvider({
         method: "PATCH",
         body: JSON.stringify(payload),
       });
-      if (!res.ok) throw await readError(res, "Failed to update project");
+      if (!res.ok)
+        throw await readError(
+          res,
+          translateCurrent("projects.updateFailed"),
+        );
       const updated = (await res.json()) as ProjectSummary;
       setProjects((current) =>
         current.map((p) => (p.id === id ? { ...p, ...updated } : p)),
@@ -107,7 +117,8 @@ export function ProjectsProvider({
     const res = await apiFetch(`/api/projects/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
-    if (!res.ok) throw await readError(res, "Failed to delete project");
+    if (!res.ok)
+      throw await readError(res, translateCurrent("projects.deleteFailed"));
     setProjects((current) => current.filter((p) => p.id !== id));
   }, []);
 
@@ -115,7 +126,11 @@ export function ProjectsProvider({
     const res = await apiFetch(
       `/api/projects/${encodeURIComponent(projectId)}/files`,
     );
-    if (!res.ok) throw await readError(res, "Failed to list files");
+    if (!res.ok)
+      throw await readError(
+        res,
+        translateCurrent("projects.listFilesFailed"),
+      );
     return (await res.json()) as ProjectFile[];
   }, []);
 
@@ -124,7 +139,11 @@ export function ProjectsProvider({
       const res = await apiFetch(
         `/api/projects/${encodeURIComponent(projectId)}/file?path=${encodeURIComponent(path)}`,
       );
-      if (!res.ok) throw await readError(res, "Failed to read file");
+      if (!res.ok)
+        throw await readError(
+          res,
+          translateCurrent("projects.readFileFailed"),
+        );
       const data = (await res.json()) as { content?: string };
       return data.content ?? "";
     },
@@ -137,7 +156,11 @@ export function ProjectsProvider({
         `/api/projects/${encodeURIComponent(projectId)}/file`,
         { method: "PUT", body: JSON.stringify({ path, content }) },
       );
-      if (!res.ok) throw await readError(res, "Failed to write file");
+      if (!res.ok)
+        throw await readError(
+          res,
+          translateCurrent("projects.writeFileFailed"),
+        );
     },
     [],
   );
@@ -148,7 +171,11 @@ export function ProjectsProvider({
         `/api/projects/${encodeURIComponent(projectId)}/file?path=${encodeURIComponent(path)}`,
         { method: "DELETE" },
       );
-      if (!res.ok) throw await readError(res, "Failed to delete file");
+      if (!res.ok)
+        throw await readError(
+          res,
+          translateCurrent("projects.deleteFileFailed"),
+        );
     },
     [],
   );

@@ -60,6 +60,7 @@ func Load() (*Config, error) {
 	flag.StringVar(&cfg.Port, "port", "", "listen port")
 	flag.StringVar(&cfg.DataDir, "data-dir", "", "data directory")
 	flag.StringVar(&cfg.StaticDir, "static-dir", "", "dev static dir")
+	flag.StringVar(&cfg.AppBaseURL, "app-base-url", "", "public base URL for invitation links (fallback: APP_BASE_URL env)")
 	flag.Parse()
 
 	if cfg.Addr == "" {
@@ -115,7 +116,10 @@ func Load() (*Config, error) {
 	cfg.OpenRouterAPIKey = strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
 	cfg.InferXAPIKey = strings.TrimSpace(os.Getenv("INFERX_API_KEY"))
 	cfg.LiquidAPIKey = strings.TrimSpace(os.Getenv("LIQUID_API_KEY"))
-	cfg.AppBaseURL = strings.TrimSpace(os.Getenv("APP_BASE_URL"))
+	if cfg.AppBaseURL == "" {
+		cfg.AppBaseURL = os.Getenv("APP_BASE_URL")
+	}
+	cfg.AppBaseURL = strings.TrimSpace(cfg.AppBaseURL)
 	if raw := strings.TrimSpace(os.Getenv("DAILY_TOKEN_QUOTA")); raw != "" {
 		if n, perr := strconv.ParseInt(raw, 10, 64); perr == nil && n >= 0 {
 			cfg.DailyTokenQuota = n

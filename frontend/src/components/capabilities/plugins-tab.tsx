@@ -1,4 +1,11 @@
-import { PlusIcon, Settings2Icon, Trash2Icon, XIcon } from "lucide-react";
+import {
+  PlugIcon,
+  PlusIcon,
+  Settings2Icon,
+  SparklesIcon,
+  Trash2Icon,
+  XIcon,
+} from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 
@@ -270,6 +277,13 @@ export function PluginsTab() {
             <PluginCard
               key={preset.id}
               title={preset.name}
+              icon={
+                preset.icon ? (
+                  <img src={preset.icon} alt="" className="size-4" />
+                ) : (
+                  <SparklesIcon className="size-4 text-muted-foreground" />
+                )
+              }
               description={t(
                 `capabilities.preset${preset.id === "canva" ? "Canva" : "Krea"}Desc`,
               )}
@@ -322,6 +336,7 @@ export function PluginsTab() {
 
         <PluginCard
           title="Telegram"
+          icon={<img src="/icons/telegram.svg" alt="" className="size-4" />}
           description={t("capabilities.presetTelegramDesc")}
           meta={
             telegramCfg?.configured
@@ -352,6 +367,7 @@ export function PluginsTab() {
           <PluginCard
             key={server.id}
             title={server.name}
+            icon={<McpServerIcon url={server.iconUrl} />}
             description={
               server.transport === "stdio"
                 ? `${server.command ?? ""}`
@@ -617,12 +633,32 @@ function StringMapEntriesEditor({
   );
 }
 
-/** One plugin card: name, status badge, and its actions (install/uninstall,
- * settings gear, enable switch). Configuration lives in dialogs. */
+/** Card icon for a custom MCP server: the favicon the backend fetched
+ * from the server URL's origin, falling back to a generic plug glyph when
+ * there is none (stdio, localhost, or a site with no favicon). */
+function McpServerIcon({ url }: { url?: string }) {
+  const [failed, setFailed] = React.useState(false);
+  if (!url || failed) {
+    return <PlugIcon className="size-4 text-muted-foreground" />;
+  }
+  return (
+    <img
+      src={url}
+      alt=""
+      className="size-4 object-contain"
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+/** One plugin card: icon, name, status badge, and its actions
+ * (install/uninstall, settings gear, enable switch). Configuration lives
+ * in dialogs. */
 function PluginCard({
   title,
   description,
   meta,
+  icon,
   installedBadge,
   enabled,
   onToggleEnabled,
@@ -632,6 +668,7 @@ function PluginCard({
   title: string;
   description: string;
   meta?: string;
+  icon?: React.ReactNode;
   installedBadge?: string;
   enabled?: boolean;
   onToggleEnabled?: (next: boolean) => void;
@@ -642,7 +679,14 @@ function PluginCard({
   return (
     <div className="flex flex-col gap-2 rounded-xl border bg-card p-4 shadow-sm transition-shadow hover:shadow-md">
       <div className="flex items-start justify-between gap-2">
-        <p className="min-w-0 truncate font-medium">{title}</p>
+        <div className="flex min-w-0 items-center gap-2.5">
+          {icon ? (
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-muted/50">
+              {icon}
+            </span>
+          ) : null}
+          <p className="min-w-0 truncate font-medium">{title}</p>
+        </div>
         <span className="flex shrink-0 items-center gap-1.5">
           {installedBadge ? (
             <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">

@@ -10,6 +10,7 @@
 
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
 
+import { translateCurrent } from "#/i18n";
 import { randomUUID } from "#/shared/uuid";
 
 interface KeryxChatTransportOptions {
@@ -103,7 +104,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
     const model = request.model as string | undefined;
     const preset = request.preset as string | undefined;
     if (!model && !preset) {
-      throw new Error("No model selected");
+      throw new Error(translateCurrent("chat.errors.noModelSelected"));
     }
     // Skills pinned for this message only (see buildChatRequestBody):
     // forwarded so the backend preloads their instructions into the run.
@@ -279,7 +280,13 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
     });
 
     if (!response.ok) {
-      const text = await response.text().catch(() => "Stream request failed");
+      const text = await response
+        .text()
+        .catch(() =>
+          translateCurrent("errors.requestFailed", {
+            status: response.status,
+          }),
+        );
       throw new Error(text);
     }
 
@@ -528,7 +535,9 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
           ensureStart();
           emitFailure(
             "network",
-            err instanceof Error ? err.message : "Stream error",
+            err instanceof Error
+              ? err.message
+              : translateCurrent("chat.errors.network"),
           );
         };
 
@@ -589,7 +598,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       typeof data.code === "string" ? data.code : "provider",
                       typeof data.error === "string"
                         ? data.error
-                        : "Unknown error",
+                        : translateCurrent("chat.errors.unexpected"),
                     );
                     return;
                   }

@@ -1,5 +1,6 @@
 import type { AuthAdapter } from "#/domain/auth/ports";
 import type { AuthSession } from "#/domain/auth/types";
+import { translateCurrent } from "#/i18n";
 
 const SESSION_CACHE_TTL_MS = 30_000;
 
@@ -120,7 +121,7 @@ export const apiAuthAdapter: AuthAdapter = {
       const message =
         typeof payload?.message === "string"
           ? payload.message
-          : "Unable to sign in";
+          : translateCurrent("auth.login.error");
       throw new Error(message);
     }
 
@@ -145,7 +146,7 @@ export const apiAuthAdapter: AuthAdapter = {
       const message =
         typeof payload?.message === "string"
           ? payload.message
-          : "Unable to create account";
+          : translateCurrent("auth.setup.error");
       throw new Error(message);
     }
 
@@ -196,7 +197,9 @@ export const apiAuthAdapter: AuthAdapter = {
     if (!response.ok) {
       const err = await response
         .json()
-        .catch(() => ({ message: "Failed to update profile" }));
+        .catch(() => ({
+          message: translateCurrent("settings.account.profileUpdateFailed"),
+        }));
       throw new Error(err.message);
     }
 
@@ -217,7 +220,9 @@ export const apiAuthAdapter: AuthAdapter = {
     if (!response.ok) {
       const err = await response
         .json()
-        .catch(() => ({ message: "Failed to change password" }));
+        .catch(() => ({
+          message: translateCurrent("settings.account.passwordChangeFailed"),
+        }));
       throw new Error(err.message);
     }
   },

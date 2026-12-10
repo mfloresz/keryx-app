@@ -26,7 +26,11 @@ const STATUS_DOT: Record<TaskStatus, string> = {
   interrupted: "bg-orange-500",
 };
 
-function dayLabel(iso: string | undefined, t: ReturnType<typeof useI18n>["t"]): string {
+function dayLabel(
+  iso: string | undefined,
+  t: ReturnType<typeof useI18n>["t"],
+  locale: string,
+): string {
   if (!iso) return t("activity.older");
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return t("activity.older");
@@ -36,7 +40,7 @@ function dayLabel(iso: string | undefined, t: ReturnType<typeof useI18n>["t"]): 
   const day = startOf(date);
   if (day === today) return t("activity.today");
   if (day === today - 86_400_000) return t("activity.yesterday");
-  return date.toLocaleDateString(undefined, {
+  return date.toLocaleDateString(locale, {
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -49,7 +53,7 @@ function dayLabel(iso: string | undefined, t: ReturnType<typeof useI18n>["t"]): 
  * opens its task chat.
  */
 export function ActivityPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const navigate = useNavigate();
   const { all: agents, fetchAgents } = useAgentsStore();
   const [tasks, setTasks] = React.useState<AgentTask[] | null>(null);
@@ -175,7 +179,7 @@ export function ActivityPage() {
           groups.map((group) => (
             <section key={group[0]?.createdAt ?? "group"} className="space-y-1">
               <h2 className="px-1 pb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                {dayLabel(group[0]?.createdAt, t)}
+                {dayLabel(group[0]?.createdAt, t, locale)}
               </h2>
               <div className="divide-y rounded-lg border">
                 {group.map((task) => (
@@ -216,7 +220,9 @@ export function ActivityPage() {
                       {task.attempts > 1
                         ? ` · ×${task.attempts}`
                         : ""}
-                      {task.tokens > 0 ? ` · ${task.tokens.toLocaleString()}` : ""}
+                      {task.tokens > 0
+                        ? ` · ${task.tokens.toLocaleString(locale)}`
+                        : ""}
                     </span>
                   </button>
                 ))}
