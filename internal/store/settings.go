@@ -35,6 +35,7 @@ const (
 	UserMemoriesCollection          = "user_memories"
 	AgentTasksCollection            = "agent_tasks"
 	DailyQuotaConfigCollection      = "daily_quota_config"
+	ContextPolicyCollection         = "context_policy"
 	MemoryProposalsCollection       = "memory_proposals"
 	BotGroupsCollection             = "bot_groups"
 	SpacesCollection                = "spaces"

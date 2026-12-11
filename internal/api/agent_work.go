@@ -148,13 +148,15 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	}
 	budget := contextBudgetFor(modelID)
 	params := chatRunParams{
-		chatID:        chatID,
-		userID:        w.ownerID,
-		model:         resolvedModel,
-		messages:      ai.FitMessagesToBudget(w.messages, budget),
-		fullMessages:  w.messages,
-		contextBudget: budget,
-		systemPrompt:  systemPrompt,
+		chatID:              chatID,
+		userID:              w.ownerID,
+		model:               resolvedModel,
+		messages:            ai.FitMessagesToBudget(w.messages, budget),
+		fullMessages:        w.messages,
+		contextBudget:       budget,
+		contextWindowTokens: contextWindowTokensFor(modelID),
+		compactionThreshold: s.compactionThreshold(),
+		systemPrompt:        systemPrompt,
 		tools: chatToolSet(chatToolOptions{
 			webSearchActive: webSearchActive,
 			fetchURL:        fetchActive,

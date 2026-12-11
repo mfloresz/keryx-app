@@ -174,6 +174,9 @@ func (s *Store) EnsureSchema() error {
 	if err := s.ensureDailyQuotaCollection(); err != nil {
 		return fmt.Errorf("ensure daily quota config: %w", err)
 	}
+	if err := s.ensureContextPolicyCollection(); err != nil {
+		return fmt.Errorf("ensure context policy config: %w", err)
+	}
 	if err := s.ensureWebSearchConfigCollection(); err != nil {
 		return fmt.Errorf("ensure web search config: %w", err)
 	}

@@ -215,3 +215,17 @@ export const setDailyQuota = (tokens: number) =>
     method: "PUT",
     body: JSON.stringify({ tokens }),
   }).then((r) => readJson<DailyQuota>(r));
+
+// ---- Context policy ----
+export interface ContextPolicy {
+  thresholdPct: number;
+}
+
+export const getContextPolicy = () =>
+  adminFetch("/api/admin/context-policy").then((r) => readJson<ContextPolicy>(r));
+
+export const setContextPolicy = (thresholdPct: number) =>
+  adminFetch("/api/admin/context-policy", {
+    method: "PUT",
+    body: JSON.stringify({ thresholdPct }),
+  }).then((r) => readJson<ContextPolicy>(r));

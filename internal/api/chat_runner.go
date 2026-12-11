@@ -25,11 +25,18 @@ type chatRunParams struct {
 	// summarizer.
 	fullMessages []ai.ChatMessage
 	// contextBudget is the model's character budget (see contextBudgetFor);
-	// it sizes the background summarizer's trigger window. Divided by 4
-	// (~chars per token) it is the run's context limit in tokens.
+	// it sizes the background summarizer's trigger window.
 	contextBudget int
-	systemPrompt  string
-	tools         []ai.ToolDefinition
+	// contextWindowTokens is the model's full context window in tokens,
+	// used only for usage display (the badge limit). Unlike
+	// contextBudget it carries no output reserve. 0 falls back to
+	// contextBudget/4.
+	contextWindowTokens int
+	// compactionThreshold is the fraction of contextBudget at which the
+	// loop compacts (see Server.compactionThreshold).
+	compactionThreshold float64
+	systemPrompt        string
+	tools               []ai.ToolDefinition
 	// projectExec dispatches project workspace tools; nil without a project.
 	// Unattended runs wrap it with guardWriteTools.
 	projectExec     ai.ToolExecFunc
@@ -359,6 +366,16 @@ func (s *Server) startChatRun(p chatRunParams, onActive func(*activeStream)) *ac
 	return active
 }
 
+// contextLimitTokens returns the full context window in tokens for
+// usage display, falling back to the reserved budget when the caller
+// did not provide the window.
+func (p *chatRunParams) contextLimitTokens() int {
+	if p.contextWindowTokens > 0 {
+		return p.contextWindowTokens
+	}
+	return p.contextBudget / 4
+}
+
 // executeChatRun runs a chat generation synchronously on ctx, registering an
 // activeStream anyway so a user opening the chat mid-run can watch via
 // GET /stream (broadcasts to zero subscribers are free). Automations use it
@@ -434,13 +451,14 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	}
 
 	streamResult, err := p.provider.ChatStream(ctx, ai.ChatRequest{
-		Model:              p.model,
-		Messages:           p.messages,
-		System:             p.systemPrompt,
-		Temperature:        p.temperature,
-		MaxToolSteps:       p.maxSteps,
-		Timeout:            p.timeout,
-		ContextBudgetChars: p.contextBudget,
+		Model:               p.model,
+		Messages:            p.messages,
+		System:              p.systemPrompt,
+		Temperature:         p.temperature,
+		MaxToolSteps:        p.maxSteps,
+		Timeout:             p.timeout,
+		ContextBudgetChars:  p.contextBudget,
+		CompactionThreshold: p.compactionThreshold,
 		SteerFunc: func() []string {
 			if p.steerDrain == nil {
 				return nil
@@ -568,7 +586,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 				s.restorePreviousBranchAfterEmptyRegeneration(p.chatID, p.userID)
 			}
 			active.broadcastFinish("finish", nil)
-			s.recordRunUsage(p.chatID, p.userID, totalUsage(), p.contextBudget/4)
+			s.recordRunUsage(p.chatID, p.userID, totalUsage(), p.contextLimitTokens())
 			return streamResult, err
 		}
 
@@ -596,7 +614,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			"code":               code,
 			"assistantMessageId": p.assistantMessageID,
 		})
-		s.recordRunUsage(p.chatID, p.userID, totalUsage(), p.contextBudget/4)
+		s.recordRunUsage(p.chatID, p.userID, totalUsage(), p.contextLimitTokens())
 		return streamResult, err
 	}
 
@@ -619,7 +637,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			"code":               code,
 			"assistantMessageId": p.assistantMessageID,
 		})
-		s.recordRunUsage(p.chatID, p.userID, totalUsage(), p.contextBudget/4)
+		s.recordRunUsage(p.chatID, p.userID, totalUsage(), p.contextLimitTokens())
 		return streamResult, nil
 	}
 
@@ -642,6 +660,6 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	s.maybeSummarizeAsync(p.chatID, p.userID, p.provider, p.fullMessages, p.contextBudget)
 	s.maybeConsolidateAsync(p.chatID, p.userID, p.provider, p.fullMessages, p.contextBudget, p.agentID)
 	streamResult.Usage = totalUsage()
-	s.recordRunUsage(p.chatID, p.userID, streamResult.Usage, p.contextBudget/4)
+	s.recordRunUsage(p.chatID, p.userID, streamResult.Usage, p.contextLimitTokens())
 	return streamResult, nil
 }

@@ -35,6 +35,7 @@ import {
   createAdminPasswordReset,
   deleteAdminInvitation,
   deleteProviderKey,
+  getContextPolicy,
   getDailyQuota,
   deletePromptOverride,
   getModelPresets,
@@ -48,12 +49,14 @@ import {
   setModelPreset,
   setPromptOverride,
   setTitleGenerationPolicy,
+  setContextPolicy,
   setDailyQuota,
   setWebSearchConfig,
   updateAdminModel,
   updateAdminUserRole,
   upsertProviderKey,
   type CatalogModel,
+  type ContextPolicy,
   type DailyQuota,
   type ModelPreset,
   type PromptOverride,
@@ -106,6 +109,10 @@ export function AdminConsole() {
   const dailyQuota = useQuery({
     queryKey: ["admin", "daily-quota"],
     queryFn: getDailyQuota,
+  });
+  const contextPolicy = useQuery({
+    queryKey: ["admin", "context-policy"],
+    queryFn: getContextPolicy,
   });
 
   const isLoading =
@@ -348,8 +355,13 @@ export function AdminConsole() {
         </section>
       </TabsContent>
 
-      {/* ---- Behavior: prompts ---- */}
+      {/* ---- Behavior: context policy + prompts ---- */}
       <TabsContent value="behavior" className="mt-4 space-y-6">
+        <ContextPolicyCard
+          policy={contextPolicy.data}
+          isLoading={contextPolicy.isLoading}
+          onChanged={() => invalidate([["admin", "context-policy"]])}
+        />
         <PromptsCard
           prompts={prompts.data}
           isLoading={prompts.isLoading}
@@ -1254,6 +1266,83 @@ function PromptsCard({
 // ---------------------------------------------------------------------------
 // Global agents
 // ---------------------------------------------------------------------------
+
+function ContextPolicyCard({
+  policy,
+  isLoading,
+  onChanged,
+}: {
+  policy: ContextPolicy | undefined;
+  isLoading: boolean;
+  onChanged: () => void | Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = React.useState(80);
+  const [isSaving, setIsSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    if (policy) setDraft(policy.thresholdPct);
+  }, [policy?.thresholdPct]);
+
+  async function handleSave() {
+    if (!Number.isInteger(draft) || draft < 50 || draft > 95) {
+      toast.error(t("admin.contextPolicy.invalid"));
+      return;
+    }
+    setIsSaving(true);
+    try {
+      await setContextPolicy(draft);
+      toast.success(t("admin.contextPolicy.saved"));
+      await onChanged();
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("admin.contextPolicy.saveFailed"),
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-lg border p-4">
+      <div>
+        <h2 className="font-medium">{t("admin.contextPolicy.title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("admin.contextPolicy.description")}
+        </p>
+      </div>
+      {isLoading ? (
+        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
+      ) : (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-3">
+            <Label htmlFor="context-policy-threshold">
+              {t("admin.contextPolicy.thresholdLabel")}
+            </Label>
+            <input
+              id="context-policy-threshold"
+              type="range"
+              min={50}
+              max={95}
+              step={1}
+              value={draft}
+              onChange={(event) => setDraft(Number(event.target.value))}
+              className="w-56"
+            />
+            <span className="w-12 text-sm font-medium">{draft}%</span>
+            <Button
+              type="button"
+              disabled={isSaving}
+              onClick={() => void handleSave()}
+            >
+              {isSaving ? t("app.loading") : t("admin.contextPolicy.save")}
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
 
 function DailyQuotaCard({
   quota,

@@ -898,6 +898,15 @@
       "sourceDatabase": "Managed here (database setting).",
       "sourceEnv": "Coming from the DAILY_TOKEN_QUOTA environment variable ({tokens}). Saving here overrides it."
     },
+    "contextPolicy": {
+      "title": "Context compaction threshold",
+      "description": "Share of a model's context window at which older history is compacted during a run. Lower values compact earlier and leave more headroom for tool results and the response. Applies to new runs.",
+      "thresholdLabel": "Compact at",
+      "save": "Save",
+      "saved": "Context policy saved",
+      "saveFailed": "Failed to save context policy",
+      "invalid": "Enter a value between 50 and 95"
+    },
     "telegram": {
       "title": "Telegram (your plugin)",
       "description": "Talk to your main bot from Telegram: plain messages run in its main conversation, /tarea launches durable tasks, and finished tasks can notify here.",

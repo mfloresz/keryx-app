@@ -1130,13 +1130,15 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	extraUsage := &ai.Usage{}
 	params := chatRunParams{
-		chatID:        chatID,
-		userID:        userID,
-		model:         resolvedModel,
-		messages:      req.Messages,
-		fullMessages:  fullMessages,
-		contextBudget: contextBudgetFor(effectiveModelID),
-		systemPrompt:  systemPrompt,
+		chatID:              chatID,
+		userID:              userID,
+		model:               resolvedModel,
+		messages:            req.Messages,
+		fullMessages:        fullMessages,
+		contextBudget:       contextBudgetFor(effectiveModelID),
+		contextWindowTokens: contextWindowTokensFor(effectiveModelID),
+		compactionThreshold: s.compactionThreshold(),
+		systemPrompt:        systemPrompt,
 		tools: chatToolSet(chatToolOptions{
 			webSearchActive: webSearchActive,
 			fetchURL:        fetchActive,
@@ -1283,28 +1285,47 @@ func streamErrorCode(err error) string {
 
 // contextBudgetFor returns the character budget for a model's context window
 // (~4 chars per token), falling back to the package default when the catalog
-// lists no limit for the model.
+// lists no limit for the model. The budget reserves room for the response:
+// the model's MaxOutput when known, otherwise a tenth of the window, so a
+// prompt fitted to the budget never leaves zero tokens to answer with.
 func contextBudgetFor(modelID string) int {
-	lookup := func(mi ai.ModelInfo) int {
-		if mi.MaxContext > 0 {
-			return mi.MaxContext * 4
+	if mi, ok := lookupModelInfo(modelID); ok && mi.MaxContext > 0 {
+		reserve := mi.MaxOutput
+		if reserve <= 0 || reserve >= mi.MaxContext {
+			reserve = mi.MaxContext / 10
 		}
-		return ai.DefaultContextBudgetChars
+		return (mi.MaxContext - reserve) * 4
 	}
+	return ai.DefaultContextBudgetChars * 9 / 10
+}
+
+// contextWindowTokensFor returns the model's full context window in
+// tokens (no output reserve deducted), for usage display. Falls back to
+// the package default when the catalog lists no limit.
+func contextWindowTokensFor(modelID string) int {
+	if mi, ok := lookupModelInfo(modelID); ok && mi.MaxContext > 0 {
+		return mi.MaxContext
+	}
+	return ai.DefaultContextBudgetChars / 4
+}
+
+// lookupModelInfo finds a model's catalog entry, first within its
+// resolved provider, then across the whole catalog (model IDs are
+// globally unique).
+func lookupModelInfo(modelID string) (ai.ModelInfo, bool) {
 	if info, _, err := ai.ResolveModel(modelID); err == nil {
 		for _, mi := range info.Models {
 			if mi.ID == modelID {
-				return lookup(mi)
+				return mi, true
 			}
 		}
 	}
-	// Fallback: scan the whole catalog (model IDs are globally unique).
 	for _, mi := range ai.ModelCatalog() {
 		if mi.ID == modelID {
-			return lookup(mi)
+			return mi, true
 		}
 	}
-	return ai.DefaultContextBudgetChars
+	return ai.ModelInfo{}, false
 }
 
 // Title generation attempts: each model gets titleAttemptTimeout, and the

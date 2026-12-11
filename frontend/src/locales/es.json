@@ -898,6 +898,15 @@
       "sourceDatabase": "Gestionada aquí (ajuste en base de datos).",
       "sourceEnv": "Viene de la variable de entorno DAILY_TOKEN_QUOTA ({tokens}). Al guardar aquí dejarás de usarla."
     },
+    "contextPolicy": {
+      "title": "Umbral de compactación de contexto",
+      "description": "Fracción de la ventana de contexto de un modelo a partir de la cual el historial antiguo se compacta durante una ejecución. Valores bajos compactan antes y dejan más margen para resultados de herramientas y la respuesta. Se aplica a ejecuciones nuevas.",
+      "thresholdLabel": "Compactar al",
+      "save": "Guardar",
+      "saved": "Política de contexto guardada",
+      "saveFailed": "No se pudo guardar la política de contexto",
+      "invalid": "Introduce un valor entre 50 y 95"
+    },
     "telegram": {
       "title": "Telegram (tu plugin)",
       "description": "Habla con tu bot principal desde Telegram: los mensajes normales corren en su conversación principal, /tarea lanza tareas durables y las tareas terminadas pueden avisar aquí.",
