@@ -133,12 +133,17 @@ export const apiAuthAdapter: AuthAdapter = {
     return finalSession;
   },
 
-  async register(email, password, name) {
+  async register(email, password, name, setupToken) {
     invalidateSession();
     const response = await fetch("/api/auth/register", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password, name: name ?? "" }),
+      body: JSON.stringify({
+        email,
+        password,
+        name: name ?? "",
+        setupToken: setupToken ?? "",
+      }),
     });
 
     const payload = await response.json().catch(() => null);

@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as ActivityRouteImport } from './routes/activity'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as FavoritesRouteImport } from './routes/favorites'
+import { Route as InboxRouteImport } from './routes/inbox'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SkillsRouteImport } from './routes/skills'
 import { Route as AgentsIndexRouteImport } from './routes/agents.index'
@@ -44,6 +45,11 @@ const AdminRoute = AdminRouteImport.update({
 const FavoritesRoute = FavoritesRouteImport.update({
   id: '/favorites',
   path: '/favorites',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InboxRoute = InboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -112,6 +118,7 @@ export interface FileRoutesByFullPath {
   '/activity': typeof ActivityRoute
   '/admin': typeof AdminRoute
   '/favorites': typeof FavoritesRoute
+  '/inbox': typeof InboxRoute
   '/login': typeof LoginRoute
   '/skills': typeof SkillsRoute
   '/agents/$id': typeof AgentsIdRoute
@@ -130,6 +137,7 @@ export interface FileRoutesByTo {
   '/activity': typeof ActivityRoute
   '/admin': typeof AdminRoute
   '/favorites': typeof FavoritesRoute
+  '/inbox': typeof InboxRoute
   '/login': typeof LoginRoute
   '/skills': typeof SkillsRoute
   '/agents/$id': typeof AgentsIdRoute
@@ -149,6 +157,7 @@ export interface FileRoutesById {
   '/activity': typeof ActivityRoute
   '/admin': typeof AdminRoute
   '/favorites': typeof FavoritesRoute
+  '/inbox': typeof InboxRoute
   '/login': typeof LoginRoute
   '/skills': typeof SkillsRoute
   '/agents/$id': typeof AgentsIdRoute
@@ -169,6 +178,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/admin'
     | '/favorites'
+    | '/inbox'
     | '/login'
     | '/skills'
     | '/agents/$id'
@@ -187,6 +197,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/admin'
     | '/favorites'
+    | '/inbox'
     | '/login'
     | '/skills'
     | '/agents/$id'
@@ -205,6 +216,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/admin'
     | '/favorites'
+    | '/inbox'
     | '/login'
     | '/skills'
     | '/agents/$id'
@@ -224,6 +236,7 @@ export interface RootRouteChildren {
   ActivityRoute: typeof ActivityRoute
   AdminRoute: typeof AdminRoute
   FavoritesRoute: typeof FavoritesRoute
+  InboxRoute: typeof InboxRoute
   LoginRoute: typeof LoginRoute
   SkillsRoute: typeof SkillsRoute
   AgentsIdRoute: typeof AgentsIdRoute
@@ -266,6 +279,13 @@ declare module '@tanstack/react-router' {
       path: '/favorites'
       fullPath: '/favorites'
       preLoaderRoute: typeof FavoritesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/inbox': {
+      id: '/inbox'
+      path: '/inbox'
+      fullPath: '/inbox'
+      preLoaderRoute: typeof InboxRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -360,6 +380,7 @@ const rootRouteChildren: RootRouteChildren = {
   ActivityRoute: ActivityRoute,
   AdminRoute: AdminRoute,
   FavoritesRoute: FavoritesRoute,
+  InboxRoute: InboxRoute,
   LoginRoute: LoginRoute,
   SkillsRoute: SkillsRoute,
   AgentsIdRoute: AgentsIdRoute,

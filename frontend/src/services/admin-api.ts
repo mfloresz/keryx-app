@@ -67,16 +67,6 @@ export interface PromptOverride {
   updatedAt?: string;
 }
 
-export interface GlobalAgent {
-  id: string;
-  builtinId?: string;
-  name: string;
-  description?: string;
-  icon?: string;
-  systemPrompt: string;
-  source: "builtin" | "override" | "global_custom" | "user_custom";
-}
-
 const adminFetch = apiFetch;
 
 // ---- Users ----
@@ -209,40 +199,6 @@ export const deletePromptOverride = (key: string) =>
   );
 
 // ---- Global agents ----
-export const listAdminAgents = () =>
-  adminFetch("/api/admin/agents").then((r) => readJson<GlobalAgent[]>(r));
-
-export const createAdminAgent = (payload: {
-  name: string;
-  description?: string;
-  icon?: string;
-  systemPrompt: string;
-  builtinId?: string;
-}) =>
-  adminFetch("/api/admin/agents", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  }).then((r) => readJson<GlobalAgent>(r));
-
-export const updateAdminAgent = (
-  id: string,
-  payload: {
-    name: string;
-    description?: string;
-    icon?: string;
-    systemPrompt: string;
-  },
-) =>
-  adminFetch(`/api/admin/agents/${id}`, {
-    method: "PUT",
-    body: JSON.stringify(payload),
-  }).then((r) => readJson<GlobalAgent>(r));
-
-export const deleteAdminAgent = (id: string) =>
-  adminFetch(`/api/admin/agents/${id}`, { method: "DELETE" }).then((r) =>
-    readJson<Record<string, unknown>>(r),
-  );
-
 export interface DailyQuota {
   tokens: number;
   source: "database" | "environment";

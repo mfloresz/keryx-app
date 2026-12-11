@@ -91,6 +91,17 @@ export const apiChatRepository: ChatRepository = {
     );
   },
 
+  async regenerateTitle(chatId, language) {
+    return sanitizeChatMessages(
+      await readJson<ChatRecord>(
+        await apiFetch(`/api/chats/${chatId}/regenerate-title`, {
+          method: "POST",
+          body: JSON.stringify({ language }),
+        }),
+      ),
+    );
+  },
+
   async updateVisibility(chatId, visibility) {
     return sanitizeChatMessages(
       await readJson<ChatRecord>(

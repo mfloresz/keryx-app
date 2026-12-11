@@ -1259,6 +1259,7 @@ function TelegramPluginDialog({
   const [mainAgentId, setMainAgentId] = React.useState("");
   const [allowedIds, setAllowedIds] = React.useState("");
   const [notifyTasks, setNotifyTasks] = React.useState(true);
+  const [useMarkdownV2, setUseMarkdownV2] = React.useState(false);
   const [isSaving, setIsSaving] = React.useState(false);
 
   React.useEffect(() => {
@@ -1272,7 +1273,8 @@ function TelegramPluginDialog({
     setMainAgentId(config.mainAgentId ?? "");
     setAllowedIds((config.allowedIds ?? []).join(", "));
     setNotifyTasks(config.notifyTasks);
-  }, [open, config?.enabled, config?.mainAgentId, config?.notifyTasks]);
+    setUseMarkdownV2(config.useMarkdownV2 ?? false);
+  }, [open, config?.enabled, config?.mainAgentId, config?.notifyTasks, config?.useMarkdownV2]);
 
   async function handleSave() {
     const ids = allowedIds
@@ -1288,6 +1290,7 @@ function TelegramPluginDialog({
         allowedIds: ids,
         notifyChatId: ids[0] ?? 0,
         notifyTasks,
+        useMarkdownV2,
       });
       toast.success(t("admin.telegram.saved"));
       await onChanged();
@@ -1370,6 +1373,10 @@ function TelegramPluginDialog({
           <label className="flex items-center gap-2 text-sm">
             <Switch checked={notifyTasks} onCheckedChange={setNotifyTasks} />
             {t("admin.telegram.notifyTasks")}
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <Switch checked={useMarkdownV2} onCheckedChange={setUseMarkdownV2} />
+            {t("admin.telegram.useMarkdownV2")}
           </label>
           <Button
             type="button"

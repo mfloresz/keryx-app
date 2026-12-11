@@ -271,6 +271,13 @@ function SkillsGallery({ isAdmin }: { isAdmin: boolean }) {
                     {t("capabilities.skillShared")}
                   </span>
                 ) : null}
+                {skill.agentId ? (
+                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
+                    {t("capabilities.skillPrivate", {
+                      agent: skill.agentName || "?",
+                    })}
+                  </span>
+                ) : null}
               </div>
               <p className="line-clamp-2 text-sm text-muted-foreground">
                 {skill.description || t("capabilities.noDescription")}
@@ -812,13 +819,15 @@ function SkillDetailDialog({
               />
               {t("capabilities.enabled")}
             </label>
-            <label className="flex items-center gap-2 text-sm">
-              <Switch
-                checked={shared}
-                onCheckedChange={(next) => void handleSharedToggle(next)}
-              />
-              {t("capabilities.sharedSkill")}
-            </label>
+            {!skill.agentId ? (
+              <label className="flex items-center gap-2 text-sm">
+                <Switch
+                  checked={shared}
+                  onCheckedChange={(next) => void handleSharedToggle(next)}
+                />
+                {t("capabilities.sharedSkill")}
+              </label>
+            ) : null}
           </div>
         ) : null}
         {canEdit ? (

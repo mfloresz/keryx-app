@@ -264,9 +264,9 @@ export function AgentPanelBody({
 
           <AgentTasksSection agentId={agent.id} />
 
-          {agent.source === "user_custom" ? (
-            <AgentAutomationsSection agentId={agent.id} />
-          ) : null}
+          {/* Every agent in the panel belongs to the caller (principal
+              included), so automations always apply. */}
+          <AgentAutomationsSection agentId={agent.id} />
         </div>
       </ScrollArea>
 

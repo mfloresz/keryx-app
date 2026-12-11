@@ -140,7 +140,7 @@ func TestLoadSkillToolExec(t *testing.T) {
 	other := testUser(t, env, "load-other@example.com")
 
 	// Unknown name.
-	out, err := env.server.execLoadSkillTool(owner.User.ID, []byte(`{"name":"nope"}`))
+	out, err := env.server.execLoadSkillTool(owner.User.ID, "", []byte(`{"name":"nope"}`))
 	if err != nil {
 		t.Fatalf("exec load_skill: %v", err)
 	}
@@ -152,7 +152,7 @@ func TestLoadSkillToolExec(t *testing.T) {
 	if _, err := env.store.CreateSkill(&store.Skill{OwnerID: owner.User.ID, Name: "off-skill", Instructions: "hidden", Enabled: false}); err != nil {
 		t.Fatalf("create skill: %v", err)
 	}
-	out, err = env.server.execLoadSkillTool(owner.User.ID, []byte(`{"name":"off-skill"}`))
+	out, err = env.server.execLoadSkillTool(owner.User.ID, "", []byte(`{"name":"off-skill"}`))
 	if err != nil {
 		t.Fatalf("exec load_skill: %v", err)
 	}
@@ -164,7 +164,7 @@ func TestLoadSkillToolExec(t *testing.T) {
 	if _, err := env.store.CreateSkill(&store.Skill{OwnerID: owner.User.ID, Name: "on-skill", Instructions: "# Do this", Enabled: true}); err != nil {
 		t.Fatalf("create skill: %v", err)
 	}
-	out, err = env.server.execLoadSkillTool(owner.User.ID, []byte(`{"name":"on-skill"}`))
+	out, err = env.server.execLoadSkillTool(owner.User.ID, "", []byte(`{"name":"on-skill"}`))
 	if err != nil {
 		t.Fatalf("exec load_skill: %v", err)
 	}
@@ -172,7 +172,7 @@ func TestLoadSkillToolExec(t *testing.T) {
 		t.Fatalf("expected instructions, got %q", out)
 	}
 	// Another user cannot load the owner's private skill...
-	out, err = env.server.execLoadSkillTool(other.User.ID, []byte(`{"name":"on-skill"}`))
+	out, err = env.server.execLoadSkillTool(other.User.ID, "", []byte(`{"name":"on-skill"}`))
 	if err != nil || out != "Skill not found." {
 		t.Fatalf("other user loading private skill = %q, %v", out, err)
 	}
@@ -185,11 +185,11 @@ func TestLoadSkillToolExec(t *testing.T) {
 	if err := env.store.SetSkillActivationForUser(other.User.ID, shared.ID, false); err != nil {
 		t.Fatalf("other deactivates shared skill: %v", err)
 	}
-	out, _ = env.server.execLoadSkillTool(other.User.ID, []byte(`{"name":"shared-skill"}`))
+	out, _ = env.server.execLoadSkillTool(other.User.ID, "", []byte(`{"name":"shared-skill"}`))
 	if out != "Skill not found." {
 		t.Fatalf("deactivated-by-user skill load = %q, want not found", out)
 	}
-	out, _ = env.server.execLoadSkillTool(owner.User.ID, []byte(`{"name":"shared-skill"}`))
+	out, _ = env.server.execLoadSkillTool(owner.User.ID, "", []byte(`{"name":"shared-skill"}`))
 	if out != "# Shared" {
 		t.Fatalf("owner loading shared skill = %q", out)
 	}
@@ -255,7 +255,7 @@ func TestAdminImportSkillBundle(t *testing.T) {
 		t.Fatalf("bundled files = %+v", files)
 	}
 	// The bundled file is loadable through the load_skill tool path.
-	out, err := env.server.execLoadSkillTool(admin.User.ID, []byte(`{"name":"feynman","path":"references/examples.md"}`))
+	out, err := env.server.execLoadSkillTool(admin.User.ID, "", []byte(`{"name":"feynman","path":"references/examples.md"}`))
 	if err != nil || out != "# Example" {
 		t.Fatalf("load_skill path = %q, %v", out, err)
 	}

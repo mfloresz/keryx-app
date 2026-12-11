@@ -1,13 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  BotIcon,
   CopyIcon,
   KeyRoundIcon,
-  PencilIcon,
-  PlusIcon,
   RefreshCwIcon,
   SaveIcon,
-  Trash2Icon,
 } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
@@ -35,10 +31,8 @@ import { Switch } from "#/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { useI18n } from "#/i18n";
 import {
-  createAdminAgent,
   createAdminInvitation,
   createAdminPasswordReset,
-  deleteAdminAgent,
   deleteAdminInvitation,
   deleteProviderKey,
   getDailyQuota,
@@ -47,7 +41,6 @@ import {
   getPromptOverrides,
   getTitleGenerationPolicy,
   getWebSearchConfig,
-  listAdminAgents,
   listAdminInvitations,
   listAdminModels,
   listAdminUsers,
@@ -57,13 +50,11 @@ import {
   setTitleGenerationPolicy,
   setDailyQuota,
   setWebSearchConfig,
-  updateAdminAgent,
   updateAdminModel,
   updateAdminUserRole,
   upsertProviderKey,
   type CatalogModel,
   type DailyQuota,
-  type GlobalAgent,
   type ModelPreset,
   type PromptOverride,
   type ProviderKey,
@@ -115,10 +106,6 @@ export function AdminConsole() {
   const dailyQuota = useQuery({
     queryKey: ["admin", "daily-quota"],
     queryFn: getDailyQuota,
-  });
-  const globalAgents = useQuery({
-    queryKey: ["admin", "agents"],
-    queryFn: listAdminAgents,
   });
 
   const isLoading =
@@ -361,17 +348,12 @@ export function AdminConsole() {
         </section>
       </TabsContent>
 
-      {/* ---- Behavior: prompts + global agents ---- */}
+      {/* ---- Behavior: prompts ---- */}
       <TabsContent value="behavior" className="mt-4 space-y-6">
         <PromptsCard
           prompts={prompts.data}
           isLoading={prompts.isLoading}
           onChanged={() => invalidate([["admin", "prompts"]])}
-        />
-        <GlobalAgentsCard
-          agents={globalAgents.data ?? []}
-          isLoading={globalAgents.isLoading}
-          onChanged={() => invalidate([["admin", "agents"]])}
         />
       </TabsContent>
     </Tabs>
@@ -1226,257 +1208,6 @@ function PromptsCard({
 // Global agents
 // ---------------------------------------------------------------------------
 
-function GlobalAgentsCard({
-  agents,
-  isLoading,
-  onChanged,
-}: {
-  agents: GlobalAgent[];
-  isLoading: boolean;
-  onChanged: () => Promise<unknown>;
-}) {
-  const { t } = useI18n();
-  const [editing, setEditing] = React.useState<GlobalAgent | null>(null);
-  const [creating, setCreating] = React.useState(false);
-  const [deleteTarget, setDeleteTarget] = React.useState<GlobalAgent | null>(
-    null,
-  );
-
-  return (
-    <section className="space-y-3">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h2 className="font-medium">{t("admin.agents.title")}</h2>
-          <p className="text-sm text-muted-foreground">
-            {t("admin.agents.description")}
-          </p>
-        </div>
-        <Button onClick={() => setCreating(true)}>
-          <PlusIcon className="mr-2 size-4" />
-          {t("admin.agents.create")}
-        </Button>
-      </div>
-
-      {isLoading ? (
-        <p className="text-sm text-muted-foreground">{t("app.loading")}</p>
-      ) : agents.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          {t("admin.agents.empty")}
-        </p>
-      ) : (
-        <div className="divide-y rounded-lg border">
-          {agents.map((agent) => (
-            <div
-              key={agent.id + ":" + agent.source}
-              className="flex items-center justify-between gap-4 px-4 py-3"
-            >
-              <div className="flex min-w-0 items-center gap-2">
-                <BotIcon className="size-4 shrink-0 text-muted-foreground" />
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">{agent.name}</p>
-                  {agent.description ? (
-                    <p className="truncate text-xs text-muted-foreground">
-                      {agent.description}
-                    </p>
-                  ) : null}
-                </div>
-                <span className="shrink-0 text-[11px] text-muted-foreground">
-                  {agent.source === "builtin"
-                    ? t("agents.byCatalog")
-                    : agent.source === "user_custom"
-                      ? t("agents.byMe")
-                      : t("agents.byGlobal")}
-                </span>
-              </div>
-              <div className="flex shrink-0 gap-1">
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("admin.agents.edit")}
-                  onClick={() => setEditing(agent)}
-                >
-                  <PencilIcon />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t("admin.agents.delete")}
-                  className="text-destructive"
-                  onClick={() => setDeleteTarget(agent)}
-                >
-                  <Trash2Icon />
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <GlobalAgentDialog
-        open={creating || editing !== null}
-        agent={editing}
-        onOpenChange={(open) => {
-          if (!open) {
-            setCreating(false);
-            setEditing(null);
-          }
-        }}
-        onSaved={async () => {
-          setCreating(false);
-          setEditing(null);
-          await onChanged();
-        }}
-      />
-
-      <ConfirmDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
-        title={t("admin.agents.delete")}
-        description={deleteTarget?.name}
-        confirmLabel={t("app.delete")}
-        destructive
-        onConfirm={async () => {
-          const target = deleteTarget;
-          setDeleteTarget(null);
-          if (!target) return;
-          try {
-            await deleteAdminAgent(target.id);
-            await onChanged();
-          } catch (err) {
-            toast.error(
-              err instanceof Error ? err.message : t("admin.shared.loadError"),
-            );
-          }
-        }}
-      />
-    </section>
-  );
-}
-
-function GlobalAgentDialog({
-  open,
-  agent,
-  onOpenChange,
-  onSaved,
-}: {
-  open: boolean;
-  agent: GlobalAgent | null;
-  onOpenChange: (open: boolean) => void;
-  onSaved: () => Promise<unknown>;
-}) {
-  const { t } = useI18n();
-  const [name, setName] = React.useState("");
-  const [description, setDescription] = React.useState("");
-  const [icon, setIcon] = React.useState("");
-  const [systemPrompt, setSystemPrompt] = React.useState("");
-  const [isSaving, setIsSaving] = React.useState(false);
-
-  React.useEffect(() => {
-    if (!open) return;
-    setName(agent?.name ?? "");
-    setDescription(agent?.description ?? "");
-    setIcon(agent?.icon ?? "");
-    setSystemPrompt(agent?.systemPrompt ?? "");
-  }, [open, agent]);
-
-  async function handleSave() {
-    if (!name.trim() || !systemPrompt.trim()) return;
-    setIsSaving(true);
-    try {
-      if (agent) {
-        await updateAdminAgent(agent.id, {
-          name: name.trim(),
-          description: description.trim(),
-          icon: icon.trim(),
-          systemPrompt,
-        });
-      } else {
-        await createAdminAgent({
-          name: name.trim(),
-          description: description.trim(),
-          icon: icon.trim(),
-          systemPrompt,
-        });
-      }
-      await onSaved();
-      toast.success(t("app.save"));
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : t("admin.shared.loadError"),
-      );
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>
-            {agent ? t("admin.agents.edit") : t("admin.agents.create")}
-          </DialogTitle>
-        </DialogHeader>
-        <div className="space-y-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="agent-name">{t("admin.agents.nameLabel")}</Label>
-            <Input
-              id="agent-name"
-              maxLength={80}
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="agent-desc">
-              {t("admin.agents.descriptionLabel")}
-            </Label>
-            <Input
-              id="agent-desc"
-              maxLength={300}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="agent-icon">{t("admin.agents.iconLabel")}</Label>
-            <Input
-              id="agent-icon"
-              maxLength={40}
-              value={icon}
-              onChange={(event) => setIcon(event.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="agent-prompt">
-              {t("admin.agents.promptLabel")}
-            </Label>
-            <textarea
-              id="agent-prompt"
-              value={systemPrompt}
-              onChange={(event) => setSystemPrompt(event.target.value)}
-              rows={8}
-              className="w-full resize-y rounded-md border border-input bg-transparent p-3 font-mono text-xs shadow-sm focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-            />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            {t("app.cancel")}
-          </Button>
-          <Button
-            disabled={isSaving || !name.trim() || !systemPrompt.trim()}
-            onClick={() => void handleSave()}
-          >
-            {t("app.save")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-/** Daily token quota card (connections tab): persisted setting with env fallback. */
 function DailyQuotaCard({
   quota,
   isLoading,

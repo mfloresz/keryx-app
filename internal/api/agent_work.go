@@ -34,6 +34,21 @@ type workRun struct {
 	// unless allowWrite and never include destructive MCP tools.
 	interactive bool
 	depth       int
+	// consult strips state-changing tools (delegated question runs).
+	consult bool
+	// timeoutMinutes caps this run (0 = default task timeout).
+	timeoutMinutes int
+	// originChannel is where the requesting turn came from ("web",
+	// "telegram", "" for system runs); turnKind is "user" for a direct
+	// user turn executed through the work machinery (Telegram) and
+	// "work" otherwise. Scheduling eligibility keys off these.
+	originChannel string
+	turnKind      string
+	// runKind is the durable task kind when running as a task ("", for
+	// direct turns). Eligibility checks distinguish unattended runs.
+	runKind string
+	// parentApprovalMode flows down from the delegating run.
+	parentApprovalMode string
 }
 
 func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamResult, string, error) {
@@ -56,10 +71,15 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	}
 
 	systemPrompt := ag.SystemPrompt
-	systemPrompt += renderSkillSections(s.resolveAgentSkills(w.ownerID, ag.Skills), skillHeaderBound)
+	// The agent's allowlist (private + assigned panel skills) gates preload,
+	// discovery and load_skill for durable runs too (delegated children
+	// inherit this path with their own allowlist).
+	allowedSkills := s.agentAllowedSkills(w.ownerID, ag)
+	systemPrompt += renderSkillSections(allowedSkills, skillHeaderBound)
 	agentKnowledge := s.loadAgentKnowledge(ag.Knowledge, w.ownerID)
 	systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
 	systemPrompt += s.Store.UserMemoryPromptSection(w.ownerID, ag.ID)
+	systemPrompt += s.agentLogPromptSection(w.ownerID, ag.ID)
 	webSearchActive, braveAPIKey := s.webSearchAvailabilityFor(ag.Tools)
 	fetchActive := webSearchActive || slices.Contains(ag.Tools, store.AgentToolFetchURL)
 	if webSearchActive {
@@ -76,16 +96,23 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 			project = p
 		}
 	}
-	skills, serr := s.Store.ListEnabledSkillsForUser(w.ownerID)
-	if serr != nil {
-		skills = nil
-	}
+	skills := allowedSkills
 	if len(skills) > 0 {
 		systemPrompt += s.buildSkillsPromptWithResources(skills)
 	}
 	delegateActive := agentToolAllowed(store.AgentToolDelegate, ag.Tools)
 	if delegateActive {
 		systemPrompt += s.buildDelegationPrompt(w.ownerID)
+	}
+	// Durable runs carry the same trigger tools (an automation run may
+	// set up follow-up routines of its own).
+	systemPrompt += buildTriggerPromptSection()
+	systemPrompt += buildThreadPromptSection()
+	if tgCfg, tgErr := s.Store.GetTelegramConfigForUser(w.ownerID); tgErr == nil {
+		systemPrompt += buildTelegramPromptSection(tgCfg)
+	}
+	if ag.IsPrincipal {
+		systemPrompt += buildChiefPromptSection()
 	}
 	if strings.TrimSpace(w.outputSchema) != "" {
 		systemPrompt += "\n\n### Output format\nReply with ONLY a JSON value matching this JSON Schema, no prose before or after:\n" + w.outputSchema
@@ -108,10 +135,13 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	}
 	assistantMessageID := generateID()
 	mode := approvalModeOf(ag)
+	if w.parentApprovalMode != "" {
+		mode = strongerApprovalMode(w.parentApprovalMode, mode)
+	}
 	includeDestructive := w.interactive && mode != "auto"
 	// Agent/automation work has no composer selection: nil keeps every
 	// enabled server (the agent's own configuration is its opt-in).
-	mcpDefs, mcpRefs := s.mcpToolSet(ctx, w.ownerID, includeDestructive, nil)
+	mcpDefs, mcpRefs := s.mcpToolSet(ctx, w.ownerID, includeDestructive, agentMcpScope(ag, nil))
 	if len(mcpDefs) > 0 {
 		systemPrompt += buildMcpSystemPrompt()
 		systemPrompt += s.mcpServerInstructionsSection(w.ownerID, mcpRefs)
@@ -133,19 +163,30 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 			remember:        true,
 			project:         project != nil,
 			loadSkill:       len(skills) > 0,
+			createBot:       ag.IsPrincipal,
+			triggers:        true,
+			infoTools:       true,
+			waits:           true,
+			threadTools:     true,
+			chiefTools:      ag.IsPrincipal,
+			inboxTools:      true,
 			agentTools:      ag.Tools,
 			mcpDefs:         mcpDefs,
 		}),
 		temperature:    ag.Temperature,
 		maxSteps:       taskStepsFor(ag),
-		timeout:        taskRunTimeout,
+		timeout:        taskTimeoutFor(w.timeoutMinutes),
 		responseSchema: w.outputSchema,
 		mcpRefs:        mcpRefs,
 		extraUsage:     &ai.Usage{},
 		knowledgeFiles: agentKnowledge,
 		agentID:        ag.ID,
+		approvalMode:   mode,
 		projectID:      chat.ProjectID,
 		delegateDepth:  w.depth,
+		originChannel:  w.originChannel,
+		turnKind:       w.turnKind,
+		runKind:        w.runKind,
 		steerDrain: func() []string {
 			return s.drainSteer(chatID)
 		},
@@ -157,6 +198,9 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 		userMessageID:      w.userMessageID,
 		assistantMessageID: assistantMessageID,
 		titleChat:          nil,
+	}
+	if w.consult {
+		params.tools = filterConsultTools(params.tools)
 	}
 	if w.interactive && mode == "ask" && !w.allowWrite {
 		params.approvalHook = func(active *activeStream) ai.ToolApprovalFunc {
@@ -175,6 +219,13 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 // no step cap (deep research can need 100+ turns), so time is the bound
 // together with the daily token quota.
 const taskRunTimeout = 2 * time.Hour
+
+func taskTimeoutFor(minutes int) time.Duration {
+	if minutes > 0 {
+		return time.Duration(minutes) * time.Minute
+	}
+	return taskRunTimeout
+}
 
 // approvalModeOf resolves an agent's approval mode ("" = ask).
 func approvalModeOf(ag *store.Agent) string {
@@ -230,6 +281,26 @@ func (s *Server) persistTaskUserMessage(chatID, text string) (string, error) {
 	msg := map[string]any{
 		"id":        id,
 		"role":      "user",
+		"createdAt": time.Now().UTC().Format(time.RFC3339),
+		"parts":     []any{map[string]any{"type": "text", "text": text}},
+	}
+	if err := s.Store.UpsertChatMessage(chatID, msg); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// persistAssistantTextMessage appends a plain assistant text message
+// to a chat: the visible surface for system-originated lines that are
+// NOT user input (automation reports in the source chat, delegated
+// settlements that could not wake the parent, wait-fired notices) —
+// OpenMausBot's bot/text lines. The agent's own next turn sees it in
+// history as prior assistant output.
+func (s *Server) persistAssistantTextMessage(chatID, text string) (string, error) {
+	id := generateID()
+	msg := map[string]any{
+		"id":        id,
+		"role":      "assistant",
 		"createdAt": time.Now().UTC().Format(time.RFC3339),
 		"parts":     []any{map[string]any{"type": "text", "text": text}},
 	}

@@ -35,7 +35,7 @@ func TestExecDelegateTool(t *testing.T) {
 	child, err := env.store.CreateAgent(&store.Agent{
 		Name:         "Kid",
 		SystemPrompt: "Be a kid.",
-	}, u.User.ID, "")
+	}, u.User.ID)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestExecDelegateTool(t *testing.T) {
 		ModelID:      "lmstudio/local-model",
 		Temperature:  &temp,
 		MaxSteps:     3,
-	}, u.User.ID, "")
+	}, u.User.ID)
 	if err != nil {
 		t.Fatalf("create gen agent: %v", err)
 	}
@@ -141,11 +141,11 @@ func TestDelegatedTaskWakesIdleParent(t *testing.T) {
 	env := newAPITestEnv(t)
 	u := testUser(t, env, "wake-idle@example.com")
 
-	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID, "")
+	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID)
 	if err != nil {
 		t.Fatalf("create parent agent: %v", err)
 	}
-	child, err := env.store.CreateAgent(&store.Agent{Name: "Kid", SystemPrompt: "Be a kid."}, u.User.ID, "")
+	child, err := env.store.CreateAgent(&store.Agent{Name: "Kid", SystemPrompt: "Be a kid."}, u.User.ID)
 	if err != nil {
 		t.Fatalf("create child agent: %v", err)
 	}
@@ -198,11 +198,11 @@ func TestDelegatedTaskSteersActiveParent(t *testing.T) {
 	env := newAPITestEnv(t)
 	u := testUser(t, env, "wake-steer@example.com")
 
-	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID, "")
+	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID)
 	if err != nil {
 		t.Fatalf("create parent agent: %v", err)
 	}
-	child, err := env.store.CreateAgent(&store.Agent{Name: "Kid", SystemPrompt: "Be a kid."}, u.User.ID, "")
+	child, err := env.store.CreateAgent(&store.Agent{Name: "Kid", SystemPrompt: "Be a kid."}, u.User.ID)
 	if err != nil {
 		t.Fatalf("create child agent: %v", err)
 	}
@@ -266,7 +266,7 @@ func TestWakeParentCoalescesPendingFollowup(t *testing.T) {
 	env := newAPITestEnv(t)
 	u := testUser(t, env, "wake-coalesce@example.com")
 
-	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID, "")
+	parent, err := env.store.CreateAgent(&store.Agent{Name: "Boss", SystemPrompt: "Coordinate."}, u.User.ID)
 	if err != nil {
 		t.Fatalf("create parent agent: %v", err)
 	}
@@ -319,12 +319,22 @@ func TestWakeParentCoalescesPendingFollowup(t *testing.T) {
 		t.Fatalf("expected exactly the pre-existing follow-up, got %d", followups)
 	}
 
+	// New semantics: the settlement is appended to the pending
+	// follow-up's prompt (ephemeral wake), never persisted as a user
+	// message in the parent chat.
+	pendingAfter, err := env.store.GetTask(pending.ID, u.User.ID)
+	if err != nil {
+		t.Fatalf("get pending follow-up: %v", err)
+	}
+	if !strings.Contains(pendingAfter.TaskPrompt, "[Delegated task childtask1234567 by Kid") {
+		t.Fatalf("settlement not appended to follow-up prompt: %q", pendingAfter.TaskPrompt)
+	}
 	parentAfter, err := env.store.GetChat(parentChat.ID, u.User.ID)
 	if err != nil {
 		t.Fatalf("get parent chat: %v", err)
 	}
-	if !strings.Contains(string(parentAfter.Messages), "[Delegated task childtask1234567 by Kid") {
-		t.Fatalf("settlement not persisted: %s", parentAfter.Messages)
+	if strings.Contains(string(parentAfter.Messages), "[Delegated task childtask1234567 by Kid") {
+		t.Fatalf("settlement persisted as fake user message: %s", parentAfter.Messages)
 	}
 }
 

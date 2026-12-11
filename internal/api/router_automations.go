@@ -47,6 +47,46 @@ func (s *Server) schedulerTick() {
 	for _, auto := range due {
 		s.runAutomationSafely(auto)
 	}
+	// Delayed check-back tasks whose time has come.
+	if delayed, dErr := s.Store.ListDueDelayedTasks(time.Now()); dErr == nil {
+		for _, t := range delayed {
+			s.enqueueTask(t.ID)
+		}
+	}
+	s.evaluateWaits()
+	s.assignReadyBoardItems()
+}
+
+// seedAutomationNextRun initializes next_run from now for a freshly
+// created/resumed automation (store has no dedicated setter;
+// MarkAutomationRan initializes the runtime bookkeeping).
+func (s *Server) seedAutomationNextRun(auto store.Automation) {
+	schedule, pErr := store.ParseSchedule(auto.Schedule)
+	if pErr != nil {
+		return
+	}
+	next := schedule.Next(time.Now())
+	if next.IsZero() {
+		return // one-shot already due/past: nothing to seed
+	}
+	if mErr := s.Store.MarkAutomationRan(auto.ID, true, next); mErr != nil {
+		slog.Warn("failed to seed automation next_run", "automation", auto.ID, "error", mErr)
+	}
+}
+
+// launchAutomationRun fires one unattended "manual" run in the background
+// (shared by the trigger endpoint and the trigger tool's run_now action).
+func (s *Server) launchAutomationRun(auto store.Automation) {
+	go func() {
+		recorded := &atomic.Bool{}
+		defer func() {
+			if p := recover(); p != nil {
+				slog.Error("manual automation run panicked", "automation", auto.ID, "panic", p)
+				s.recordAutomationOutcomeSafely(recorded, auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
+			}
+		}()
+		s.runAutomationOnce(auto, "manual", recorded)
+	}()
 }
 
 func (s *Server) runAutomationSafely(auto store.Automation) {
@@ -111,15 +151,25 @@ func (s *Server) handleListAutomations(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	var req struct {
-		AgentID         string `json:"agentId"`
-		TaskPrompt      string `json:"taskPrompt"`
-		Schedule        string `json:"schedule"`
-		WebhookOutURL   string `json:"webhookOutUrl"`
-		OutputSchema    string `json:"outputSchema"`
-		AllowWriteTools bool   `json:"allowWriteTools"`
+		AgentID          string `json:"agentId"`
+		Name             string `json:"name"`
+		TaskPrompt       string `json:"taskPrompt"`
+		Schedule         string `json:"schedule"`
+		Checks           string `json:"checks"`
+		Overlap          string `json:"overlap"`
+		TimeoutMinutes   int    `json:"timeoutMinutes"`
+		SameConversation bool   `json:"sameConversation"`
+		Delivery         string `json:"delivery"`
+		WebhookOutURL    string `json:"webhookOutUrl"`
+		OutputSchema     string `json:"outputSchema"`
+		AllowWriteTools  bool   `json:"allowWriteTools"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if strings.Contains(req.Delivery, "telegram") && !s.telegramDeliveryAvailable(userID) {
+		errorResponse(w, "Telegram is not linked for this account", http.StatusBadRequest)
 		return
 	}
 	// The agent must be visible to the owner (same rule as chat streams).
@@ -129,26 +179,24 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 	}
 
 	auto, err := s.Store.CreateAutomation(&store.Automation{
-		AgentID:         req.AgentID,
-		TaskPrompt:      req.TaskPrompt,
-		Schedule:        req.Schedule,
-		WebhookOutURL:   req.WebhookOutURL,
-		OutputSchema:    req.OutputSchema,
-		AllowWriteTools: req.AllowWriteTools,
+		AgentID:          req.AgentID,
+		Name:             req.Name,
+		TaskPrompt:       req.TaskPrompt,
+		Schedule:         req.Schedule,
+		Checks:           req.Checks,
+		Overlap:          req.Overlap,
+		TimeoutMinutes:   req.TimeoutMinutes,
+		SameConversation: req.SameConversation,
+		Delivery:         req.Delivery,
+		WebhookOutURL:    req.WebhookOutURL,
+		OutputSchema:     req.OutputSchema,
+		AllowWriteTools:  req.AllowWriteTools,
 	}, userID)
 	if err != nil {
 		automationErrorResponse(w, err, "Failed to create automation")
 		return
 	}
-	// Seed next_run so the scheduler picks the automation up (store has no
-	// dedicated setter; MarkAutomationRan(true, ...) initializes the runtime
-	// bookkeeping without counting a failure).
-	schedule, pErr := store.ParseSchedule(auto.Schedule)
-	if pErr == nil {
-		if mErr := s.Store.MarkAutomationRan(auto.ID, true, schedule.Next(time.Now())); mErr != nil {
-			slog.Warn("failed to seed automation next_run", "automation", auto.ID, "error", mErr)
-		}
-	}
+	s.seedAutomationNextRun(*auto)
 	auditLog(r, "automation.create", auto.ID, "owner", userID)
 	jsonResponse(w, s.automationResponse(*auto), http.StatusCreated)
 }
@@ -165,13 +213,19 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 
 	// Runtime fields (lastRun/nextRun/chatId) only change via the server.
 	var req struct {
-		AgentID         *string `json:"agentId"`
-		TaskPrompt      *string `json:"taskPrompt"`
-		Schedule        *string `json:"schedule"`
-		WebhookOutURL   *string `json:"webhookOutUrl"`
-		OutputSchema    *string `json:"outputSchema"`
-		AllowWriteTools *bool   `json:"allowWriteTools"`
-		Enabled         *bool   `json:"enabled"`
+		AgentID          *string `json:"agentId"`
+		Name             *string `json:"name"`
+		Checks           *string `json:"checks"`
+		Overlap          *string `json:"overlap"`
+		TimeoutMinutes   *int    `json:"timeoutMinutes"`
+		SameConversation *bool   `json:"sameConversation"`
+		Delivery         *string `json:"delivery"`
+		TaskPrompt       *string `json:"taskPrompt"`
+		Schedule         *string `json:"schedule"`
+		WebhookOutURL    *string `json:"webhookOutUrl"`
+		OutputSchema     *string `json:"outputSchema"`
+		AllowWriteTools  *bool   `json:"allowWriteTools"`
+		Enabled          *bool   `json:"enabled"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -185,6 +239,24 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		next.AgentID = *req.AgentID
+	}
+	if req.Name != nil {
+		next.Name = *req.Name
+	}
+	if req.Checks != nil {
+		next.Checks = *req.Checks
+	}
+	if req.Overlap != nil {
+		next.Overlap = *req.Overlap
+	}
+	if req.TimeoutMinutes != nil {
+		next.TimeoutMinutes = *req.TimeoutMinutes
+	}
+	if req.SameConversation != nil {
+		next.SameConversation = *req.SameConversation
+	}
+	if req.Delivery != nil {
+		next.Delivery = *req.Delivery
 	}
 	if req.TaskPrompt != nil {
 		next.TaskPrompt = *req.TaskPrompt
@@ -204,6 +276,10 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 	if req.Enabled != nil {
 		next.Enabled = *req.Enabled
 	}
+	if strings.Contains(next.Delivery, "telegram") && !s.telegramDeliveryAvailable(userID) {
+		errorResponse(w, "Telegram is not linked for this account", http.StatusBadRequest)
+		return
+	}
 
 	updated, err := s.Store.UpdateAutomation(id, userID, &next)
 	if err != nil {
@@ -212,11 +288,7 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 	}
 	// A schedule change re-seeds next_run from now.
 	if req.Schedule != nil {
-		if schedule, pErr := store.ParseSchedule(updated.Schedule); pErr == nil {
-			if mErr := s.Store.MarkAutomationRan(updated.ID, true, schedule.Next(time.Now())); mErr != nil {
-				slog.Warn("failed to re-seed automation next_run", "automation", updated.ID, "error", mErr)
-			}
-		}
+		s.seedAutomationNextRun(*updated)
 	}
 	auditLog(r, "automation.update", id, "owner", userID)
 	jsonResponse(w, s.automationResponse(*updated), http.StatusOK)
@@ -244,16 +316,7 @@ func (s *Server) handleTriggerAutomation(w http.ResponseWriter, r *http.Request)
 		errorResponse(w, "Automation not found", http.StatusNotFound)
 		return
 	}
-	go func() {
-		recorded := &atomic.Bool{}
-		defer func() {
-			if p := recover(); p != nil {
-				slog.Error("manual automation run panicked", "automation", auto.ID, "panic", p)
-				s.recordAutomationOutcomeSafely(recorded, *auto, false, "automation run panicked", "", 0, nextRunAfter(auto.Schedule, time.Now()))
-			}
-		}()
-		s.runAutomationOnce(*auto, "manual", recorded)
-	}()
+	s.launchAutomationRun(*auto)
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
 
@@ -311,6 +374,13 @@ func (s *Server) automationModelID(chat *store.ChatRecord) (string, bool) {
 // nextRunAfter parses the schedule and returns the next run strictly after
 // `after`. An unparseable stored schedule backs off by a week (the store
 // validates schedules on create/update, so this is defensive only).
+func automationTimeoutOf(auto *store.Automation) int {
+	if auto == nil {
+		return 0
+	}
+	return auto.TimeoutMinutes
+}
+
 func nextRunAfter(spec string, after time.Time) time.Time {
 	if sc, err := store.ParseSchedule(spec); err == nil {
 		return sc.Next(after)
@@ -350,7 +420,102 @@ func truncateRunes(s string, max int) string {
 // runAutomationOnce executes one run. outcomeRecorded guards the run
 // outcome against double-recording (normal path + panic handler); nil
 // disables the guard.
+// automationChecksTriggered evaluates the automation's pre-AI checks:
+// with no last run it always triggers; otherwise any check with new
+// evidence since the last run triggers.
+func (s *Server) automationChecksTriggered(auto store.Automation) bool {
+	if strings.TrimSpace(auto.Checks) == "" {
+		return true
+	}
+	var since time.Time
+	if auto.LastRun != "" {
+		since, _ = time.Parse(time.RFC3339, auto.LastRun)
+	}
+	if since.IsZero() {
+		return true
+	}
+	parseCreated := func(raw string) time.Time {
+		for _, layout := range []string{time.RFC3339, "2006-01-02 15:04:05.000Z0700", "2006-01-02 15:04:05Z07:00", "2006-01-02 15:04:05.000Z07:00"} {
+			if t, err := time.Parse(layout, raw); err == nil {
+				return t
+			}
+		}
+		return time.Time{}
+	}
+	for _, ck := range strings.Split(auto.Checks, ",") {
+		switch strings.TrimSpace(ck) {
+		case "notifications":
+			if items, err := s.Store.ListNotifications(auto.OwnerID, store.NotificationToUser, "", false, 50); err == nil {
+				for _, n := range items {
+					if ct := parseCreated(n.CreatedAt); ct.After(since) {
+						return true
+					}
+				}
+			}
+		case "proposals":
+			// Any pending skill proposal (any agent of the user) is new evidence.
+			if agents, err := s.Store.ListEffectiveAgents(auto.OwnerID); err == nil {
+				for _, ag := range agents {
+					if pending, perr := s.Store.ListSkillProposals(auto.OwnerID, ag.ID, store.SkillProposalPending); perr == nil && len(pending) > 0 {
+						return true
+					}
+				}
+			}
+		case "task_failures":
+			if failed, err := s.Store.ListFailedTasksSince(auto.OwnerID, since); err == nil && len(failed) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *Server) runAutomationOnce(auto store.Automation, trigger string, outcomeRecorded *atomic.Bool) {
+	// Overlap guard: one active run per automation; policy decides whether
+	// a concurrent fire is skipped (recorded) or queued once.
+	s.autoMu.Lock()
+	if s.autoRunning == nil {
+		s.autoRunning = map[string]bool{}
+		s.autoQueued = map[string]bool{}
+	}
+	if s.autoRunning[auto.ID] {
+		if auto.Overlap == "queue" {
+			s.autoQueued[auto.ID] = true
+			s.autoMu.Unlock()
+			return
+		}
+		s.autoMu.Unlock()
+		next := nextRunAfter(auto.Schedule, time.Now())
+		if err := s.Store.RecordAutomationRun(auto.ID, store.AutomationRunStatusSkipped, "overlap skipped", "", 0); err == nil {
+			_ = s.Store.MarkAutomationRan(auto.ID, true, next)
+		}
+		return
+	}
+	s.autoRunning[auto.ID] = true
+	s.autoMu.Unlock()
+	defer func() {
+		s.autoMu.Lock()
+		queued := s.autoQueued[auto.ID]
+		delete(s.autoQueued, auto.ID)
+		delete(s.autoRunning, auto.ID)
+		s.autoMu.Unlock()
+		if queued {
+			if fresh, ferr := s.Store.GetAutomation(auto.ID, auto.OwnerID); ferr == nil && fresh != nil {
+				go s.runAutomationOnce(*fresh, "manual", &atomic.Bool{})
+			}
+		}
+	}()
+
+	// Pre-AI checks: nothing new -> no model turn at all.
+	if !s.automationChecksTriggered(auto) {
+		next := nextRunAfter(auto.Schedule, time.Now())
+		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, true, "NOTHING NEW (checks)", "", 0, next)
+		return
+	}
+	s.runAutomationOnceInner(auto, trigger, outcomeRecorded)
+}
+
+func (s *Server) runAutomationOnceInner(auto store.Automation, trigger string, outcomeRecorded *atomic.Bool) {
 	started := time.Now()
 	next := nextRunAfter(auto.Schedule, started)
 
@@ -371,22 +536,33 @@ func (s *Server) runAutomationOnce(auto store.Automation, trigger string, outcom
 			prevProjectID = prev.ProjectID
 		}
 	}
-	rendered := renderTaskPrompt(auto.TaskPrompt, started)
+	rendered := renderTaskPrompt(auto.TaskPrompt, started) + "\n\nIf nothing has changed since the last run, reply exactly: NOTHING NEW"
 	title := ag.Name + " \u26a1 " + firstLineOf(rendered, 60)
-	saved, cErr := s.Store.SaveChat(&store.ChatRecord{
-		Title:     title,
-		AgentID:   auto.AgentID,
-		ProjectID: prevProjectID,
-		Kind:      store.ChatKindTask,
-	}, auto.OwnerID)
-	if cErr != nil {
-		slog.Error("automation: failed to create chat", "automation", auto.ID, "error", cErr)
-		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to create chat", "", 0, next)
-		return
+	var saved *store.ChatRecord
+	chatID := ""
+	if auto.SameConversation && auto.ChatID != "" {
+		if prev, pErr := s.Store.GetChat(auto.ChatID, auto.OwnerID); pErr == nil && prev != nil {
+			saved = prev
+			chatID = prev.ID
+		}
 	}
-	chatID := saved.ID
-	if sErr := s.Store.SetAutomationChat(auto.ID, chatID); sErr != nil {
-		slog.Warn("automation: failed to link chat", "automation", auto.ID, "error", sErr)
+	if saved == nil {
+		var cErr error
+		saved, cErr = s.Store.SaveChat(&store.ChatRecord{
+			Title:     title,
+			AgentID:   auto.AgentID,
+			ProjectID: prevProjectID,
+			Kind:      store.ChatKindTask,
+		}, auto.OwnerID)
+		if cErr != nil {
+			slog.Error("automation: failed to create chat", "automation", auto.ID, "error", cErr)
+			s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to create chat", "", 0, next)
+			return
+		}
+		chatID = saved.ID
+		if sErr := s.Store.SetAutomationChat(auto.ID, chatID); sErr != nil {
+			slog.Warn("automation: failed to link chat", "automation", auto.ID, "error", sErr)
+		}
 	}
 	if _, pErr := s.persistTaskUserMessage(chatID, rendered); pErr != nil {
 		slog.Error("automation: failed to persist task prompt", "automation", auto.ID, "error", pErr)
@@ -404,6 +580,8 @@ func (s *Server) runAutomationOnce(auto store.Automation, trigger string, outcom
 		OutputSchema:    auto.OutputSchema,
 		WebhookOutURL:   auto.WebhookOutURL,
 		ProjectID:       prevProjectID,
+		OriginChannel:   "system",
+		Delivery:        auto.Delivery,
 	}, auto.OwnerID)
 	if tErr != nil {
 		slog.Error("automation: failed to create task", "automation", auto.ID, "error", tErr)

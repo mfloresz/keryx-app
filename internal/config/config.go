@@ -31,6 +31,12 @@ type Config struct {
 	// App base URL (for invitation links)
 	AppBaseURL string
 
+	// BootstrapSecret is the one-time token a fresh install (zero users)
+	// requires for its first, admin registration. Resolution order:
+	// -bootstrap-secret / BOOTSTRAP_SECRET > <data-dir>/setup.key > generate
+	// and persist. Instances that already have users never consult it.
+	BootstrapSecret string
+
 	// Encryption key for storing provider API keys in the DB.
 	// If empty, an auto-generated key is persisted at AppEncryptionPath.
 	AppEncryptionKey  string
@@ -61,6 +67,7 @@ func Load() (*Config, error) {
 	flag.StringVar(&cfg.DataDir, "data-dir", "", "data directory")
 	flag.StringVar(&cfg.StaticDir, "static-dir", "", "dev static dir")
 	flag.StringVar(&cfg.AppBaseURL, "app-base-url", "", "public base URL for invitation links (fallback: APP_BASE_URL env)")
+	flag.StringVar(&cfg.BootstrapSecret, "bootstrap-secret", "", "setup token required for the first registration on a fresh install (falls back to BOOTSTRAP_SECRET or <data-dir>/setup.key)")
 	flag.Parse()
 
 	if cfg.Addr == "" {
@@ -120,6 +127,9 @@ func Load() (*Config, error) {
 		cfg.AppBaseURL = os.Getenv("APP_BASE_URL")
 	}
 	cfg.AppBaseURL = strings.TrimSpace(cfg.AppBaseURL)
+	if cfg.BootstrapSecret == "" {
+		cfg.BootstrapSecret = strings.TrimSpace(os.Getenv("BOOTSTRAP_SECRET"))
+	}
 	if raw := strings.TrimSpace(os.Getenv("DAILY_TOKEN_QUOTA")); raw != "" {
 		if n, perr := strconv.ParseInt(raw, 10, 64); perr == nil && n >= 0 {
 			cfg.DailyTokenQuota = n

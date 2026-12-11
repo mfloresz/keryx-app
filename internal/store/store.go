@@ -88,7 +88,7 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureChatArtifactsCollection(chats); err != nil {
 		return fmt.Errorf("ensure chat artifacts: %w", err)
 	}
-	if _, err := s.ensureSkillsCollection(users); err != nil {
+	if _, err := s.ensureSkillsCollection(users, agents); err != nil {
 		return fmt.Errorf("ensure skills: %w", err)
 	}
 	if _, err := s.ensureUserSkillPrefsCollection(); err != nil {
@@ -141,6 +141,27 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureAutomationRunsCollection(automations); err != nil {
 		return fmt.Errorf("ensure automation runs: %w", err)
 	}
+	if _, err := s.ensureNotificationsCollection(users); err != nil {
+		return fmt.Errorf("ensure notifications: %w", err)
+	}
+	if _, err := s.ensureBoardItemsCollection(users); err != nil {
+		return fmt.Errorf("ensure board items: %w", err)
+	}
+	if _, err := s.ensureSkillProposalsCollection(users); err != nil {
+		return fmt.Errorf("ensure skill proposals: %w", err)
+	}
+	if _, err := s.ensureWaitsCollection(users); err != nil {
+		return fmt.Errorf("ensure waits: %w", err)
+	}
+	if _, err := s.ensureAgentLogsCollection(users); err != nil {
+		return fmt.Errorf("ensure agent logs: %w", err)
+	}
+	if _, err := s.ensureAgentDefaultsCollection(users); err != nil {
+		return fmt.Errorf("ensure agent defaults: %w", err)
+	}
+	if err := s.ensureSkillGrantsCollections(users); err != nil {
+		return fmt.Errorf("ensure skill grants: %w", err)
+	}
 	if err := s.seedModels(); err != nil {
 		return fmt.Errorf("seed models: %w", err)
 	}
@@ -166,7 +187,8 @@ func (s *Store) EnsureSchema() error {
 		return fmt.Errorf("ensure prompt overrides: %w", err)
 	}
 	// NOTE: no admin user is seeded here. On a fresh install the first user
-	// registers via the browser and is promoted to admin by handleRegister.
+	// registers via the browser (presenting the setup token resolved in
+	// main) and is promoted to admin by handleRegister.
 	return nil
 }
 

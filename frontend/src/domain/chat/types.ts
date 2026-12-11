@@ -121,13 +121,14 @@ export type AgentKnowledge = AttachmentReference;
 
 export interface ChatAgent {
   id: string;
-  builtinId?: string;
+  /** True for the user's single system-seeded principal agent. */
+  isPrincipal?: boolean;
   ownerId?: string;
   name: string;
   description?: string;
   icon?: string;
   systemPrompt: string;
-  source: "builtin" | "override" | "global_custom" | "user_custom";
+  source: "principal" | "user_custom";
   /** Extra tools the agent may use: "web_search" | "fetch_url" |
    * "update_artifact" | "delegate". */
   tools?: string[];
@@ -139,7 +140,13 @@ export interface ChatAgent {
   maxSteps?: number;
   approvalMode?: string;
   spaceId?: string;
-  /** Skills the agent has access to (configured by the admin). */
+  /** Archived agents are hidden everywhere except the agents page. */
+  archived?: boolean;
+  /** MCP restriction: false = unrestricted; true = only mcpServerIds. */
+  mcpRestricted?: boolean;
+  mcpServerIds?: string[];
+  /** Panel skill IDs assigned to this agent (its private skills are
+   * bound by agentId on the skill itself and always available to it). */
   skills?: string[];
   /** Suggested first messages shown on an empty conversation. */
   starterPrompts?: string[];

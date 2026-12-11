@@ -8,6 +8,7 @@ export interface AuthAdapter {
     email: string,
     password: string,
     name?: string,
+    setupToken?: string,
   ): Promise<AuthSession>;
   logout(): Promise<void>;
   getAuthorizationHeaders(): Promise<Record<string, string>>;

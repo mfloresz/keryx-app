@@ -67,7 +67,7 @@ func createTestAgent(t *testing.T, env *apiTestEnv, ownerID, name string) string
 	ag, err := env.store.CreateAgent(&store.Agent{
 		Name:         name,
 		SystemPrompt: "You are " + name + ".",
-	}, ownerID, "")
+	}, ownerID)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

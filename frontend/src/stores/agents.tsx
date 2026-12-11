@@ -8,6 +8,8 @@ export type Agent = ChatAgent;
 
 /** Fields the create/update agent endpoints accept. */
 interface AgentPayload {
+  mcpRestricted?: boolean;
+  mcpServerIds?: string[];
   name: string;
   description?: string;
   icon?: string;
@@ -34,6 +36,7 @@ interface AgentsContextValue {
   createAgent: (payload: AgentPayload) => Promise<Agent>;
   updateAgent: (id: string, payload: Partial<AgentPayload>) => Promise<Agent>;
   deleteAgent: (id: string) => Promise<void>;
+  archiveAgent: (id: string, archived: boolean) => Promise<void>;
   duplicateAgent: (id: string) => Promise<Agent>;
 }
 
@@ -59,13 +62,12 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
         );
       }
       const data = (await res.json()) as Agent[];
-      // Sort: mine first, then by name.
+      // Sort: principal first, then by name. Every agent is owned by the
+      // caller (there are no shared/global agents anymore).
       setAgents(
         [...data].sort((a, b) => {
-          if (a.source === "user_custom" && b.source !== "user_custom")
-            return -1;
-          if (a.source !== "user_custom" && b.source === "user_custom")
-            return 1;
+          if (a.isPrincipal && !b.isPrincipal) return -1;
+          if (!a.isPrincipal && b.isPrincipal) return 1;
           return a.name.localeCompare(b.name);
         }),
       );
@@ -160,6 +162,29 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
     setAgents((current) => current.filter((a) => a.id !== id));
   }, []);
 
+  const archiveAgent = React.useCallback(
+    async (id: string, archived: boolean) => {
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(id)}/archive`, {
+        method: "POST",
+        body: JSON.stringify({ archived }),
+      });
+      if (!res.ok) {
+        const payloadError = await res.json().catch(() => null);
+        throw new Error(
+          payloadError?.message ||
+            translateCurrent("agents.archiveFailedWithStatus", {
+              status: res.status,
+            }),
+        );
+      }
+      const updated = (await res.json()) as Agent;
+      setAgents((current) =>
+        current.map((a) => (a.id === id ? { ...a, ...updated } : a)),
+      );
+    },
+    [],
+  );
+
   const duplicateAgent = React.useCallback(
     async (id: string): Promise<Agent> => {
       const res = await apiFetch(
@@ -185,8 +210,8 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
   const value = React.useMemo<AgentsContextValue>(
     () => ({
       agents,
-      mine: agents.filter((a) => a.source === "user_custom"),
-      shared: agents.filter((a) => a.source !== "user_custom"),
+      mine: agents,
+      shared: [],
       all: agents,
       isLoading,
       error,
@@ -195,6 +220,7 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
       createAgent,
       updateAgent,
       deleteAgent,
+      archiveAgent,
       duplicateAgent,
     }),
     [
@@ -206,6 +232,7 @@ export function AgentsProvider({ children }: { children: React.ReactNode }) {
       createAgent,
       updateAgent,
       deleteAgent,
+      archiveAgent,
       duplicateAgent,
     ],
   );

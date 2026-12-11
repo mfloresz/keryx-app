@@ -152,6 +152,9 @@ export interface ChatPromptInputProps {
   webSearchGloballyEnabled?: boolean;
   projects?: ChatProject[];
   projectId?: string | null;
+  /** Agent of this chat, when any: the skill picker then lists that
+   * agent's effective skills (private + assigned) for pinning. */
+  agentId?: string;
   /**
    * Request from the parent to set the composer text (starter prompt
    * chips). The nonce makes each request unique.
@@ -196,6 +199,7 @@ export function ChatPromptInput({
   webSearchGloballyEnabled,
   projects,
   projectId,
+  agentId,
   prefill,
   approvalMode: approvalModeProp,
   onApprovalModeChange,
@@ -268,7 +272,7 @@ export function ChatPromptInput({
 
   React.useEffect(() => {
     let cancelled = false;
-    void listSkills()
+    void listSkills(agentId)
       .then((list) => {
         if (!cancelled) setSkills(list);
       })
@@ -279,7 +283,7 @@ export function ChatPromptInput({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [agentId]);
 
   React.useEffect(() => {
     let cancelled = false;

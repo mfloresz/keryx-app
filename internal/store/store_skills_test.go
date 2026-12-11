@@ -150,3 +150,134 @@ func TestSkillsPerUserVisibilityAndPrefs(t *testing.T) {
 		t.Errorf("duplicate shared name: got %v, want ErrInvalid", err)
 	}
 }
+
+func TestPrivateSkillsPerAgent(t *testing.T) {
+	s := newProjectsTestStore(t)
+	const alice = "alicetestuser01"
+	s.createTestUser(t, alice, "alice@test.local")
+
+	agentA, err := s.CreateAgent(&Agent{Name: "A", SystemPrompt: "sys a"}, alice)
+	if err != nil {
+		t.Fatalf("create agent A: %v", err)
+	}
+	agentB, err := s.CreateAgent(&Agent{Name: "B", SystemPrompt: "sys b"}, alice)
+	if err != nil {
+		t.Fatalf("create agent B: %v", err)
+	}
+
+	// Panel skill and a private skill of A shadowing its name.
+	if _, err := s.CreateSkill(&Skill{OwnerID: alice, Name: "general", Instructions: "panel version", Enabled: true}); err != nil {
+		t.Fatalf("create panel skill: %v", err)
+	}
+	privA, err := s.CreateSkill(&Skill{OwnerID: alice, AgentID: agentA.ID, Name: "general", Instructions: "A private version", Enabled: true})
+	if err != nil {
+		t.Fatalf("create private skill: %v", err)
+	}
+
+	// Resolution: A sees its private, B and panel resolution see the panel one.
+	gotA, err := s.GetSkillByNameForAgent(alice, agentA.ID, "general")
+	if err != nil || gotA.Instructions != "A private version" || gotA.AgentID != agentA.ID {
+		t.Errorf("agent A resolution = %+v, %v", gotA, err)
+	}
+	gotB, err := s.GetSkillByNameForAgent(alice, agentB.ID, "general")
+	if err != nil || gotB.Instructions != "panel version" {
+		t.Errorf("agent B resolution = %+v, %v", gotB, err)
+	}
+	gotPanel, err := s.GetSkillByNameForUser(alice, "general")
+	if err != nil || gotPanel.Instructions != "panel version" {
+		t.Errorf("panel resolution = %+v, %v", gotPanel, err)
+	}
+
+	// Panel listings exclude the private skill; catalog includes it as ours.
+	enabled, err := s.ListEnabledSkillsForUser(alice)
+	if err != nil {
+		t.Fatalf("list enabled: %v", err)
+	}
+	for _, sk := range enabled {
+		if sk.ID == privA.ID {
+			t.Errorf("private skill leaked into panel enabled list")
+		}
+	}
+	catalog, err := s.ListSkillsCatalogForUser(alice)
+	if err != nil {
+		t.Fatalf("catalog: %v", err)
+	}
+	foundPrivate := false
+	for _, item := range catalog {
+		if item.ID == privA.ID {
+			foundPrivate = item.AgentID == agentA.ID && item.Mine
+		}
+	}
+	if !foundPrivate {
+		t.Errorf("private skill missing from own catalog: %+v", catalog)
+	}
+
+	// Namespaces: same name on B is fine, duplicate on A is not; shared
+	// privates and foreign agents are invalid.
+	if _, err := s.CreateSkill(&Skill{OwnerID: alice, AgentID: agentB.ID, Name: "general", Instructions: "B private", Enabled: true}); err != nil {
+		t.Errorf("same-name private on B: %v", err)
+	}
+	if _, err := s.CreateSkill(&Skill{OwnerID: alice, AgentID: agentA.ID, Name: "general", Instructions: "dup"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("duplicate private on A: got %v, want ErrInvalid", err)
+	}
+	if _, err := s.CreateSkill(&Skill{OwnerID: alice, AgentID: agentA.ID, Name: "shared-priv", Shared: true}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("shared private: got %v, want ErrInvalid", err)
+	}
+	if _, err := s.CreateSkill(&Skill{OwnerID: alice, AgentID: "nonexistent-agent-id", Name: "x-priv"}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("foreign agent private: got %v, want ErrInvalid", err)
+	}
+
+	// Update cannot unbind or share a private skill.
+	if _, err := s.UpdateSkill(privA.ID, &Skill{Name: "general", Instructions: "hacked", Shared: true}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("update to shared private: got %v, want ErrInvalid", err)
+	}
+
+	// Duplicating A copies its private skills to the copy.
+	dup, err := s.DuplicateAgent(agentA.ID, alice)
+	if err != nil {
+		t.Fatalf("duplicate agent: %v", err)
+	}
+	copied, err := s.ListSkillsForAgent(dup.ID)
+	if err != nil || len(copied) != 1 || copied[0].Instructions != "A private version" || copied[0].ID == privA.ID {
+		t.Errorf("copied privates = %+v, %v", copied, err)
+	}
+
+	// Deleting the agent cascades to its private skills.
+	if err := s.DeleteAgent(agentA.ID); err != nil {
+		t.Fatalf("delete agent A: %v", err)
+	}
+	if rest, _ := s.ListSkillsForAgent(agentA.ID); len(rest) != 0 {
+		t.Errorf("privates survived agent delete: %+v", rest)
+	}
+	// The duplicate's copy survives.
+	if rest, _ := s.ListSkillsForAgent(dup.ID); len(rest) != 1 {
+		t.Errorf("copy privates after source delete = %+v, want 1", rest)
+	}
+}
+
+func TestPrincipalDeleteGuard(t *testing.T) {
+	s := newProjectsTestStore(t)
+	const alice = "alicetestuser01"
+	s.createTestUser(t, alice, "alice@test.local")
+
+	principal, err := s.EnsurePrincipalAgent(alice)
+	if err != nil {
+		t.Fatalf("ensure principal: %v", err)
+	}
+	if err := s.DeleteAgent(principal.ID); !errors.Is(err, ErrForbidden) {
+		t.Errorf("delete principal: got %v, want ErrForbidden", err)
+	}
+	// A second principal for the same user is invalid.
+	if _, err := s.CreateAgent(&Agent{Name: "P2", SystemPrompt: "sys", IsPrincipal: true}, alice); !errors.Is(err, ErrInvalid) {
+		t.Errorf("second principal: got %v, want ErrInvalid", err)
+	}
+	// The flag survives updates that try to clear it.
+	updated, err := s.UpdateAgent(principal.ID, func(a *Agent) (*Agent, error) {
+		a.IsPrincipal = false
+		a.Name = "Renamed"
+		return a, nil
+	})
+	if err != nil || !updated.IsPrincipal || updated.Name != "Renamed" {
+		t.Errorf("update principal = %+v, %v", updated, err)
+	}
+}

@@ -1036,6 +1036,7 @@ function ChatConversation({
             webSearchGloballyEnabled={webSearchGloballyEnabled}
             projects={projectsStore.projects}
             projectId={selectedProjectId}
+            agentId={selectedAgentId || undefined}
             approvalMode={selectedApprovalMode}
             onApprovalModeChange={setSelectedApprovalMode}
             pinnedPlugins={selectedPinnedPlugins}

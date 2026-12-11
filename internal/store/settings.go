@@ -39,6 +39,14 @@ const (
 	BotGroupsCollection             = "bot_groups"
 	SpacesCollection                = "spaces"
 	TelegramConfigCollection        = "telegram_config"
+	NotificationsCollection         = "notifications"
+	BoardItemsCollection            = "board_items"
+	SkillProposalsCollection        = "skill_proposals"
+	WaitsCollection                 = "waits"
+	AgentLogsCollection             = "agent_logs"
+	AgentDefaultsCollection         = "agent_defaults"
+	SkillSpaceGrantsCollection      = "skill_space_grants"
+	AgentSkillOptoutsCollection     = "agent_skill_optouts"
 )
 
 // Chat kinds: "" (plain quick chat), agent home thread, or a task thread.
@@ -107,7 +115,10 @@ type ChatRecord struct {
 	SummaryThrough string          `json:"summaryThrough,omitempty"`
 	// Kind is "" for quick chats, ChatKindHome for an agent's main thread,
 	// or ChatKindTask for a durable task's own conversation.
-	Kind      string `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	// Closed marks a thread finished by its agent (close_thread tool):
+	// hidden from chat lists, history still readable by direct link.
+	Closed    bool   `json:"closed,omitempty"`
 	TaskID    string `json:"taskId,omitempty"`
 	GroupID   string `json:"groupId,omitempty"`
 	SpaceID   string `json:"spaceId,omitempty"`

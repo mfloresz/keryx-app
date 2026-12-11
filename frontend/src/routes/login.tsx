@@ -24,12 +24,14 @@ function LoginPage() {
   const [name, setName] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirmPassword, setConfirmPassword] = React.useState("");
+  const [setupToken, setSetupToken] = React.useState("");
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [error, setError] = React.useState("");
   const [fieldErrors, setFieldErrors] = React.useState<{
     email?: string;
     password?: string;
     confirmPassword?: string;
+    setupToken?: string;
   }>({});
 
   React.useEffect(() => {
@@ -59,6 +61,10 @@ function LoginPage() {
       }
     }
 
+    if (needsSetup && !setupToken.trim()) {
+      errors.setupToken = t("auth.setup.setupTokenRequired");
+    }
+
     setFieldErrors(errors);
     return Object.keys(errors).length === 0;
   }
@@ -73,7 +79,12 @@ function LoginPage() {
     try {
       const auth = await getAuthAdapter();
       const session = needsSetup
-        ? await auth.register(email.trim(), password, name.trim())
+        ? await auth.register(
+            email.trim(),
+            password,
+            name.trim(),
+            setupToken.trim(),
+          )
         : await auth.login(email.trim(), password);
       setSession(session);
       void navigate({ to: "/" });
@@ -98,7 +109,7 @@ function LoginPage() {
           event.preventDefault();
           void handleSubmit();
         }}
-        className="space-y-7"
+        className={needsSetup ? "space-y-3" : "space-y-7"}
       >
         <div className="space-y-2 text-center md:text-left">
           <div className="flex items-center justify-center gap-2.5 md:justify-start">
@@ -182,6 +193,30 @@ function LoginPage() {
             {fieldErrors.confirmPassword ? (
               <p className="text-xs text-destructive">
                 {fieldErrors.confirmPassword}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        {needsSetup ? (
+          <div className="space-y-2">
+            <Label htmlFor="login-setup-token">
+              {t("auth.setup.setupToken")}
+            </Label>
+            <Input
+              id="login-setup-token"
+              type="password"
+              value={setupToken}
+              onChange={(event) => setSetupToken(event.target.value)}
+              autoComplete="off"
+              aria-invalid={Boolean(fieldErrors.setupToken)}
+            />
+            <p className="text-xs text-muted-foreground">
+              {t("auth.setup.setupTokenHint")}
+            </p>
+            {fieldErrors.setupToken ? (
+              <p className="text-xs text-destructive">
+                {fieldErrors.setupToken}
               </p>
             ) : null}
           </div>

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"errors"
 	"image"
 	_ "image/gif"
@@ -10,11 +11,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/disintegration/imaging"
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/filesystem"
+	"github.com/disintegration/imaging"
 
 	"keryx-server/internal/store"
 )
@@ -61,9 +64,10 @@ type loginRequest struct {
 }
 
 type registerRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Name     string `json:"name"`
+	Email      string `json:"email"`
+	Password   string `json:"password"`
+	Name       string `json:"name"`
+	SetupToken string `json:"setupToken"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +117,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	req.Email = strings.TrimSpace(req.Email)
 	req.Password = strings.TrimSpace(req.Password)
 	req.Name = strings.TrimSpace(req.Name)
+	req.SetupToken = strings.TrimSpace(req.SetupToken)
 
 	if req.Email == "" || req.Password == "" {
 		errorResponse(w, "Email and password are required", http.StatusBadRequest)
@@ -120,9 +125,12 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Registration is invite-only. Only the very first user (bootstrap admin)
-	// may register without an invitation; after that, use /api/invitations/accept.
-	// The mutex closes the race where two concurrent first registrations both
-	// observe an empty users table and both become admin.
+	// may register without an invitation, and only by presenting the setup
+	// token resolved at startup (-bootstrap-secret / BOOTSTRAP_SECRET >
+	// <data-dir>/setup.key > generated); after that, use
+	// /api/invitations/accept. The mutex closes the race where two concurrent
+	// first registrations both observe an empty users table and both become
+	// admin.
 	s.bootstrapMu.Lock()
 	defer s.bootstrapMu.Unlock()
 
@@ -133,6 +141,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if userCount > 0 {
 		errorResponse(w, "Registration requires an invitation link", http.StatusForbidden)
+		return
+	}
+	if !s.bootstrapSecretMatches(req.SetupToken) {
+		errorResponse(w, "A valid setup token is required for the first registration", http.StatusForbidden)
 		return
 	}
 
@@ -156,6 +168,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// This user is the first one (bootstrap admin).
 	if err := s.Store.UpdateUserRole(result.User.ID, store.RoleAdmin); err == nil {
 		result.User.Role = store.RoleAdmin
+		s.removeSetupKey()
 		// Refresh token to include updated role
 		fresh, err := s.Store.RefreshAuth(result.Token)
 		if err == nil {
@@ -165,6 +178,39 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 
 	setAuthCookie(w, r, result.Token)
 	jsonResponse(w, result, http.StatusCreated)
+}
+
+// bootstrapSecretMatches reports whether the submitted setup token matches
+// the configured one, in constant time. An empty configured secret fails
+// closed.
+func (s *Server) bootstrapSecretMatches(token string) bool {
+	secret := ""
+	if s.Cfg != nil {
+		secret = s.Cfg.BootstrapSecret
+	}
+	if secret == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(secret)) == 1
+}
+
+// removeSetupKey consumes the bootstrap token once the first admin exists:
+// it drops the in-memory secret and deletes the persisted setup.key (if
+// any). Best-effort — the admin account already exists, so a removal
+// failure is logged, never surfaced to the client. Unaffected: app.key,
+// which encrypts provider API keys, is a different secret.
+func (s *Server) removeSetupKey() {
+	if s.Cfg == nil {
+		return
+	}
+	s.Cfg.BootstrapSecret = ""
+	if s.Cfg.DataDir == "" {
+		return
+	}
+	path := filepath.Join(s.Cfg.DataDir, "setup.key")
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("failed to remove setup key", "path", path, "error", err)
+	}
 }
 
 // handleLogout clears the session cookie and rotates the user's auth

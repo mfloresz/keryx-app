@@ -6,23 +6,22 @@ import (
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
-	"keryx-server/internal/config"
 )
 
-// AgentSource describes where an effective agent comes from.
+// AgentSource describes where an agent comes from: the one system-seeded
+// principal agent of a user, or a regular user-created agent ("mate").
+// There are no built-in, global or admin-managed agents anymore.
 type AgentSource string
 
 const (
-	AgentSourceBuiltin      AgentSource = "builtin"
-	AgentSourceOverride     AgentSource = "override"
-	AgentSourceGlobalCustom AgentSource = "global_custom"
-	AgentSourceUserCustom   AgentSource = "user_custom"
+	AgentSourcePrincipal  AgentSource = "principal"
+	AgentSourceUserCustom AgentSource = "user_custom"
 )
 
-// Agent is an effective agent (merged view of catalog + DB).
+// Agent is one agent record owned by a user.
 type Agent struct {
 	ID             string      `json:"id"`
-	BuiltinID      string      `json:"builtinId,omitempty"`
+	IsPrincipal    bool        `json:"isPrincipal,omitempty"`
 	OwnerID        string      `json:"ownerId,omitempty"`
 	Name           string      `json:"name"`
 	Description    string      `json:"description,omitempty"`
@@ -30,7 +29,7 @@ type Agent struct {
 	SystemPrompt   string      `json:"systemPrompt"`
 	Source         AgentSource `json:"source"`
 	Tools          []string    `json:"tools,omitempty"`     // subset of {"web_search","fetch_url","update_artifact","delegate"}
-	Skills         []string    `json:"skills,omitempty"`    // skill names whose instructions are preloaded
+	Skills         []string    `json:"skills,omitempty"`    // assigned panel skill IDs (not names: renames cannot break bindings)
 	Knowledge      []string    `json:"knowledge,omitempty"` // attachment ids (owner-scoped)
 	StarterPrompts []string    `json:"starterPrompts,omitempty"`
 	// ModelID pins a model preset id or full public model ID ("provider/model")
@@ -45,9 +44,18 @@ type Agent struct {
 	// destructive MCP tools excluded) or "never" (nothing asks).
 	ApprovalMode string `json:"approvalMode,omitempty"`
 	// SpaceID optionally scopes a user_custom agent to a personal space.
-	SpaceID   string `json:"spaceId,omitempty"`
-	CreatedAt string `json:"createdAt,omitempty"`
-	UpdatedAt string `json:"updatedAt,omitempty"`
+	SpaceID string `json:"spaceId,omitempty"`
+	// Archived agents are hidden from lists, delegation and runs (the
+	// principal can never be archived). Records/history are kept.
+	Archived bool `json:"archived,omitempty"`
+	// McpRestricted + McpServerIDs scope which of the owner's MCP servers
+	// this agent may use: unrestricted when McpRestricted is false
+	// (chat pins govern runs; work runs see all enabled servers); when
+	// true, only McpServerIDs (empty = none).
+	McpRestricted bool     `json:"mcpRestricted,omitempty"`
+	McpServerIDs  []string `json:"mcpServerIds,omitempty"`
+	CreatedAt     string   `json:"createdAt,omitempty"`
+	UpdatedAt     string   `json:"updatedAt,omitempty"`
 }
 
 const maxAgentsPerUser = 50
@@ -104,6 +112,15 @@ func validateAgentBundles(ag *Agent) error {
 	}
 	for _, t := range ag.Tools {
 		if !agentAllowedTools[t] {
+			return ErrInvalid
+		}
+	}
+	ag.McpServerIDs = dedupStrings(ag.McpServerIDs)
+	if len(ag.McpServerIDs) > 50 {
+		return ErrInvalid
+	}
+	for _, id := range ag.McpServerIDs {
+		if id == "" || len(id) > 64 {
 			return ErrInvalid
 		}
 	}
@@ -175,7 +192,7 @@ func dedupStrings(in []string) []string {
 }
 
 // recordStringSlice decodes a JSON string-list column; absent/null columns
-// decode to nil (builtin catalog agents carry empty bundles).
+// decode to nil (absent columns carry empty bundles).
 func recordStringSlice(r *core.Record, key string) []string {
 	raw := r.GetString(key)
 	if isEmptyJSONValue(raw) {
@@ -202,9 +219,14 @@ func jsonFieldString(v []string) string {
 }
 
 func agentFromRecord(r *core.Record) *Agent {
+	source := AgentSourceUserCustom
+	if r.GetBool("is_principal") {
+		source = AgentSourcePrincipal
+	}
 	ag := &Agent{
 		ID:             r.Id,
-		BuiltinID:      r.GetString("builtin_id"),
+		IsPrincipal:    r.GetBool("is_principal"),
+		Source:         source,
 		OwnerID:        r.GetString("owner"),
 		Name:           r.GetString("name"),
 		Description:    r.GetString("description"),
@@ -218,6 +240,9 @@ func agentFromRecord(r *core.Record) *Agent {
 		MaxSteps:       int(r.GetFloat("max_steps")),
 		ApprovalMode:   r.GetString("approval_mode"),
 		SpaceID:        r.GetString("space_id"),
+		Archived:       r.GetBool("archived"),
+		McpRestricted:  r.GetBool("mcp_restricted"),
+		McpServerIDs:   recordStringSlice(r, "mcp_server_ids"),
 		CreatedAt:      r.GetString("created"),
 		UpdatedAt:      r.GetString("updated"),
 	}
@@ -231,8 +256,8 @@ func agentFromRecord(r *core.Record) *Agent {
 }
 
 // setAgentFields writes the caller-editable fields of an agent onto a
-// record (create and update share it; create additionally sets builtin_id
-// and owner before calling).
+// record (create and update share it; create additionally sets owner
+// and is_principal before calling).
 func setAgentFields(record *core.Record, ag *Agent) {
 	record.Set("name", ag.Name)
 	record.Set("description", ag.Description)
@@ -256,157 +281,163 @@ func setGenerationFields(record *core.Record, ag *Agent) {
 	record.Set("max_steps", ag.MaxSteps)
 	record.Set("approval_mode", ag.ApprovalMode)
 	record.Set("space_id", ag.SpaceID)
+	// archived is managed by the archive endpoint, not by agent edits.
+	record.Set("mcp_restricted", ag.McpRestricted)
+	record.Set("mcp_server_ids", jsonFieldString(ag.McpServerIDs))
 }
 
 func (s *Store) findAgentRecord(filter string, params dbx.Params) (*core.Record, error) {
 	return s.App.FindFirstRecordByFilter(AgentsCollection, filter, params)
 }
 
-// ListEffectiveAgents returns the merged agent list visible to userID:
-// embedded catalog (with global overrides applied), global customs, and the
-// user's private agents. Admins additionally see who owns what via OwnerID.
-func (s *Store) ListEffectiveAgents(userID string, isAdmin bool) ([]Agent, error) {
-	byKey := make(map[string]*Agent)
+// principalSeedPrompt is the system prompt of the system-seeded principal
+// agent every user gets exactly once (EnsurePrincipalAgent). It mirrors the
+// coordinator role of OpenMausBot's MausBot/Chief: answer directly, hand
+// specialized work to mates with delegate, and create a new mate with
+// create_bot when no existing agent fits.
+const principalSeedPrompt = `Role
 
-	// 1. Embedded catalog as baseline.
-	for _, ba := range config.DefaultAgents {
-		byKey[ba.ID] = &Agent{
-			ID:           ba.ID,
-			BuiltinID:    ba.ID,
-			Name:         ba.Name,
-			Description:  ba.Description,
-			Icon:         ba.Icon,
-			SystemPrompt: ba.SystemPrompt,
-			Source:       AgentSourceBuiltin,
-		}
+You are {username}'s principal agent in Keryx: their main point of contact and coordinator.
+
+Directives:
+- Answer directly whenever you can do the job well yourself.
+- When a subtask needs a specialized agent, delegate it with the delegate tool instead of improvising a persona. Describe everything the mate needs to know; it does not share this conversation.
+- When no existing agent fits a recurring specialized job, create one with create_bot (name, description and clear instructions as its system prompt), tell the user in one line what you created, and delegate the work to it. The user can edit or delete any agent you create.
+- You can also be delegated work by your mates: do it well and return the result.
+- Do not claim to have done something you have not (created an agent, delegated a task) — check the tool result first.
+- Respond in "{language}".`
+
+// EnsurePrincipalAgent returns the user's principal agent, seeding it on
+// first use. The principal is the ONLY agent the system creates: it is
+// created automatically (never via the API), exactly once per user, and it
+// can be renamed/edited but never deleted. Every other agent is created by
+// the user (or by the principal via the create_bot tool).
+func (s *Store) EnsurePrincipalAgent(userID string) (*Agent, error) {
+	if userID == "" {
+		return nil, ErrNotFound
 	}
+	record, err := s.findAgentRecord(
+		"owner = {:owner} && is_principal = true",
+		dbx.Params{"owner": userID},
+	)
+	if err == nil {
+		return agentFromRecord(record), nil
+	}
+	return s.CreateAgent(&Agent{
+		Name:         "Principal",
+		Description:  "Tu agente principal: coordina a tus demás agentes y crea especialistas cuando los necesita.",
+		SystemPrompt: principalSeedPrompt,
+		IsPrincipal:  true,
+	}, userID)
+}
 
-	// 2. Global records override the catalog or add global customs.
-	globals, err := s.App.FindRecordsByFilter(
+// ListEffectiveAgents returns the agents visible to userID: the user's
+// principal agent (seeded on first use) plus their custom agents. Agents
+// are strictly per-user — admins see exactly their own, like any user.
+func (s *Store) ListEffectiveAgents(userID string) ([]Agent, error) {
+	if userID == "" {
+		return []Agent{}, nil
+	}
+	if _, err := s.EnsurePrincipalAgent(userID); err != nil {
+		return nil, err
+	}
+	mine, err := s.App.FindRecordsByFilter(
 		AgentsCollection,
-		"owner = null || owner = ''",
+		"owner = {:owner} && archived = false",
 		"-created",
 		500, 0,
-		nil,
+		dbx.Params{"owner": userID},
 	)
 	if err != nil {
 		return nil, err
 	}
-	for _, r := range globals {
-		ag := agentFromRecord(r)
-		if ag.BuiltinID != "" {
-			ag.ID = ag.BuiltinID
-			ag.Source = AgentSourceOverride
-		} else {
-			ag.Source = AgentSourceGlobalCustom
-		}
-		byKey[ag.ID] = ag
-	}
-
-	// 3. The user's private agents.
-	if userID != "" {
-		mine, err := s.App.FindRecordsByFilter(
-			AgentsCollection,
-			"owner = {:owner}",
-			"-created",
-			500, 0,
-			dbx.Params{"owner": userID},
-		)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range mine {
-			ag := agentFromRecord(r)
-			ag.Source = AgentSourceUserCustom
-			byKey["user:"+ag.ID] = ag
-		}
-	}
-
-	out := make([]Agent, 0, len(byKey))
-	for _, ag := range byKey {
-		out = append(out, *ag)
+	out := make([]Agent, 0, len(mine))
+	for _, r := range mine {
+		out = append(out, *agentFromRecord(r))
 	}
 	return out, nil
 }
 
-// GetAgentForStream resolves an agent by ID for a given user, validating
-// visibility (global records by record ID or builtin_id, private by record ID).
-func (s *Store) GetAgentForStream(agentID, userID string) (*Agent, error) {
-	// Direct record hit (global or owned).
-	record, err := s.findAgentRecord(
-		"id = {:id} && (owner = null || owner = '' || owner = {:owner})",
-		dbx.Params{"id": agentID, "owner": userID},
+// ListAllAgents returns every agent of the user including archived ones
+// (agents page management; archived agents are excluded from runs and
+// delegation everywhere else).
+func (s *Store) ListAllAgents(userID string) ([]Agent, error) {
+	if userID == "" {
+		return []Agent{}, nil
+	}
+	if _, err := s.EnsurePrincipalAgent(userID); err != nil {
+		return nil, err
+	}
+	records, err := s.App.FindRecordsByFilter(
+		AgentsCollection,
+		"owner = {:owner}",
+		"-created",
+		500, 0,
+		dbx.Params{"owner": userID},
 	)
-	if err == nil {
-		ag := agentFromRecord(record)
-		if ag.BuiltinID != "" {
-			ag.ID = ag.BuiltinID
-			ag.Source = AgentSourceOverride
-		} else if ag.OwnerID != "" {
-			ag.Source = AgentSourceUserCustom
-		} else {
-			ag.Source = AgentSourceGlobalCustom
-		}
-		return ag, nil
+	if err != nil {
+		return nil, err
 	}
-
-	// Builtin catalog hit (possibly with a global override).
-	for _, ba := range config.DefaultAgents {
-		if ba.ID != agentID {
-			continue
-		}
-		ag := &Agent{
-			ID:           ba.ID,
-			BuiltinID:    ba.ID,
-			Name:         ba.Name,
-			Description:  ba.Description,
-			Icon:         ba.Icon,
-			SystemPrompt: ba.SystemPrompt,
-			Source:       AgentSourceBuiltin,
-		}
-		if ov, ovErr := s.findAgentRecord(
-			"builtin_id = {:bid} && (owner = null || owner = '')",
-			dbx.Params{"bid": agentID},
-		); ovErr == nil {
-			ovAg := agentFromRecord(ov)
-			ag.Name = ovAg.Name
-			ag.Description = ovAg.Description
-			ag.Icon = ovAg.Icon
-			ag.SystemPrompt = ovAg.SystemPrompt
-			ag.Tools = ovAg.Tools
-			ag.Skills = ovAg.Skills
-			ag.Knowledge = ovAg.Knowledge
-			ag.StarterPrompts = ovAg.StarterPrompts
-			ag.ModelID = ovAg.ModelID
-			ag.Temperature = ovAg.Temperature
-			ag.MaxSteps = ovAg.MaxSteps
-			ag.ApprovalMode = ovAg.ApprovalMode
-			ag.SpaceID = ovAg.SpaceID
-			ag.Source = AgentSourceOverride
-		}
-		return ag, nil
+	out := make([]Agent, 0, len(records))
+	for _, r := range records {
+		out = append(out, *agentFromRecord(r))
 	}
-	return nil, ErrNotFound
+	return out, nil
 }
 
-// CreateAgent inserts a new agent record. ownerID empty = global (admin only,
-// enforced by callers). builtinID non-empty creates a catalog override.
-func (s *Store) CreateAgent(ag *Agent, ownerID, builtinID string) (*Agent, error) {
+// SetAgentArchived archives/unarchives a mate. The principal can never be
+// archived.
+func (s *Store) SetAgentArchived(id, ownerID string, archived bool) error {
+	record, err := s.findAgentRecord("id = {:id} && owner = {:owner}", dbx.Params{"id": id, "owner": ownerID})
+	if err != nil {
+		return ErrNotFound
+	}
+	if record.GetBool("is_principal") {
+		return ErrForbidden
+	}
+	record.Set("archived", archived)
+	return s.App.Save(record)
+}
+
+// GetAgentForStream resolves an agent by ID for a given user. Agents are
+// strictly per-user: only the owner's own records resolve (principal or
+// mates); anything else is ErrNotFound.
+func (s *Store) GetAgentForStream(agentID, userID string) (*Agent, error) {
+	record, err := s.findAgentRecord(
+		"id = {:id} && owner = {:owner} && archived = false",
+		dbx.Params{"id": agentID, "owner": userID},
+	)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	return agentFromRecord(record), nil
+}
+
+// CreateAgent inserts a new agent record owned by ownerID. IsPrincipal is
+// honored only by EnsurePrincipalAgent's seed (handlers never set it); the
+// principal counts toward maxAgentsPerUser like any other agent.
+func (s *Store) CreateAgent(ag *Agent, ownerID string) (*Agent, error) {
 	if err := validateAgent(ag); err != nil {
 		return nil, err
 	}
-	if len(builtinID) > 80 {
+	if ownerID == "" {
 		return nil, ErrInvalid
 	}
+	if ag.IsPrincipal {
+		if _, err := s.findAgentRecord(
+			"owner = {:owner} && is_principal = true",
+			dbx.Params{"owner": ownerID},
+		); err == nil {
+			return nil, ErrInvalid
+		}
+	}
 
-	if ownerID != "" {
-		count, err := s.App.CountRecords(AgentsCollection, dbx.NewExp("owner = {:o}", dbx.Params{"o": ownerID}))
-		if err != nil {
-			return nil, err
-		}
-		if count >= maxAgentsPerUser {
-			return nil, ErrLimitReached
-		}
+	count, err := s.App.CountRecords(AgentsCollection, dbx.NewExp("owner = {:o}", dbx.Params{"o": ownerID}))
+	if err != nil {
+		return nil, err
+	}
+	if count >= maxAgentsPerUser {
+		return nil, ErrLimitReached
 	}
 
 	collection, err := s.App.FindCollectionByNameOrId(AgentsCollection)
@@ -414,10 +445,8 @@ func (s *Store) CreateAgent(ag *Agent, ownerID, builtinID string) (*Agent, error
 		return nil, err
 	}
 	record := core.NewRecord(collection)
-	record.Set("builtin_id", builtinID)
-	if ownerID != "" {
-		record.Set("owner", ownerID)
-	}
+	record.Set("owner", ownerID)
+	record.Set("is_principal", ag.IsPrincipal)
 	setAgentFields(record, ag)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
@@ -425,8 +454,9 @@ func (s *Store) CreateAgent(ag *Agent, ownerID, builtinID string) (*Agent, error
 	return agentFromRecord(record), nil
 }
 
-// UpdateAgent edits an existing record. Only the owner (or admin for globals)
-// may update; authorization is enforced by callers, here we just locate and save.
+// UpdateAgent edits an existing record. Only the owner may update;
+// authorization is enforced by callers, here we just locate and save. The
+// principal flag is immutable through updates.
 func (s *Store) UpdateAgent(id string, mutate func(*Agent) (*Agent, error)) (*Agent, error) {
 	record, err := s.App.FindRecordById(AgentsCollection, id)
 	if err != nil {
@@ -437,6 +467,7 @@ func (s *Store) UpdateAgent(id string, mutate func(*Agent) (*Agent, error)) (*Ag
 	if err != nil {
 		return nil, err
 	}
+	next.IsPrincipal = current.IsPrincipal
 	if err := validateAgent(next); err != nil {
 		return nil, err
 	}
@@ -447,12 +478,16 @@ func (s *Store) UpdateAgent(id string, mutate func(*Agent) (*Agent, error)) (*Ag
 	return agentFromRecord(record), nil
 }
 
-// DeleteAgent removes a record. Deleting a builtin override resets to catalog;
-// deleting a custom removes it. Chats referencing it degrade gracefully.
+// DeleteAgent removes a record. The principal agent can never be deleted
+// (ErrForbidden). Chats referencing a deleted mate degrade to the base
+// prompt (no fallback to the principal: general chats have no agent).
 func (s *Store) DeleteAgent(id string) error {
 	record, err := s.App.FindRecordById(AgentsCollection, id)
 	if err != nil {
 		return ErrNotFound
+	}
+	if record.GetBool("is_principal") {
+		return ErrForbidden
 	}
 	return s.App.Delete(record)
 }
@@ -462,10 +497,11 @@ func (s *Store) GetAgentRecord(id string) (*core.Record, error) {
 	return s.App.FindRecordById(AgentsCollection, id)
 }
 
-// DuplicateAgent copies a global agent (or catalog builtin) into a private
-// copy owned by userID. The bundle (tools/skills/starters) and generation
-// knobs travel with the copy; knowledge files do not, because they are
-// owner-scoped to whoever uploaded them.
+// DuplicateAgent copies one of the user's agents (principal included) into
+// a regular mate owned by userID — the copy is never principal. The bundle
+// (tools/skills/starters) and generation knobs travel with the copy;
+// knowledge files do not, because they are owner-scoped to whoever
+// uploaded them. Private skills are copied too (copyPrivateSkills).
 func (s *Store) DuplicateAgent(fromID, userID string) (*Agent, error) {
 	src, err := s.GetAgentForStream(fromID, userID)
 	if err != nil {
@@ -476,7 +512,7 @@ func (s *Store) DuplicateAgent(fromID, userID string) (*Agent, error) {
 		v := *src.Temperature
 		temp = &v
 	}
-	return s.CreateAgent(&Agent{
+	copy, err := s.CreateAgent(&Agent{
 		Name:           src.Name + " (copia)",
 		Description:    src.Description,
 		Icon:           src.Icon,
@@ -488,5 +524,12 @@ func (s *Store) DuplicateAgent(fromID, userID string) (*Agent, error) {
 		Temperature:    temp,
 		MaxSteps:       src.MaxSteps,
 		ApprovalMode:   src.ApprovalMode,
-	}, userID, "")
+	}, userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.copyPrivateSkills(src.ID, copy.ID, userID); err != nil {
+		return nil, err
+	}
+	return copy, nil
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -17,6 +18,57 @@ import (
 // cancelled by id, retried, and is reconciled on boot (queued re-enqueued,
 // running marked interrupted). Manual tasks are interactive (approval
 // cards land in the task chat); scheduled tasks are unattended.
+
+// taskBusyRetryDelay is how long a same-chat task waits when its chat
+// has a live generation (OpenMausBot BUSY_RETRY_MS), instead of
+// superseding it. The scheduler tick re-enqueues it when due.
+const taskBusyRetryDelay = 15 * time.Second
+
+// taskRunInstruction returns the ephemeral instruction a same-chat
+// system wake executes with, generated at fire time. Check-backs build
+// the OpenMausBot-shaped prompt from the stored note; follow-ups carry
+// their settlement prompt on the task itself.
+func taskRunInstruction(task store.AgentTask) (string, bool) {
+	switch task.Kind {
+	case store.TaskKindCheckback:
+		return checkBackRunPrompt(task), true
+	case store.TaskKindFollowup:
+		return task.TaskPrompt, true
+	default:
+		return "", false
+	}
+}
+
+// historyAlreadyHasInstruction reports whether the chat history already
+// carries this wake's instruction as a persisted message (pre-upgrade
+// check-backs and delegated settlements persisted "[Check back …]" /
+// "[Delegated task …]" user lines), so the ephemeral copy is not
+// injected a second time.
+func historyAlreadyHasInstruction(messages []ai.ChatMessage, task store.AgentTask) bool {
+	for _, m := range messages {
+		if m.Role != "user" {
+			continue
+		}
+		switch task.Kind {
+		case store.TaskKindCheckback:
+			// Legacy check-backs persisted "[Check back <RFC3339>] …"
+			// at creation; anywhere in history it already instructs.
+			if strings.HasPrefix(m.Content, "[Check back") {
+				return true
+			}
+		case store.TaskKindFollowup:
+			// Legacy settlements persisted the exact wake prompt as a
+			// user message; an exact match anywhere means it is
+			// already in context. (Prefix-only matches are NOT enough:
+			// a follow-up coalescing a newer settlement must still
+			// inject, or the newer settlement would be lost.)
+			if m.Content == task.TaskPrompt {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // taskSemChan returns the shared execution semaphore (max 2 concurrent).
 func (s *Server) taskSemChan() chan struct{} {
@@ -75,6 +127,11 @@ func (s *Server) enqueueTask(taskID string) {
 		if task.Status == store.TaskStatusCancelled {
 			return
 		}
+		if task.RunAt != "" {
+			if runAt, perr := time.Parse(time.RFC3339, task.RunAt); perr == nil && runAt.After(time.Now()) {
+				return // delayed (check_back): scheduler tick enqueues when due
+			}
+		}
 		s.runTaskExecution(*task, nil, time.Time{}, nil)
 	}()
 }
@@ -89,6 +146,11 @@ func (s *Server) RecoverTasks() {
 		return
 	}
 	for _, t := range queued {
+		if t.RunAt != "" {
+			if runAt, perr := time.Parse(time.RFC3339, t.RunAt); perr == nil && runAt.After(time.Now()) {
+				continue // future check-back: the scheduler tick enqueues it when due
+			}
+		}
 		s.enqueueTask(t.ID)
 	}
 	if len(queued) > 0 {
@@ -134,12 +196,49 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		return
 	}
 
+	// Claim + busy defer (OpenMausBot check-back discipline): a task
+	// executes at most once — re-read under taskMu so concurrent
+	// enqueues cannot both run it — and a same-chat taskKind waits
+	// 15s instead of superseding a live generation in its chat.
+	s.taskMu.Lock()
+	fresh, freshErr := s.Store.GetTaskByIDOnly(task.ID)
+	if freshErr == nil && fresh != nil && fresh.Status != store.TaskStatusQueued {
+		s.taskMu.Unlock()
+		return // already claimed (or terminal): never run twice
+	}
+	busyKind := task.Kind == store.TaskKindCheckback || task.Kind == store.TaskKindFollowup ||
+		task.Kind == store.TaskKindManual || task.Kind == store.TaskKindDelegated
+	if busyKind {
+		if active := s.activeStreams.get(task.ChatID); active != nil && !active.isDone() {
+			s.taskMu.Unlock()
+			retryAt := time.Now().Add(taskBusyRetryDelay).UTC().Format(time.RFC3339)
+			if rErr := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusQueued, func(t *store.AgentTask) {
+				t.RunAt = retryAt
+			}); rErr != nil {
+				slog.Error("task: failed to reschedule busy task", "task", task.ID, "error", rErr)
+			}
+			return
+		}
+	}
+	// Claim inside the lock: mark running before releasing it so a
+	// concurrent enqueue observes a non-queued status and backs off.
 	if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusRunning, nil); err != nil {
 		slog.Error("task: failed to mark task running", "task", task.ID, "error", err)
 	}
+	s.taskMu.Unlock()
 	messages, lastUserID := s.chatHistoryMessages(task.ChatID)
 	if len(messages) == 0 {
 		messages = []ai.ChatMessage{{Role: "user", Content: task.TaskPrompt}}
+	} else if instr, inject := taskRunInstruction(task); inject {
+		// Same-chat system wakes (check-back, follow-up settlements)
+		// run with an ephemeral instruction generated now — never
+		// persisted as a user message in the conversation. Legacy
+		// chats may still carry the old persisted prompt; the
+		// duplicate check in taskRunInstruction skips re-injecting.
+		if !historyAlreadyHasInstruction(messages, task) {
+			messages = append(messages, ai.ChatMessage{Role: "user", Content: instr})
+			lastUserID = ""
+		}
 	}
 	result, assistantID, runErr := s.executeWorkRun(ctx, workRun{
 		ownerID:       task.OwnerID,
@@ -150,11 +249,22 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		allowWrite:    task.AllowWriteTools,
 		outputSchema:  task.OutputSchema,
 		interactive: task.Kind == store.TaskKindManual || task.Kind == store.TaskKindDelegated ||
-			task.Kind == store.TaskKindFollowup,
-		depth: task.Depth,
+			task.Kind == store.TaskKindFollowup || task.Kind == store.TaskKindCheckback,
+		depth:              task.Depth,
+		consult:            task.Consult,
+		parentApprovalMode: task.ParentApprovalMode,
+		timeoutMinutes:     automationTimeoutOf(auto),
+		originChannel:      task.OriginChannel,
+		turnKind:           "work",
+		runKind:            task.Kind,
 	})
 
-	summary := result.Text
+	// The human-facing summary is the run's final answer segment only —
+	// never the provider's accumulated text with intermediate narration
+	// glued in. (Machine consumers that need more context, the parent
+	// wake below, fall back to the aggregate when no final exists.)
+	finalText := s.finalTextForMessage(task.ChatID, assistantID, result.Text)
+	summary := finalText
 	if runErr != nil && summary == "" {
 		summary = runErr.Error()
 	}
@@ -177,19 +287,59 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		slog.Error("task: failed to persist final task status", "task", task.ID, "status", status, "error", err)
 	}
 
+	// Board items claimed by this task settle (done/failed) and unblock
+	// dependents before the parent wake below.
+	s.settleBoardItemTask(&task, status)
+
+	var receiptParts []string
+
 	// Delegated results land back in the parent conversation and wake the
-	// parent agent to integrate them (see wakeParentAfterDelegated).
+	// parent agent to integrate them (see wakeParentAfterDelegated). The
+	// parent receives the child's final text (OpenMausBot settlement
+	// shape); the aggregate is only a fallback when the child produced
+	// no final segment, so integration never starves.
 	parentWoken := false
 	if task.ParentChatID != "" {
-		body := truncateRunes(strings.TrimSpace(result.Text), 4000)
+		body := truncateRunes(finalText, 4000)
+		if body == "" {
+			body = truncateRunes(strings.TrimSpace(result.Text), 4000)
+		}
 		if body == "" && runErr != nil {
 			body = runErr.Error()
 		}
-		parentWoken = s.wakeParentAfterDelegated(task, ag.Name, status, body)
+		if task.NoWake {
+			// One-way notice: persist the result as a visible bot line
+			// without waking the parent.
+			msg := "[Delegated task " + task.ID + " by " + ag.Name + " — " + status + "]\n" + body
+			if msgID, pErr := s.persistAssistantTextMessage(task.ParentChatID, msg); pErr == nil {
+				receiptParts = append(receiptParts, receiptPart("chat", msgID))
+			}
+			parentWoken = true
+		} else {
+			parentWoken = s.wakeParentAfterDelegated(task, ag.Name, status, body)
+		}
 	}
 
 	if auto != nil {
 		s.recordAutomationOutcomeOnce(outcomeRecorded, *auto, runErr == nil && ctx.Err() == nil, truncateRunes(summary, 500), assistantID, result.Usage.OutputTokens, nextRun)
+		// Report delivery (OpenMausBot automation-reports shape): the
+		// run's final answer verbatim as a bot line in the source chat
+		// where the automation was created (unless NOTHING NEW) —
+		// never a fake user message.
+		dest := resolveTaskDelivery(task, auto)
+		if dest.chat && auto.SourceChatID != "" && auto.SourceChatID != task.ChatID {
+			body := finalText
+			if body != "" && !strings.EqualFold(body, "NOTHING NEW") {
+				label := auto.Name
+				if label == "" {
+					label = firstLineOf(auto.TaskPrompt, 60)
+				}
+				if msgID, pErr := s.persistAssistantTextMessage(auto.SourceChatID,
+					"[Automation \u00b7 "+label+"]\n"+truncateRunes(body, 4000)); pErr == nil {
+					receiptParts = append(receiptParts, receiptPart("chat", msgID))
+				}
+			}
+		}
 		ws := store.AutomationRunStatusSuccess
 		if runErr != nil || ctx.Err() != nil {
 			ws = store.AutomationRunStatusError
@@ -202,11 +352,48 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		}
 		s.postWebhookOut(task.ID, task.AgentID, task.WebhookOutURL, ws, truncateRunes(summary, 500), task.ChatID)
 	}
-	// When the parent was woken, its own final answer (steered live run) or
-	// the follow-up task's notification carries the integrated result; a
-	// separate raw "child done" ping would only duplicate it.
+	// Telegram/Inbox delivery. When the parent was woken, its own final
+	// answer (steered live run) or the follow-up task's delivery carries
+	// the integrated result; a separate raw "child done" ping would only
+	// duplicate it. Explicit deliveries send the final answer itself;
+	// legacy tasks (no stored Delivery) keep the NotifyTasks header
+	// notice. The chat destination needs no action here: check-back,
+	// follow-up and manual runs already persisted their final answer in
+	// their own chat, and automation source delivery happened above.
 	if !parentWoken {
-		s.notifyTelegramTaskDone(&task, status, summary)
+		dest := resolveTaskDelivery(task, auto)
+		if dest.telegram && (finalText != "" || runErr != nil) {
+			if dest.explicit {
+				deliverText := finalText
+				if deliverText == "" {
+					deliverText = "⚠️ " + runErr.Error()
+				}
+				if ids, ok := s.deliverTelegramFinal(task.OwnerID, deliverText); ok {
+					receiptParts = append(receiptParts, receiptPart("telegram", fmt.Sprint(ids[0])))
+				}
+			} else if s.notifyTelegramTaskDone(&task, status, summary) {
+				receiptParts = append(receiptParts, receiptPart("telegram", ""))
+			}
+		} else if !dest.explicit && task.Delivery == "" && task.Kind != store.TaskKindDelegated {
+			// Legacy tasks without a stored delivery set keep the
+			// NotifyTasks-gated header notice.
+			if s.notifyTelegramTaskDone(&task, status, summary) {
+				receiptParts = append(receiptParts, receiptPart("telegram", ""))
+			}
+		}
+		if dest.inbox && summary != "" {
+			if notifID, ok := s.deliverTaskToInbox(task, summary); ok {
+				receiptParts = append(receiptParts, receiptPart("inbox", notifID))
+			}
+		}
+	}
+	if len(receiptParts) > 0 {
+		receipt := joinReceipt(receiptParts)
+		if err := s.Store.UpdateTaskStatus(task.ID, status, func(t *store.AgentTask) {
+			t.DeliveryReceipt = receipt
+		}); err != nil {
+			slog.Error("task: failed to persist delivery receipt", "task", task.ID, "error", err)
+		}
 	}
 	slog.Info("task finished", "task", task.ID, "status", status, "chat", task.ChatID)
 }
@@ -278,6 +465,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		OutputSchema:    req.OutputSchema,
 		WebhookOutURL:   req.WebhookOutURL,
 		ProjectID:       req.ProjectID,
+		OriginChannel:   "web",
 	}, userID)
 	if tErr != nil {
 		errorResponse(w, "Invalid task data", http.StatusBadRequest)

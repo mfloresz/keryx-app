@@ -27,8 +27,9 @@ const knowledgeBudgetChars = ai.DefaultContextBudgetChars / 4
 
 // agentToolAllowed reports whether a tool may be registered given the agent's
 // Tools whitelist. An empty whitelist means "agent defaults", i.e. every
-// agent-selectable tool keeps its current behavior. Project tools and
-// load_skill are not agent-selectable and never consult this.
+// agent-selectable tool keeps its current behavior. Project tools,
+// load_skill and create_bot are not whitelist-selectable: load_skill is
+// gated by the agent allowlist and create_bot by agent identity.
 func agentToolAllowed(tool string, agentTools []string) bool {
 	if len(agentTools) == 0 {
 		return true
@@ -63,9 +64,86 @@ func renderSkillSections(skills []store.Skill, header string) string {
 	return b.String()
 }
 
+// agentAllowedSkills is the single resolver for an agent run: the agent's
+// own private skills first (they shadow same-named panel skills), then its
+// assigned panel skills (Agent.Skills holds skill IDs, so renames cannot
+// break bindings), all effectively active for the user.
+// Unknown/invisible/deactivated entries are skipped. This set gates
+// preload, discovery, load_skill and pinned skills alike.
+func (s *Server) agentAllowedSkills(userID string, ag *store.Agent) []store.Skill {
+	var out []store.Skill
+	seenNames := make(map[string]bool)
+	if privates, err := s.Store.ListSkillsForAgent(ag.ID); err == nil {
+		for _, sk := range privates {
+			active, aerr := s.Store.SkillActiveForUser(userID, &sk)
+			if aerr != nil || !active {
+				continue
+			}
+			out = append(out, sk)
+			seenNames[sk.Name] = true
+		}
+	}
+	for _, sk := range s.resolveAgentSkillsByID(userID, ag.Skills) {
+		if seenNames[sk.Name] {
+			continue
+		}
+		out = append(out, sk)
+		seenNames[sk.Name] = true
+	}
+	// Space grants: panel skills granted to the agent's space join the
+	// allowlist unless the agent opted out or explicitly assigned them
+	// (explicit assignment above wins over an opt-out).
+	assigned := make(map[string]bool, len(ag.Skills))
+	for _, id := range ag.Skills {
+		assigned[id] = true
+	}
+	if ag.SpaceID != "" {
+		optouts := map[string]bool{}
+		if outs, oerr := s.Store.ListAgentSkillOptouts(userID, ag.ID); oerr == nil {
+			for _, oid := range outs {
+				optouts[oid] = true
+			}
+		}
+		if grants, gerr := s.Store.ListSpaceSkillIDs(userID, ag.SpaceID); gerr == nil {
+			for _, sk := range s.resolveAgentSkillsByID(userID, grants) {
+				if seenNames[sk.Name] || optouts[sk.ID] || assigned[sk.ID] {
+					continue
+				}
+				out = append(out, sk)
+				seenNames[sk.Name] = true
+			}
+		}
+	}
+	return out
+}
+
+// resolveAgentSkillsByID resolves assigned panel skill IDs to skills
+// effectively active for the user, in order. Only panel skills resolve
+// (own or shared): an ID pointing at an agent-bound skill never loads
+// through assignment. Unknown IDs are skipped.
+func (s *Server) resolveAgentSkillsByID(userID string, ids []string) []store.Skill {
+	var out []store.Skill
+	for _, id := range ids {
+		sk, err := s.Store.GetSkillByID(id)
+		if err != nil || sk.AgentID != "" {
+			continue
+		}
+		if sk.OwnerID != userID && !sk.Shared {
+			continue
+		}
+		active, aerr := s.Store.SkillActiveForUser(userID, sk)
+		if aerr != nil || !active {
+			continue
+		}
+		out = append(out, *sk)
+	}
+	return out
+}
+
 // resolveAgentSkills resolves skill names to skills effectively active for
 // the user, in order. Unknown, invisible or user-deactivated names are
-// skipped (a deleted skill never breaks a run).
+// skipped (a deleted skill never breaks a run). Panel skills only —
+// agent-bound skills never resolve here.
 func (s *Server) resolveAgentSkills(userID string, names []string) []store.Skill {
 	var out []store.Skill
 	for _, name := range names {
@@ -126,9 +204,7 @@ func buildKnowledgeSection(files []knowledgeFile) string {
 
 // loadAgentKnowledge resolves an agent's knowledge attachment ids into text
 // blocks, owner-scoped to ownerID. Policy: knowledge files are owned by the
-// user who uploaded them, so only user-owned agents carry usable knowledge —
-// builtin catalog agents have none and global customs' files resolve only for
-// their uploading owner. Markdown conversions (ai.MarkdownAttachmentBudget
+// user who uploaded them, so only the owner's runs carry usable knowledge. Markdown conversions (ai.MarkdownAttachmentBudget
 // chars) are preferred; text media types fall back to raw bytes; binaries are
 // skipped. Callers cap the injected section at knowledgeBudgetChars and
 // expose the overflow through search_knowledge.

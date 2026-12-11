@@ -1,5 +1,7 @@
 import * as React from "react";
 import {
+  ArchiveIcon,
+  ArchiveRestoreIcon,
   BookOpenIcon,
   BotIcon,
   BrainIcon,
@@ -42,7 +44,7 @@ export function getAgentHeaderColor(id: string, source: Agent["source"]): string
     hash = ((hash << 5) + hash + id.charCodeAt(i)) | 0;
   }
   const hue = Math.abs(hash) % 360;
-  const saturation = source === "user_custom" ? 55 : 45;
+  const saturation = source === "principal" ? 65 : 55;
   const lightness = 72;
   return `hsl(${hue} ${saturation}% ${lightness}%)`;
 }
@@ -51,11 +53,13 @@ export function AgentCard({
   agent,
   onSelect,
   onDelete,
+  onArchive,
   runningTasks = 0,
 }: {
   agent: Agent;
   onSelect: (agent: Agent) => void;
   onDelete?: (agent: Agent) => void;
+  onArchive?: (agent: Agent) => void;
   runningTasks?: number;
 }) {
   const { t } = useI18n();
@@ -63,12 +67,9 @@ export function AgentCard({
   const raw = (agent.icon || "").toLowerCase().trim();
   const icon = AGENT_ICON_MAP[raw] ?? BotIcon;
 
-  const badgeLabel =
-    agent.source === "user_custom"
-      ? t("agents.byMe")
-      : agent.source === "global_custom" || agent.source === "override"
-        ? t("agents.byGlobal")
-        : t("agents.byCatalog");
+  const badgeLabel = agent.isPrincipal
+    ? t("agents.principalBadge")
+    : t("agents.byMe");
 
   return (
     <div className="group relative flex flex-col overflow-hidden rounded-xl border bg-card text-left shadow-sm transition-shadow focus-within:ring-2 focus-within:ring-ring hover:shadow-md">
@@ -112,7 +113,7 @@ export function AgentCard({
         </div>
       </button>
 
-      {onDelete ? (
+      {onDelete || onArchive ? (
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
@@ -129,13 +130,25 @@ export function AgentCard({
             <span className="sr-only">{t("agents.actions")}</span>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              variant="destructive"
-              onClick={() => onDelete(agent)}
-            >
-              <Trash2Icon className="mr-2 size-3.5" />
-              {t("agents.delete")}
-            </DropdownMenuItem>
+            {onDelete ? (
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => onDelete(agent)}
+              >
+                <Trash2Icon className="mr-2 size-3.5" />
+                {t("agents.delete")}
+              </DropdownMenuItem>
+            ) : null}
+            {onArchive ? (
+              <DropdownMenuItem onClick={() => onArchive(agent)}>
+                {agent.archived ? (
+                  <ArchiveRestoreIcon className="mr-2 size-3.5" />
+                ) : (
+                  <ArchiveIcon className="mr-2 size-3.5" />
+                )}
+                {agent.archived ? t("agents.restore") : t("agents.archive")}
+              </DropdownMenuItem>
+            ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}

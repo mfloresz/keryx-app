@@ -102,3 +102,28 @@ describe("apiChatRepository.getChat message validation", () => {
     await expect(apiChatRepository.getChat("missing")).resolves.toBeNull();
   });
 });
+
+describe("apiChatRepository.regenerateTitle", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("posts to the regenerate-title endpoint with the language", async () => {
+    const fetchMock = stubFetchJson({
+      ...baseChat,
+      title: "El amor de Dios",
+      messages: [],
+    });
+
+    const chat = await apiChatRepository.regenerateTitle("chat1", "es");
+
+    expect(chat.title).toBe("El amor de Dios");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(url).toContain("/api/chats/chat1/regenerate-title");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ language: "es" });
+  });
+});

@@ -61,8 +61,20 @@ type chatRunParams struct {
 	delegateDepth int
 	// agentID is the effective agent of this run ("" for plain chats);
 	// used to scope memories and delegated task chats.
-	agentID   string
-	projectID string
+	agentID string
+	// approvalMode is this run's effective approval mode ("ask"|"auto"|
+	// "never"); delegate flows it down to children.
+	approvalMode string
+	// originChannel records where the requesting turn came from ("web"
+	// for the HTTP chat path, "telegram" for Telegram turns, "" for
+	// system/work runs). turnKind is "user" for direct user turns and
+	// "work" for durable-task executions; "" on legacy/internal callers
+	// is treated as a direct user turn. runKind is the task kind for
+	// work runs ("" for direct turns).
+	originChannel string
+	turnKind      string
+	runKind       string
+	projectID     string
 	// steerDrain returns queued mid-run steering messages for this chat.
 	steerDrain func() []string
 	// extraUsage accumulates sub-agent (delegate) token usage so the run's
@@ -93,6 +105,27 @@ type chatToolOptions struct {
 	delegateForced bool
 	project        bool
 	loadSkill      bool
+	// createBot registers the create_bot tool (principal agent runs only;
+	// execCreateBotTool re-checks).
+	createBot bool
+	// triggers registers trigger_info/trigger/delete_trigger (agent runs
+	// only; exec re-checks agent + authority).
+	triggers bool
+	// infoTools registers the introspection/self tools (usage, models,
+	// session search, decide/extract, memory log, team memory, skills).
+	infoTools bool
+	// waits registers check_back/wait_until/list_waits/cancel_wait
+	// (agent runs only).
+	waits bool
+	// threadTools registers thread management + self-threads (agent
+	// runs only).
+	threadTools bool
+	// chiefTools registers principal-only team tools (principal runs
+	// only; exec re-checks).
+	chiefTools bool
+	// inboxTools registers message_person/list_unread_notifications
+	// (agent runs only).
+	inboxTools bool
 	// mcpDefs are the discovered MCP tool definitions for this run.
 	mcpDefs []ai.ToolDefinition
 	// agentTools is the agent bundle's Tools whitelist (empty = defaults).
@@ -102,7 +135,8 @@ type chatToolOptions struct {
 // chatToolSet assembles the final tool list for a chat run: update_artifact
 // (default-on, whitelist-gated), web_search (only when the instance feature
 // is active AND whitelisted), project tools (follow the chat's project, never
-// agent-selectable) and load_skill (when enabled skills exist).
+// agent-selectable), load_skill (when allowed skills exist) and create_bot
+// (principal runs only).
 func chatToolSet(o chatToolOptions) []ai.ToolDefinition {
 	tools := []ai.ToolDefinition{}
 	if agentToolAllowed(store.AgentToolUpdateArtifact, o.agentTools) {
@@ -122,6 +156,31 @@ func chatToolSet(o chatToolOptions) []ai.ToolDefinition {
 	}
 	if o.delegate && (o.delegateForced || agentToolAllowed(store.AgentToolDelegate, o.agentTools)) {
 		tools = append(tools, buildDelegateToolDefinition())
+	}
+	if o.createBot {
+		tools = append(tools, buildCreateBotToolDefinition())
+	}
+	if o.triggers {
+		tools = append(tools, buildTriggerInfoToolDefinition(), buildTriggerToolDefinition(), buildDeleteTriggerToolDefinition())
+	}
+	if o.infoTools {
+		tools = append(tools, buildInfoToolDefinitions()...)
+		tools = append(tools, buildSkillManageToolDefinition())
+	}
+	if o.waits {
+		tools = append(tools, buildWaitToolDefinitions()...)
+	}
+	if o.threadTools {
+		tools = append(tools, buildThreadToolDefinitions()...)
+		tools = append(tools, buildSelfManageToolDefinitions()...)
+		tools = append(tools, buildRoomToolDefinitions()...)
+		tools = append(tools, buildBoardToolDefinitions()...)
+	}
+	if o.chiefTools {
+		tools = append(tools, buildChiefToolDefinitions()...)
+	}
+	if o.inboxTools {
+		tools = append(tools, buildNotificationToolDefinitions()...)
 	}
 	if o.searchKnowledge {
 		tools = append(tools, buildSearchKnowledgeToolDefinition())
@@ -171,7 +230,83 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 				active.setProcessParts(p.timeline.partsSnapshot())
 			})
 		case "load_skill":
-			return s.execLoadSkillTool(p.userID, input)
+			return s.execLoadSkillTool(p.userID, p.agentID, input)
+		case "create_bot":
+			return s.execCreateBotTool(p, input)
+		case "trigger_info":
+			return s.execTriggerInfoTool(p, input)
+		case "trigger":
+			return s.execTriggerTool(p, input)
+		case "delete_trigger":
+			return s.execDeleteTriggerTool(p, input)
+		case "usage_limits":
+			return s.execUsageLimitsTool(p)
+		case "list_models":
+			return s.execListModelsTool(p)
+		case "session_search":
+			return s.execSessionSearchTool(p, input)
+		case "decide":
+			return s.execDecideTool(ctx, p, input)
+		case "extract":
+			return s.execExtractTool(ctx, p, input)
+		case "memory_log":
+			return s.execMemoryLogTool(p, input)
+		case "propose_team_memory":
+			return s.execTeamMemoryTool(p, input)
+		case "skills_list":
+			return s.execSkillsListTool(p, input)
+		case "skill_manage":
+			return s.execSkillManageTool(p, input)
+		case "check_back":
+			return s.execCheckBackTool(p, input)
+		case "wait_until":
+			return s.execWaitUntilTool(p, input)
+		case "list_waits":
+			return s.execListWaitsTool(p)
+		case "cancel_wait":
+			return s.execCancelWaitTool(p, input)
+		case "list_threads":
+			return s.execListThreadsTool(p)
+		case "close_thread":
+			return s.execCloseThreadTool(p, input)
+		case "rename_thread":
+			return s.execRenameThreadTool(p, input)
+		case "set_main_thread":
+			return s.execSetMainThreadTool(p, input)
+		case "start_thread":
+			return s.execStartThreadTool(p, input)
+		case "burst":
+			return s.execBurstTool(p, input)
+		case "assignment_status":
+			return s.execAssignmentStatusTool(p, input)
+		case "propose_profile":
+			return s.execProposeProfileTool(p, input)
+		case "propose_model":
+			return s.execProposeModelTool(p, input)
+		case "propose_bot_deletion":
+			return s.execProposeBotDeletionTool(p, input)
+		case "retry_thread":
+			return s.execRetryThreadTool(p, input)
+		case "propose_team_setup":
+			return s.execProposeTeamSetupTool(p, input)
+		case "list_team_library":
+			return s.execListTeamLibraryTool(p)
+		case "list_rooms":
+			return s.execListRoomsTool(p)
+		case "post_to_room":
+			return s.execPostToRoomTool(p, input)
+		case "manage_room":
+			return s.execManageRoomTool(p, input)
+		case "message_person":
+			return s.execMessagePersonTool(p, input)
+		case "list_unread_notifications":
+			return s.execListUnreadNotificationsTool(p)
+		case "board_add":
+			return s.execBoardAddTool(p, input)
+		case "board_list":
+			return s.execBoardListTool(p, input)
+		case "board_update":
+			return s.execBoardUpdateTool(p, input)
 		case "fetch_url":
 			return execFetchURLTool(input, func(title, rawURL string) {
 				active.broadcast("source", map[string]string{

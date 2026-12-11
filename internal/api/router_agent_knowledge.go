@@ -51,9 +51,8 @@ func (s *Server) agentKnowledgeMeta(ids []string, ownerID string) []store.Attach
 }
 
 // agentResponse wraps an agent for JSON responses. Knowledge metadata is
-// resolved against the agent's owner when it has one (user-owned agents own
-// their files); for global agents (no owner) it falls back to the requesting
-// user, which is how an admin sees the files they uploaded to a global agent.
+// resolved against the agent's owner: agents are strictly per-user, so the
+// owner is the requester for every agent they can see.
 func (s *Server) agentResponse(ag *store.Agent, requesterID string) agentJSON {
 	owner := ag.OwnerID
 	if owner == "" {
@@ -64,16 +63,17 @@ func (s *Server) agentResponse(ag *store.Agent, requesterID string) agentJSON {
 
 // canManageAgentByID reports whether the caller may upload/delete knowledge
 // on the agent record.
-func (s *Server) canManageAgentByID(agentID, userID string, isAdmin bool) (*store.AgentRecordView, bool) {
+func (s *Server) canManageAgentByID(agentID, userID string) (*store.AgentRecordView, bool) {
 	record, err := s.Store.GetAgentRecord(agentID)
 	if err != nil {
 		return nil, false
 	}
 	view := &store.AgentRecordView{
-		ID:      record.Id,
-		OwnerID: record.GetString("owner"),
+		ID:          record.Id,
+		OwnerID:     record.GetString("owner"),
+		IsPrincipal: record.GetBool("is_principal"),
 	}
-	return view, canManageAgent(view, userID, isAdmin)
+	return view, canManageAgent(view, userID)
 }
 
 // handleUploadAgentKnowledge accepts the same multipart shape as the chat
@@ -81,10 +81,9 @@ func (s *Server) canManageAgentByID(agentID, userID string, isAdmin bool) (*stor
 // for the agent (chat = "").
 func (s *Server) handleUploadAgentKnowledge(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
-	isAdmin := s.isRequestAdmin(r)
 	agentID := r.PathValue("id")
 
-	if _, ok := s.canManageAgentByID(agentID, userID, isAdmin); !ok {
+	if _, ok := s.canManageAgentByID(agentID, userID); !ok {
 		errorResponse(w, "Agent not found", http.StatusNotFound)
 		return
 	}
@@ -109,8 +108,6 @@ func (s *Server) handleListAgentKnowledge(w http.ResponseWriter, r *http.Request
 	}
 	owner := ag.OwnerID
 	if owner == "" {
-		// Global agent: files resolve only against the requesting user
-		// (the admin who uploaded them).
 		owner = userID
 	}
 	meta := s.agentKnowledgeMeta(ag.Knowledge, owner)
@@ -123,11 +120,10 @@ func (s *Server) handleListAgentKnowledge(w http.ResponseWriter, r *http.Request
 // handleDeleteAgentKnowledge removes one knowledge attachment, owner-scoped.
 func (s *Server) handleDeleteAgentKnowledge(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
-	isAdmin := s.isRequestAdmin(r)
 	agentID := r.PathValue("id")
 	attachmentID := r.PathValue("attachmentId")
 
-	view, ok := s.canManageAgentByID(agentID, userID, isAdmin)
+	view, ok := s.canManageAgentByID(agentID, userID)
 	if !ok {
 		errorResponse(w, "Agent not found", http.StatusNotFound)
 		return

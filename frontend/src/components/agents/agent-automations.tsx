@@ -186,7 +186,8 @@ export function AgentAutomationsSection({ agentId }: { agentId: string }) {
               >
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium">
-                    {formatScheduleLabel(automation.schedule, t)}
+                    {automation.name ||
+                      formatScheduleLabel(automation.schedule, t)}
                   </p>
                   <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
                     {automation.taskPrompt}
@@ -298,6 +299,7 @@ function CreateAutomationDialog({
   const [webhookOutUrl, setWebhookOutUrl] = React.useState("");
   const [outputSchema, setOutputSchema] = React.useState("");
   const [allowWriteTools, setAllowWriteTools] = React.useState(false);
+  const [delivery, setDelivery] = React.useState("chat");
   const [isCreating, setIsCreating] = React.useState(false);
 
   function reset() {
@@ -307,6 +309,7 @@ function CreateAutomationDialog({
     setWebhookOutUrl("");
     setOutputSchema("");
     setAllowWriteTools(false);
+    setDelivery("chat");
   }
 
   async function handleCreate() {
@@ -323,6 +326,7 @@ function CreateAutomationDialog({
         webhookOutUrl: webhookOutUrl.trim() || undefined,
         outputSchema: outputSchema.trim() || undefined,
         allowWriteTools,
+        delivery: delivery === "chat" ? undefined : delivery,
       });
       onCreated(created);
       onOpenChange(false);
@@ -395,6 +399,44 @@ function CreateAutomationDialog({
               placeholder={t("automations.taskPromptPlaceholder")}
               rows={4}
             />
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="automation-delivery">
+              {t("automations.delivery")}
+            </Label>
+            <Select
+              items={{
+                chat: t("automations.deliveryChat"),
+                "chat,inbox": t("automations.deliveryChatInbox"),
+                inbox: t("automations.deliveryInbox"),
+                telegram: t("automations.deliveryTelegram"),
+                "telegram,inbox": t("automations.deliveryTelegramInbox"),
+              }}
+              value={delivery}
+              onValueChange={(value) => setDelivery(String(value))}
+            >
+              <SelectTrigger id="automation-delivery">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="chat">
+                  {t("automations.deliveryChat")}
+                </SelectItem>
+                <SelectItem value="chat,inbox">
+                  {t("automations.deliveryChatInbox")}
+                </SelectItem>
+                <SelectItem value="inbox">
+                  {t("automations.deliveryInbox")}
+                </SelectItem>
+                <SelectItem value="telegram">
+                  {t("automations.deliveryTelegram")}
+                </SelectItem>
+                <SelectItem value="telegram,inbox">
+                  {t("automations.deliveryTelegramInbox")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           <div className="space-y-1.5">

@@ -37,6 +37,42 @@ func uiMessageText(m map[string]any) string {
 	return b.String()
 }
 
+// finalAnswerFromStoredMessage extracts the final answer text from a
+// persisted UI message (see finalAnswerText). Returns "" when the
+// message has no text parts at all, so callers can fall back to the
+// provider's aggregate text for non-streaming paths.
+func finalAnswerFromStoredMessage(m map[string]any) string {
+	rawParts, _ := m["parts"].([]any)
+	parts := make([]map[string]any, 0, len(rawParts))
+	for _, p := range rawParts {
+		if pm, ok := p.(map[string]any); ok {
+			parts = append(parts, pm)
+		}
+	}
+	return finalAnswerText(parts)
+}
+
+// finalTextForMessage loads a chat's messages and returns the final
+// answer text of the message with the given id. Falls back to fallback
+// (the provider's accumulated text) only when the message cannot be
+// found or carries no parts at all — when parts exist but end on an
+// internal step, the empty final answer is the truthful result.
+func (s *Server) finalTextForMessage(chatID, messageID, fallback string) string {
+	stored, err := s.Store.ChatMessages(chatID)
+	if err != nil {
+		return strings.TrimSpace(fallback)
+	}
+	for _, m := range stored {
+		if id, _ := m["id"].(string); id == messageID {
+			if rawParts, _ := m["parts"].([]any); len(rawParts) == 0 {
+				return strings.TrimSpace(fallback)
+			}
+			return finalAnswerFromStoredMessage(m)
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
 // uiMessageSize estimates a stored UI message's size from its text parts.
 func uiMessageSize(m map[string]any) int {
 	return len(uiMessageText(m))

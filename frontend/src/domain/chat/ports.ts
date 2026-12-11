@@ -34,6 +34,8 @@ export interface ChatRepository {
   deleteChat(chatId: string): Promise<void>;
   deleteAllChats(): Promise<void>;
   updateTitle(chatId: string, title: string | null): Promise<ChatRecord>;
+  /** Re-runs AI title generation for a chat, overwriting its current title. */
+  regenerateTitle(chatId: string, language?: string): Promise<ChatRecord>;
   updateVisibility(
     chatId: string,
     visibility: ChatRecord["visibility"],

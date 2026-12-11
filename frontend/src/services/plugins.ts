@@ -98,6 +98,7 @@ export interface TelegramConfig {
   allowedIds: number[];
   notifyChatId: number;
   notifyTasks: boolean;
+  useMarkdownV2: boolean;
 }
 
 export const getTelegramConfig = () =>
@@ -110,6 +111,7 @@ export const setTelegramConfig = (payload: {
   allowedIds: number[];
   notifyChatId: number;
   notifyTasks: boolean;
+  useMarkdownV2: boolean;
 }) =>
   apiFetch("/api/telegram/config", {
     method: "PUT",

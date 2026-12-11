@@ -17,6 +17,8 @@ export interface GallerySkill {
   shared?: boolean;
   mine?: boolean;
   active?: boolean;
+  agentId?: string;
+  agentName?: string;
 }
 
 export interface SkillFileInfo {
@@ -47,6 +49,8 @@ export const createSkill = (payload: {
   allowedTools?: string[];
   enabled: boolean;
   shared?: boolean;
+  /** Bind the skill privately to one of the caller's agents. */
+  agentId?: string;
 }) =>
   capFetch("/api/skills", {
     method: "POST",
@@ -75,17 +79,21 @@ export const deleteSkill = (id: string) =>
   );
 
 /** Import a SKILL.md document pasted as text (owned by the caller). */
-export const importSkillMarkdown = (content: string, shared = false) =>
+export const importSkillMarkdown = (
+  content: string,
+  shared = false,
+  agentId?: string,
+) =>
   capFetch("/api/skills/import", {
     method: "POST",
-    body: JSON.stringify({ content, shared }),
+    body: JSON.stringify({ content, shared, agentId }),
   }).then((r) => readJson<GallerySkill>(r));
 
 /** Import a SKILL.md document from an http(s) URL (SSRF-guarded server-side). */
-export const importSkillFromURL = (url: string, shared = false) =>
+export const importSkillFromURL = (url: string, shared = false, agentId?: string) =>
   capFetch("/api/skills/import-url", {
     method: "POST",
-    body: JSON.stringify({ url, shared }),
+    body: JSON.stringify({ url, shared, agentId }),
   }).then((r) => readJson<GallerySkill>(r));
 
 /** One bundled text file of a folder-shaped skill import. */
@@ -100,16 +108,18 @@ export interface SkillBundleFileInput {
 export const importSkillBundleFiles = (
   files: SkillBundleFileInput[],
   shared = false,
+  agentId?: string,
 ) =>
   capFetch("/api/skills/import-bundle", {
     method: "POST",
-    body: JSON.stringify({ files, shared }),
+    body: JSON.stringify({ files, shared, agentId }),
   }).then((r) => readJson<GallerySkill>(r));
 
 /** Import a folder-shaped skill uploaded as a .zip archive of the folder. */
-export const importSkillBundleZip = (file: File) => {
+export const importSkillBundleZip = (file: File, agentId?: string) => {
   const form = new FormData();
   form.append("bundle", file);
+  if (agentId) form.append("agentId", agentId);
   return capFetch("/api/skills/import-bundle", {
     method: "POST",
     body: form,

@@ -9,23 +9,27 @@ func (s *Store) ensureAgentsCollection(users *core.Collection) (*core.Collection
 		// Best-effort: these uniques were never enforced (see below), so
 		// existing duplicates would make the migration fail; keep the old
 		// definition and warn instead of blocking startup.
-		s.ensureIndexBestEffort(existing, "idx_agents_owner_builtin_unique", true, "owner, builtin_id", "builtin_id != ''")
+		s.ensureIndexBestEffort(existing, "idx_agents_owner_principal_unique", true, "owner, is_principal", "is_principal = true")
 		s.ensureIndexBestEffort(existing, "idx_agents_owner_name_unique", true, "owner, name", "")
 		return existing, nil
 	}
 	c := core.NewBaseCollection(AgentsCollection)
-	// Visibility: everyone authenticated sees globals; users see their own.
-	listViewRule := "@request.auth.id != '' && (owner = null || owner = '' || owner = @request.auth.id)"
-	createRule := "@request.auth.id != '' && (owner = @request.auth.id || (@request.auth.role='admin' && (owner = null || owner = '')))"
-	updateDeleteRule := "@request.auth.id != '' && (owner = @request.auth.id || (@request.auth.role='admin' && (owner = null || owner = '')))"
+	// Agents are strictly per-user: admins get no special access to other
+	// users' agents (moderation of a user happens at account level).
+	ownRule := "@request.auth.id != '' && owner = @request.auth.id"
+	listViewRule := ownRule
+	createRule := ownRule
+	updateDeleteRule := ownRule
 	c.ListRule = new(listViewRule)
 	c.ViewRule = new(listViewRule)
 	c.CreateRule = new(createRule)
 	c.UpdateRule = new(updateDeleteRule)
 	c.DeleteRule = new(updateDeleteRule)
 
-	c.Fields.Add(&core.TextField{Name: "builtin_id", Max: 80})
 	c.Fields.Add(&core.RelationField{Name: "owner", CollectionId: users.Id, MaxSelect: 1})
+	// is_principal marks the one system-seeded agent of a user (see
+	// EnsurePrincipalAgent): never deletable, settable only by the seed.
+	c.Fields.Add(&core.BoolField{Name: "is_principal"})
 	c.Fields.Add(&core.TextField{Name: "name", Required: true, Max: 80})
 	c.Fields.Add(&core.TextField{Name: "description", Max: 300})
 	c.Fields.Add(&core.TextField{Name: "system_prompt", Required: true, Max: 10000})
@@ -39,15 +43,17 @@ func (s *Store) ensureAgentsCollection(users *core.Collection) (*core.Collection
 	c.Fields.Add(&core.NumberField{Name: "max_steps", OnlyInt: true})
 	c.Fields.Add(&core.TextField{Name: "approval_mode", Max: 10})
 	c.Fields.Add(&core.TextField{Name: "space_id", Max: 30})
+	c.Fields.Add(&core.BoolField{Name: "archived"})
+	c.Fields.Add(&core.BoolField{Name: "mcp_restricted"})
+	c.Fields.Add(&core.JSONField{Name: "mcp_server_ids"})
 	addSystemDateFields(c)
 
-	// One override per builtin per owner; unique name per owner. The builtin
-	// index is partial (builtin_id != '') because custom agents carry
-	// builtin_id = '' and a user may own many of those. NOTE: AddIndex's
-	// 3rd argument is the column list and the 4th is an optional WHERE
-	// expression — passing a second column name there silently creates a
-	// single-column partial index instead of a composite one.
-	c.AddIndex("idx_agents_owner_builtin_unique", true, "owner, builtin_id", "builtin_id != ''")
+	// One principal per owner (partial: mates carry is_principal = false);
+	// unique name per owner. NOTE: AddIndex's 3rd argument is the column
+	// list and the 4th is an optional WHERE expression — passing a second
+	// column name there silently creates a single-column partial index
+	// instead of a composite one.
+	c.AddIndex("idx_agents_owner_principal_unique", true, "owner, is_principal", "is_principal = true")
 	c.AddIndex("idx_agents_owner_name_unique", true, "owner, name", "")
 
 	if err := s.App.Save(c); err != nil {
@@ -76,6 +82,9 @@ func (s *Store) migrateChatsCollectionForAgents(c *core.Collection) error {
 	if err := s.ensureField(c, &core.TextField{Name: "group_id", Max: 30}); err != nil {
 		return err
 	}
+	if err := s.ensureField(c, &core.BoolField{Name: "closed"}); err != nil {
+		return err
+	}
 	return s.ensureField(c, &core.TextField{Name: "space_id", Max: 30})
 }
 
@@ -85,6 +94,7 @@ func (s *Store) migrateChatsCollectionForAgents(c *core.Collection) error {
 // No-op when they already exist (fresh installs get them at creation).
 func (s *Store) migrateAgentsCollectionForBundles(c *core.Collection) error {
 	for _, f := range []core.Field{
+		&core.BoolField{Name: "is_principal"},
 		&core.JSONField{Name: "tools"},
 		&core.JSONField{Name: "skills"},
 		&core.JSONField{Name: "knowledge"},
@@ -94,6 +104,9 @@ func (s *Store) migrateAgentsCollectionForBundles(c *core.Collection) error {
 		&core.NumberField{Name: "max_steps", OnlyInt: true},
 		&core.TextField{Name: "approval_mode", Max: 10},
 		&core.TextField{Name: "space_id", Max: 30},
+		&core.BoolField{Name: "archived"},
+		&core.BoolField{Name: "mcp_restricted"},
+		&core.JSONField{Name: "mcp_server_ids"},
 	} {
 		if err := s.ensureField(c, f); err != nil {
 			return err

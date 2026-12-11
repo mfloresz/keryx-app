@@ -107,7 +107,7 @@ func (s *Server) buildGroupPromptSection(group *store.BotGroup, userID string) s
 	if group == nil || len(group.MemberIDs) == 0 {
 		return ""
 	}
-	agents, err := s.Store.ListEffectiveAgents(userID, false)
+	agents, err := s.Store.ListEffectiveAgents(userID)
 	if err != nil {
 		return ""
 	}

@@ -6,7 +6,9 @@
 
 export type ParsedSchedule =
   | { kind: "every"; value: number; unit: "m" | "h" }
-  | { kind: "daily"; time: string };
+  | { kind: "daily"; time: string }
+  | { kind: "once"; at: string }
+  | { kind: "cron"; expr: string; zone: string };
 
 /** Parses a schedule spec; returns null when it is malformed. */
 export function parseSchedule(spec: string): ParsedSchedule | null {
@@ -26,6 +28,14 @@ export function parseSchedule(spec: string): ParsedSchedule | null {
     if (!/^\d{2}:\d{2}$/.test(arg)) return null;
     return { kind: "daily", time: arg };
   }
+  if (kind === "once") {
+    return arg ? { kind: "once", at: arg } : null;
+  }
+  if (kind === "cron") {
+    const at = arg.lastIndexOf("@");
+    if (at <= 0) return null;
+    return { kind: "cron", expr: arg.slice(0, at), zone: arg.slice(at + 1) };
+  }
   return null;
 }
 
@@ -41,6 +51,12 @@ type Translate = (
 export function formatScheduleLabel(spec: string, t: Translate): string {
   const parsed = parseSchedule(spec);
   if (!parsed) return spec;
+  if (parsed.kind === "once") {
+    return t("automations.onceAt", { time: parsed.at });
+  }
+  if (parsed.kind === "cron") {
+    return t("automations.cronLabel", { expr: parsed.expr, zone: parsed.zone });
+  }
   if (parsed.kind === "daily") {
     return t("automations.dailyAt", { time: parsed.time });
   }

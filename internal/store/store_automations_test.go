@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
-	"keryx-server/internal/config"
 )
 
 func TestAgentBundleRoundtripAndValidation(t *testing.T) {
@@ -22,7 +21,7 @@ func TestAgentBundleRoundtripAndValidation(t *testing.T) {
 		Skills:         []string{"writing", "editing"},
 		Knowledge:      []string{"att1", "att2"},
 		StarterPrompts: []string{"  Hola  ", "Dame ideas"},
-	}, alice, "")
+	}, alice)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}
@@ -51,15 +50,23 @@ func TestAgentBundleRoundtripAndValidation(t *testing.T) {
 		t.Errorf("starter prompts roundtrip = %v", got.StarterPrompts)
 	}
 
-	// Builtin catalog agents carry empty bundles.
-	if len(config.DefaultAgents) > 0 {
-		builtin, err := s.GetAgentForStream(config.DefaultAgents[0].ID, alice)
-		if err != nil {
-			t.Fatalf("get builtin agent: %v", err)
-		}
-		if builtin.Tools != nil || builtin.Skills != nil || builtin.Knowledge != nil || builtin.StarterPrompts != nil {
-			t.Errorf("builtin bundles not empty: %+v", builtin)
-		}
+	// The seeded principal carries empty bundles and is unique per user.
+	principal, err := s.EnsurePrincipalAgent(alice)
+	if err != nil {
+		t.Fatalf("ensure principal: %v", err)
+	}
+	if !principal.IsPrincipal || principal.Source != AgentSourcePrincipal {
+		t.Errorf("principal flags = %+v", principal)
+	}
+	if principal.Tools != nil || principal.Skills != nil || principal.Knowledge != nil || principal.StarterPrompts != nil {
+		t.Errorf("principal bundles not empty: %+v", principal)
+	}
+	again, err := s.EnsurePrincipalAgent(alice)
+	if err != nil || again.ID != principal.ID {
+		t.Errorf("ensure principal not idempotent: again=%v err=%v", again, err)
+	}
+	if _, err := s.GetAgentForStream(principal.ID, "bobtestuser001"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("foreign principal visible: err=%v", err)
 	}
 
 	// Validation rules (create path).
@@ -85,7 +92,7 @@ func TestAgentBundleRoundtripAndValidation(t *testing.T) {
 		t.Run("create/"+tc.name, func(t *testing.T) {
 			a := &Agent{Name: "V", SystemPrompt: "sys"}
 			tc.mut(a)
-			if _, err := s.CreateAgent(a, alice, ""); !errors.Is(err, ErrInvalid) {
+			if _, err := s.CreateAgent(a, alice); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("expected ErrInvalid, got %v", err)
 			}
 		})

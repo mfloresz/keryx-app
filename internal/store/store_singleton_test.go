@@ -126,7 +126,7 @@ func TestUpdateAgentRejectsOversizeDescriptionAndIcon(t *testing.T) {
 	const alice = "alicetestuser01"
 	s.createTestUser(t, alice, "alice@test.local")
 
-	ag, err := s.CreateAgent(&Agent{Name: "V", SystemPrompt: "sys"}, alice, "")
+	ag, err := s.CreateAgent(&Agent{Name: "V", SystemPrompt: "sys"}, alice)
 	if err != nil {
 		t.Fatalf("create agent: %v", err)
 	}

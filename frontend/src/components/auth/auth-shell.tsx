@@ -29,16 +29,16 @@ export function AuthShell({
   const [imageFailed, setImageFailed] = React.useState(false);
 
   return (
-    <div className="box-border flex h-[100dvh] overflow-hidden bg-muted p-6 sm:p-8 lg:p-10">
-      <div className="mx-auto flex h-full w-full max-w-6xl items-center justify-center">
+    <div className="box-border flex h-[100dvh] overflow-y-auto bg-muted p-6 sm:p-8 lg:p-10">
+      <div className="mx-auto flex min-h-full w-full max-w-6xl items-center justify-center">
         <div
           className={cn(
             "grid w-full overflow-hidden rounded-[28px] border border-border/70 bg-background md:aspect-[4/3] md:h-[calc(100dvh-6rem)] md:w-auto md:grid-cols-2",
             className,
           )}
         >
-          <div className="flex min-h-0 items-center justify-center px-5 py-6 sm:px-10 sm:py-8 md:aspect-[2/3] md:px-12 md:py-10">
-            <div className="w-full max-w-[28rem]">{children}</div>
+          <div className="flex min-h-0 overflow-y-auto px-5 py-6 sm:px-10 sm:py-8 md:aspect-[2/3] md:px-12 md:py-6">
+            <div className="m-auto w-full max-w-[28rem]">{children}</div>
           </div>
 
           <div className="relative hidden min-h-0 overflow-hidden bg-[linear-gradient(180deg,rgba(255,255,255,0.7),rgba(250,246,239,0.95))] md:flex md:aspect-[2/3]">

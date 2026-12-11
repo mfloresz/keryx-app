@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -14,23 +15,47 @@ const maxAutomationsPerUser = 20
 const (
 	AutomationRunStatusSuccess = "success"
 	AutomationRunStatusError   = "error"
+	AutomationRunStatusSkipped = "skipped"
 )
 
 // Automation is a scheduled agent run owned by one user. agent_id is plain
 // text (not a Relation), same policy as chats.agent_id, so deleting an agent
 // never breaks automations — the run falls back to the base prompt.
 type Automation struct {
-	ID                  string `json:"id"`
-	OwnerID             string `json:"ownerId,omitempty"`
-	AgentID             string `json:"agentId"`
-	TaskPrompt          string `json:"taskPrompt"`
-	Schedule            string `json:"schedule"`
-	WebhookOutURL       string `json:"webhookOutUrl,omitempty"`
+	ID      string `json:"id"`
+	OwnerID string `json:"ownerId,omitempty"`
+	AgentID string `json:"agentId"`
+	// Name is an optional human label (agent-created routines always carry
+	// one); empty falls back to the schedule/prompt in UIs.
+	Name          string `json:"name,omitempty"`
+	TaskPrompt    string `json:"taskPrompt"`
+	Schedule      string `json:"schedule"`
+	WebhookOutURL string `json:"webhookOutUrl,omitempty"`
 	// OutputSchema is an optional JSON Schema the run's answer must match
 	// (sent as response_format json_schema when the provider supports it,
 	// and validated server-side after the run).
-	OutputSchema        string `json:"outputSchema,omitempty"`
-	AllowWriteTools     bool   `json:"allowWriteTools"`
+	OutputSchema    string `json:"outputSchema,omitempty"`
+	AllowWriteTools bool   `json:"allowWriteTools"`
+	// Checks optionally gates each run behind cheap pre-AI conditions
+	// (comma list: notifications, proposals, task_failures). When set and
+	// nothing triggers, the run is skipped (recorded as NOTHING NEW) and
+	// no model turn happens.
+	Checks string `json:"checks,omitempty"`
+	// Overlap is the policy when a run_now fires while a run is active:
+	// "skip" (default) drops it as skipped; "queue" runs once more after.
+	Overlap string `json:"overlap,omitempty"`
+	// TimeoutMinutes caps one run (0 = default task timeout).
+	TimeoutMinutes int `json:"timeoutMinutes,omitempty"`
+	// SourceChatID is the chat where the automation was created (from the
+	// trigger tool): run reports are posted there as bot lines.
+	SourceChatID string `json:"sourceChatId,omitempty"`
+	// SameConversation reuses one chat across runs instead of a fresh
+	// task chat per run.
+	SameConversation bool `json:"sameConversation,omitempty"`
+	// Delivery is the comma-separated result destinations for a run
+	// ("chat" = source chat bot line, "inbox", "telegram"; empty =
+	// "chat", the historical source-chat report).
+	Delivery            string `json:"delivery,omitempty"`
 	Enabled             bool   `json:"enabled"`
 	ChatID              string `json:"chatId,omitempty"`
 	LastRun             string `json:"lastRun,omitempty"`
@@ -67,11 +92,18 @@ func (s *Store) ensureAutomationsCollection(users *core.Collection) (*core.Colle
 	c.DeleteRule = new(ownerOnly)
 	c.Fields.Add(&core.RelationField{Name: "owner", Required: true, CollectionId: users.Id, MaxSelect: 1})
 	c.Fields.Add(&core.TextField{Name: "agent_id", Max: 80})
-	c.Fields.Add(&core.TextField{Name: "task_prompt", Required: true, Max: 8000})
+	c.Fields.Add(&core.TextField{Name: "name", Max: 80})
+	c.Fields.Add(&core.TextField{Name: "task_prompt", Required: true, Max: 20000})
 	c.Fields.Add(&core.TextField{Name: "schedule", Required: true, Max: 40})
 	c.Fields.Add(&core.TextField{Name: "webhook_out_url", Max: 1000})
 	c.Fields.Add(&core.TextField{Name: "output_schema", Max: maxLongTextChars})
 	c.Fields.Add(&core.BoolField{Name: "allow_write_tools"})
+	c.Fields.Add(&core.TextField{Name: "checks", Max: 200})
+	c.Fields.Add(&core.TextField{Name: "overlap", Max: 10})
+	c.Fields.Add(&core.NumberField{Name: "timeout_minutes", OnlyInt: true})
+	c.Fields.Add(&core.TextField{Name: "source_chat_id", Max: 30})
+	c.Fields.Add(&core.BoolField{Name: "same_conversation"})
+	c.Fields.Add(&core.TextField{Name: "delivery", Max: 80})
 	c.Fields.Add(&core.BoolField{Name: "enabled"})
 	c.Fields.Add(&core.TextField{Name: "chat_id", Max: 30})
 	c.Fields.Add(&core.TextField{Name: "last_run", Max: 40})
@@ -85,9 +117,33 @@ func (s *Store) ensureAutomationsCollection(users *core.Collection) (*core.Colle
 	return c, nil
 }
 
-// migrateAutomationsCollection adds output_schema to an existing collection.
+// migrateAutomationsCollection adds output_schema and name to an existing
+// collection.
 func (s *Store) migrateAutomationsCollection(c *core.Collection) error {
-	return s.ensureField(c, &core.TextField{Name: "output_schema", Max: maxLongTextChars})
+	if err := s.ensureField(c, &core.TextField{Name: "output_schema", Max: maxLongTextChars}); err != nil {
+		return err
+	}
+	if err := s.ensureField(c, &core.TextField{Name: "name", Max: 80}); err != nil {
+		return err
+	}
+	// Automation instructions cap raised 8000 -> 20000 (parity with
+	// OpenMausBot routine instructions).
+	if err := s.ensureFieldMax(c, "task_prompt", 20000); err != nil {
+		return err
+	}
+	for _, f := range []core.Field{
+		&core.TextField{Name: "checks", Max: 200},
+		&core.TextField{Name: "overlap", Max: 10},
+		&core.NumberField{Name: "timeout_minutes", OnlyInt: true},
+		&core.TextField{Name: "source_chat_id", Max: 30},
+		&core.BoolField{Name: "same_conversation"},
+		&core.TextField{Name: "delivery", Max: 80},
+	} {
+		if err := s.ensureField(c, f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ensureAutomationRunsCollection creates the automation_runs collection: one
@@ -122,11 +178,18 @@ func automationFromRecord(r *core.Record) *Automation {
 		ID:                  r.Id,
 		OwnerID:             r.GetString("owner"),
 		AgentID:             r.GetString("agent_id"),
+		Name:                r.GetString("name"),
 		TaskPrompt:          r.GetString("task_prompt"),
 		Schedule:            r.GetString("schedule"),
 		WebhookOutURL:       r.GetString("webhook_out_url"),
 		OutputSchema:        r.GetString("output_schema"),
 		AllowWriteTools:     r.GetBool("allow_write_tools"),
+		Checks:              r.GetString("checks"),
+		Overlap:             r.GetString("overlap"),
+		TimeoutMinutes:      int(r.GetFloat("timeout_minutes")),
+		SourceChatID:        r.GetString("source_chat_id"),
+		SameConversation:    r.GetBool("same_conversation"),
+		Delivery:            r.GetString("delivery"),
 		Enabled:             r.GetBool("enabled"),
 		ChatID:              r.GetString("chat_id"),
 		LastRun:             r.GetString("last_run"),
@@ -140,7 +203,14 @@ func automationFromRecord(r *core.Record) *Automation {
 // validateAutomationInput checks the caller-editable fields. Schedule must
 // parse; task_prompt and webhook URL are length-capped.
 func validateAutomationInput(a *Automation) error {
-	if a.TaskPrompt == "" || len(a.TaskPrompt) > 8000 {
+	if !ValidDeliveryTokens(a.Delivery) {
+		return ErrInvalid
+	}
+	a.Name = strings.TrimSpace(a.Name)
+	if len(a.Name) > 80 {
+		return ErrInvalid
+	}
+	if a.TaskPrompt == "" || len(a.TaskPrompt) > 20000 {
 		return ErrInvalid
 	}
 	if _, err := ParseSchedule(a.Schedule); err != nil {
@@ -151,6 +221,21 @@ func validateAutomationInput(a *Automation) error {
 	}
 	if len(a.OutputSchema) > 20000 {
 		return ErrInvalid
+	}
+	switch a.Overlap {
+	case "", "skip", "queue":
+	default:
+		return ErrInvalid
+	}
+	if a.TimeoutMinutes != 0 && (a.TimeoutMinutes < 5 || a.TimeoutMinutes > 1440) {
+		return ErrInvalid
+	}
+	for _, ck := range strings.Split(a.Checks, ",") {
+		switch strings.TrimSpace(ck) {
+		case "", "notifications", "proposals", "task_failures":
+		default:
+			return ErrInvalid
+		}
 	}
 	if a.OutputSchema != "" {
 		var v any
@@ -219,11 +304,18 @@ func (s *Store) CreateAutomation(a *Automation, ownerID string) (*Automation, er
 	record := core.NewRecord(collection)
 	record.Set("owner", ownerID)
 	record.Set("agent_id", a.AgentID)
+	record.Set("name", a.Name)
 	record.Set("task_prompt", a.TaskPrompt)
 	record.Set("schedule", a.Schedule)
 	record.Set("webhook_out_url", a.WebhookOutURL)
 	record.Set("output_schema", a.OutputSchema)
 	record.Set("allow_write_tools", a.AllowWriteTools)
+	record.Set("checks", a.Checks)
+	record.Set("overlap", a.Overlap)
+	record.Set("timeout_minutes", a.TimeoutMinutes)
+	record.Set("source_chat_id", a.SourceChatID)
+	record.Set("same_conversation", a.SameConversation)
+	record.Set("delivery", a.Delivery)
 	record.Set("enabled", a.Enabled)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
@@ -247,11 +339,18 @@ func (s *Store) UpdateAutomation(id, ownerID string, a *Automation) (*Automation
 		return nil, err
 	}
 	record.Set("agent_id", a.AgentID)
+	record.Set("name", a.Name)
 	record.Set("task_prompt", a.TaskPrompt)
 	record.Set("schedule", a.Schedule)
 	record.Set("webhook_out_url", a.WebhookOutURL)
 	record.Set("output_schema", a.OutputSchema)
 	record.Set("allow_write_tools", a.AllowWriteTools)
+	record.Set("checks", a.Checks)
+	record.Set("overlap", a.Overlap)
+	record.Set("timeout_minutes", a.TimeoutMinutes)
+	record.Set("source_chat_id", a.SourceChatID)
+	record.Set("same_conversation", a.SameConversation)
+	record.Set("delivery", a.Delivery)
 	record.Set("enabled", a.Enabled)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
@@ -287,7 +386,7 @@ func (s *Store) ListDueAutomations(now time.Time) ([]Automation, error) {
 	out := make([]Automation, 0, len(records))
 	for _, r := range records {
 		t, err := time.Parse(time.RFC3339, r.GetString("next_run"))
-		if err != nil || t.After(now) {
+		if err != nil || t.Year() < 2000 || t.After(now) {
 			continue
 		}
 		out = append(out, *automationFromRecord(r))
@@ -315,7 +414,11 @@ func (s *Store) MarkAutomationRan(id string, success bool, nextRun time.Time) er
 	}
 	record.Set("consecutive_failures", failures)
 	record.Set("last_run", time.Now().UTC().Format(time.RFC3339))
-	record.Set("next_run", nextRun.UTC().Format(time.RFC3339))
+	if nextRun.IsZero() {
+		record.Set("next_run", "")
+	} else {
+		record.Set("next_run", nextRun.UTC().Format(time.RFC3339))
+	}
 	return s.App.Save(record)
 }
 
@@ -344,7 +447,7 @@ func automationRunFromRecord(r *core.Record) *AutomationRun {
 
 // RecordAutomationRun appends one execution record for an automation.
 func (s *Store) RecordAutomationRun(automationID, status, summary, outputMessageID string, tokens int) error {
-	if status != AutomationRunStatusSuccess && status != AutomationRunStatusError {
+	if status != AutomationRunStatusSuccess && status != AutomationRunStatusError && status != AutomationRunStatusSkipped {
 		return ErrInvalid
 	}
 	collection, err := s.App.FindCollectionByNameOrId(AutomationRunsCollection)

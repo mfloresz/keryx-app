@@ -15,6 +15,14 @@ export type ScheduleSpec = string;
 export interface Automation {
   id: string;
   agentId: string;
+  /** Optional human label (set by agent-created routines). */
+  name?: string;
+  checks?: string;
+  overlap?: string;
+  timeoutMinutes?: number;
+  sameConversation?: boolean;
+  delivery?: string;
+  sourceChatId?: string;
   taskPrompt: string;
   schedule: ScheduleSpec;
   webhookOutUrl: string | null;
@@ -37,6 +45,12 @@ export const listAutomations = () =>
 
 export const createAutomation = (payload: {
   agentId: string;
+  name?: string;
+  checks?: string;
+  overlap?: string;
+  timeoutMinutes?: number;
+  sameConversation?: boolean;
+  delivery?: string;
   taskPrompt: string;
   schedule: ScheduleSpec;
   webhookOutUrl?: string;
@@ -51,6 +65,12 @@ export const createAutomation = (payload: {
 export const updateAutomation = (
   id: string,
   payload: Partial<{
+    name: string;
+    checks: string;
+    overlap: string;
+    timeoutMinutes: number;
+    sameConversation: boolean;
+    delivery: string;
     taskPrompt: string;
     schedule: ScheduleSpec;
     webhookOutUrl: string | null;

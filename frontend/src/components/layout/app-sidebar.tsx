@@ -4,10 +4,13 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   FolderIcon,
+  InboxIcon,
+  Loader2Icon,
   MoreHorizontalIcon,
   PanelLeftIcon,
   PencilIcon,
   PlusIcon,
+  RefreshCwIcon,
   SearchIcon,
   Share2Icon,
   Trash2Icon,
@@ -32,6 +35,7 @@ import {
 import { SidebarViewToggle } from "#/components/layout/sidebar-view-toggle";
 import { UserMenu } from "#/components/layout/user-menu";
 import { SettingsDialog } from "#/components/settings/settings-dialog";
+import { listNotifications } from "#/services/notifications";
 import { Button } from "#/components/ui/button";
 import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import {
@@ -84,7 +88,7 @@ import { useAuth } from "#/stores/auth";
 import { useChatStore, type ChatListItem } from "#/stores/chat";
 
 export function AppSidebar() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { chats, groups, isLoading, updateChat, removeChat, fetchChats } =
     useChatStore();
   const { all: allAgents, fetchAgents } = useAgentsStore();
@@ -124,6 +128,8 @@ export function AppSidebar() {
   const [chatToDelete, setChatToDelete] = React.useState<string | null>(null);
   const [chatToRename, setChatToRename] = React.useState<string | null>(null);
   const [renameValue, setRenameValue] = React.useState("");
+  const [regeneratingTitleId, setRegeneratingTitleId] =
+    React.useState<string | null>(null);
 
   const isAdmin = session?.user.role === "admin";
 
@@ -261,10 +267,27 @@ export function AppSidebar() {
   const visibleAgents = React.useMemo(
     () =>
       allAgents.filter(
-        (agent) => !agent.spaceId || agent.spaceId === activeSpaceId,
+        (agent) =>
+          !agent.archived &&
+          (!agent.spaceId || agent.spaceId === activeSpaceId),
       ),
     [allAgents, activeSpaceId],
   );
+
+  const [unreadCount, setUnreadCount] = React.useState(0);
+  React.useEffect(() => {
+    let cancelled = false;
+    void listNotifications(true)
+      .then((items) => {
+        if (!cancelled) setUnreadCount(items.length);
+      })
+      .catch(() => {
+        if (!cancelled) setUnreadCount(0);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname]);
 
   async function openAgentHome(agentId: string) {
     try {
@@ -307,6 +330,22 @@ export function AppSidebar() {
       updateChat(id, { label: title });
     } catch {
       // Non-fatal: the title stays as it was.
+    }
+  }
+
+  async function regenerateTitle(chat: ChatListItem) {
+    if (regeneratingTitleId === chat.id) return;
+    setRegeneratingTitleId(chat.id);
+    try {
+      const repo = await getChatRepository();
+      const updated = await repo.regenerateTitle(chat.id, locale);
+      const label = updated.title?.trim() ? updated.title : chat.label;
+      updateChat(chat.id, { label });
+      toast.success(t("sidebar.regenerateTitleSuccess"));
+    } catch {
+      toast.error(t("sidebar.regenerateTitleFailed"));
+    } finally {
+      setRegeneratingTitleId(null);
     }
   }
 
@@ -428,6 +467,25 @@ export function AppSidebar() {
           <SidebarGroup>
             <SidebarGroupContent>
               <SidebarMenu>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={pathname.startsWith("/inbox")}
+                    onClick={() => void navigate({ to: "/inbox" })}
+                    tooltip={t("sidebar.inbox")}
+                  >
+                    <InboxIcon className="size-4 opacity-70" />
+                    {isCollapsed ? null : (
+                      <span className="flex flex-1 items-center justify-between">
+                        <span>{t("sidebar.inbox")}</span>
+                        {unreadCount > 0 ? (
+                          <span className="rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground">
+                            {unreadCount}
+                          </span>
+                        ) : null}
+                      </span>
+                    )}
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
                 <SidebarMenuItem>
                   <SidebarMenuButton
                     isActive={pathname.startsWith("/projects")}
@@ -710,6 +768,17 @@ export function AppSidebar() {
                                   >
                                     <PencilIcon className="mr-2 size-3.5" />
                                     {t("sidebar.rename")}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    disabled={regeneratingTitleId === item.id}
+                                    onClick={() => void regenerateTitle(item)}
+                                  >
+                                    {regeneratingTitleId === item.id ? (
+                                      <Loader2Icon className="mr-2 size-3.5 animate-spin" />
+                                    ) : (
+                                      <RefreshCwIcon className="mr-2 size-3.5" />
+                                    )}
+                                    {t("sidebar.regenerateTitle")}
                                   </DropdownMenuItem>
                                   <DropdownMenuItem
                                     onClick={() => void toggleShare(item)}

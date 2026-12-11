@@ -74,6 +74,42 @@ func (tl *processTimeline) reasoningText() string {
 	return b.String()
 }
 
+// finalAnswerText extracts the user-facing answer from ordered process
+// parts using the same rule as the web UI's partition (see
+// frontend/src/utils/partition-parts.ts): everything up to and including
+// the last internal step (reasoning or tool call) is intermediate
+// narration in the chain of thought; the text parts after it are the
+// answer. Plain-text consumers (Telegram, task summaries, inbox copies)
+// must use this instead of the provider's accumulated text, which glues
+// every step's narration together. Returns "" when the run ended on an
+// internal step with no trailing text.
+func finalAnswerText(parts []map[string]any) string {
+	lastInternal := -1
+	for i, part := range parts {
+		if isInternalPartType(partTypeOf(part)) {
+			lastInternal = i
+		}
+	}
+	var b strings.Builder
+	for _, part := range parts[lastInternal+1:] {
+		if partTypeOf(part) == "text" {
+			if text, ok := part["text"].(string); ok {
+				b.WriteString(text)
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func partTypeOf(part map[string]any) string {
+	t, _ := part["type"].(string)
+	return t
+}
+
+func isInternalPartType(t string) bool {
+	return t == "reasoning" || t == "dynamic-tool" || strings.HasPrefix(t, "tool-")
+}
+
 // appendReasoning merges the chunk into the open reasoning segment, or
 // starts a new segment when the last part is something else (a tool, a
 // source, an artifact): that boundary is what keeps successive thinking

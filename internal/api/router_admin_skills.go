@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -19,7 +20,9 @@ import (
 	"keryx-server/internal/store"
 )
 
-// skillRequest is the create/update body for skill routes.
+// skillRequest is the create/update body for skill routes. AgentID binds
+// the skill privately to one of the caller's agents (create only; ignored
+// on update, where the binding is immutable) and forbids Shared.
 type skillRequest struct {
 	Name         string   `json:"name"`
 	Description  string   `json:"description"`
@@ -27,6 +30,26 @@ type skillRequest struct {
 	AllowedTools []string `json:"allowedTools"`
 	Enabled      bool     `json:"enabled"`
 	Shared       bool     `json:"shared"`
+	AgentID      string   `json:"agentId"`
+}
+
+// validateSkillAgent resolves the optional agent binding of a skill
+// create/import: a private skill must never be shared, and its agent must
+// be visible to (owned by) the caller. Answers the error itself.
+func (s *Server) validateSkillAgent(w http.ResponseWriter, userID, agentID string, shared bool) (string, bool) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return "", true
+	}
+	if shared {
+		errorResponse(w, "A private (per-agent) skill cannot be shared", http.StatusBadRequest)
+		return "", false
+	}
+	if _, err := s.Store.GetAgentForStream(agentID, userID); err != nil {
+		errorResponse(w, "Agent not found", http.StatusNotFound)
+		return "", false
+	}
+	return agentID, true
 }
 
 // skillErrorResponse maps store sentinel errors to HTTP statuses.
@@ -49,6 +72,7 @@ type skillSummary struct {
 	Name         string   `json:"name"`
 	Description  string   `json:"description"`
 	AllowedTools []string `json:"allowedTools,omitempty"`
+	AgentID      string   `json:"agentId,omitempty"`
 }
 
 // skillForRequest resolves the {id} skill for the caller. With needEdit the
@@ -77,18 +101,32 @@ func (s *Server) skillForRequest(w http.ResponseWriter, r *http.Request, needEdi
 }
 
 // handleListSkills returns the skills effectively active for the caller
-// (own + shared, globally enabled, not deactivated by them) — names and
-// descriptions only, for pinning in the prompt input.
+// (own + shared panel skills, globally enabled, not deactivated by them) —
+// names and descriptions only, for pinning in the prompt input. With
+// ?agentId= it returns that agent's effective skills instead (its private
+// skills plus its assigned panel skills), which is what the composer of an
+// agent chat may pin.
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
-	skills, err := s.Store.ListEnabledSkillsForUser(userID)
-	if err != nil {
-		internalError(w, r, "Failed to list skills", err)
-		return
+	var skills []store.Skill
+	if agentID := strings.TrimSpace(r.URL.Query().Get("agentId")); agentID != "" {
+		ag, err := s.Store.GetAgentForStream(agentID, userID)
+		if err != nil {
+			errorResponse(w, "Agent not found", http.StatusNotFound)
+			return
+		}
+		skills = s.agentAllowedSkills(userID, ag)
+	} else {
+		var err error
+		skills, err = s.Store.ListEnabledSkillsForUser(userID)
+		if err != nil {
+			internalError(w, r, "Failed to list skills", err)
+			return
+		}
 	}
 	out := make([]skillSummary, 0, len(skills))
 	for _, sk := range skills {
-		out = append(out, skillSummary{ID: sk.ID, Name: sk.Name, Description: sk.Description, AllowedTools: sk.AllowedTools})
+		out = append(out, skillSummary{ID: sk.ID, Name: sk.Name, Description: sk.Description, AllowedTools: sk.AllowedTools, AgentID: sk.AgentID})
 	}
 	jsonResponse(w, out, http.StatusOK)
 }
@@ -104,6 +142,9 @@ type skillCatalogItem struct {
 	Shared       bool     `json:"shared"`
 	Mine         bool     `json:"mine"`
 	Active       bool     `json:"active"`
+	// AgentID/AgentName mark a private (per-agent) skill of the caller.
+	AgentID   string `json:"agentId,omitempty"`
+	AgentName string `json:"agentName,omitempty"`
 }
 
 // handleListSkillsCatalog lists every skill visible to the caller with its
@@ -122,6 +163,12 @@ func (s *Server) handleListSkillsCatalog(w http.ResponseWriter, r *http.Request)
 			ID: item.ID, Name: item.Name, Description: item.Description,
 			AllowedTools: item.AllowedTools, Enabled: item.Enabled,
 			Shared: item.Shared, Mine: item.Mine, Active: item.Active,
+			AgentID: item.AgentID,
+		}
+		if item.AgentID != "" {
+			if ag, err := s.Store.GetAgentForStream(item.AgentID, userID); err == nil {
+				ci.AgentName = ag.Name
+			}
 		}
 		if item.Mine || s.isRequestAdmin(r) {
 			ci.Instructions = item.Instructions
@@ -162,8 +209,13 @@ func (s *Server) handleCreateSkill(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	agentID, ok := s.validateSkillAgent(w, userID, req.AgentID, req.Shared)
+	if !ok {
+		return
+	}
 	skill, err := s.Store.CreateSkill(&store.Skill{
 		OwnerID:      userID,
+		AgentID:      agentID,
 		Shared:       req.Shared,
 		Name:         req.Name,
 		Description:  req.Description,
@@ -189,6 +241,10 @@ func (s *Server) handleUpdateSkill(w http.ResponseWriter, r *http.Request) {
 	var req skillRequest
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if existing.AgentID != "" && req.Shared {
+		errorResponse(w, "A private (per-agent) skill cannot be shared", http.StatusBadRequest)
 		return
 	}
 	skill, err := s.Store.UpdateSkill(existing.ID, &store.Skill{
@@ -292,7 +348,11 @@ func (s *Server) buildSkillsPromptWithResources(skills []store.Skill) string {
 // execLoadSkillTool resolves one skill by name for the run's user;
 // unknown, invisible (not own/shared) or effectively deactivated skills
 // yield a soft "not found" tool output so the model can course-correct.
-func (s *Server) execLoadSkillTool(userID string, input json.RawMessage) (string, error) {
+// In an agent run (agentID != "") the allowlist is hard: only the agent's
+// private skills and its assigned panel skills load — a private skill of
+// another agent never loads here, even for the same owner. General chats
+// (agentID == "") keep the panel behavior.
+func (s *Server) execLoadSkillTool(userID, agentID string, input json.RawMessage) (string, error) {
 	var params struct {
 		Name string `json:"name"`
 		Path string `json:"path"`
@@ -300,9 +360,28 @@ func (s *Server) execLoadSkillTool(userID string, input json.RawMessage) (string
 	if err := json.Unmarshal(input, &params); err != nil {
 		return "", fmt.Errorf("invalid load_skill params: %w", err)
 	}
-	skill, err := s.Store.GetSkillByNameForUser(userID, strings.TrimSpace(params.Name))
-	if err != nil {
-		return "Skill not found.", nil
+	name := strings.TrimSpace(params.Name)
+	var skill *store.Skill
+	var err error
+	if agentID != "" {
+		ag, agErr := s.Store.GetAgentForStream(agentID, userID)
+		if agErr != nil {
+			return "Skill not found.", nil
+		}
+		skill, err = s.Store.GetSkillByNameForAgent(userID, agentID, name)
+		if err != nil {
+			return "Skill not found.", nil
+		}
+		allowed := skill.AgentID == agentID ||
+			(skill.AgentID == "" && slices.Contains(ag.Skills, skill.ID))
+		if !allowed {
+			return "Skill not found.", nil
+		}
+	} else {
+		skill, err = s.Store.GetSkillByNameForUser(userID, name)
+		if err != nil {
+			return "Skill not found.", nil
+		}
 	}
 	active, aerr := s.Store.SkillActiveForUser(userID, skill)
 	if aerr != nil || !active {
@@ -462,6 +541,7 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Content string `json:"content"`
 		Shared  bool   `json:"shared"`
+		AgentID string `json:"agentId"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -477,17 +557,22 @@ func (s *Server) handleImportSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := userIDFromContext(r)
-	s.createImportedSkill(w, r, fm, instructions, userID, req.Shared)
+	agentID, ok := s.validateSkillAgent(w, userID, req.AgentID, req.Shared)
+	if !ok {
+		return
+	}
+	s.createImportedSkill(w, r, fm, instructions, userID, req.Shared, agentID)
 }
 
 // persistImportedSkill creates the skill record for a parsed SKILL.md.
-func (s *Server) persistImportedSkill(fm skillFrontmatter, instructions string, ownerID string, shared bool) (*store.Skill, error) {
+func (s *Server) persistImportedSkill(fm skillFrontmatter, instructions string, ownerID string, shared bool, agentID string) (*store.Skill, error) {
 	enabled := true
 	if fm.Enabled != nil {
 		enabled = *fm.Enabled
 	}
 	return s.Store.CreateSkill(&store.Skill{
 		OwnerID:      ownerID,
+		AgentID:      agentID,
 		Shared:       shared,
 		Name:         fm.Name,
 		Description:  fm.Description,
@@ -498,8 +583,8 @@ func (s *Server) persistImportedSkill(fm skillFrontmatter, instructions string, 
 }
 
 // createImportedSkill persists a parsed SKILL.md document.
-func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm skillFrontmatter, instructions string, ownerID string, shared bool) {
-	skill, err := s.persistImportedSkill(fm, instructions, ownerID, shared)
+func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm skillFrontmatter, instructions string, ownerID string, shared bool, agentID string) {
+	skill, err := s.persistImportedSkill(fm, instructions, ownerID, shared, agentID)
 	if err != nil {
 		skillErrorResponse(w, r, err, "Failed to import skill")
 		return
@@ -513,8 +598,9 @@ func (s *Server) createImportedSkill(w http.ResponseWriter, r *http.Request, fm 
 // caller's skill.
 func (s *Server) handleImportSkillURL(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		URL    string `json:"url"`
-		Shared bool   `json:"shared"`
+		URL     string `json:"url"`
+		Shared  bool   `json:"shared"`
+		AgentID string `json:"agentId"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -558,7 +644,11 @@ func (s *Server) handleImportSkillURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID, _ := userIDFromContext(r)
-	s.createImportedSkill(w, r, fm, instructions, userID, req.Shared)
+	agentID, ok := s.validateSkillAgent(w, userID, req.AgentID, req.Shared)
+	if !ok {
+		return
+	}
+	s.createImportedSkill(w, r, fm, instructions, userID, req.Shared, agentID)
 }
 
 // ---- Folder-shaped skill bundle import ----
@@ -706,13 +796,15 @@ func readSkillBundleZip(data []byte) ([]skillBundleFile, error) {
 	return entries, nil
 }
 
-// readSkillBundleZipPart extracts the zip payload from a multipart request.
-func readSkillBundleZipPart(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+// readSkillBundleZipPart extracts the zip payload from a multipart request,
+// plus the optional text field "agentId" binding the skill to an agent.
+func readSkillBundleZipPart(w http.ResponseWriter, r *http.Request) ([]byte, string, bool) {
+	agentID := ""
 	r.Body = http.MaxBytesReader(w, r.Body, skillBundleMaxBytes+(1<<20))
 	mr, err := r.MultipartReader()
 	if err != nil {
 		errorResponse(w, "Invalid multipart bundle", http.StatusBadRequest)
-		return nil, false
+		return nil, "", false
 	}
 	for {
 		part, err := mr.NextPart()
@@ -721,9 +813,15 @@ func readSkillBundleZipPart(w http.ResponseWriter, r *http.Request) ([]byte, boo
 		}
 		if err != nil {
 			errorResponse(w, "Invalid multipart bundle", http.StatusBadRequest)
-			return nil, false
+			return nil, "", false
 		}
 		name := part.FormName()
+		if name == "agentId" {
+			data, _ := io.ReadAll(io.LimitReader(part, 128))
+			_ = part.Close()
+			agentID = strings.TrimSpace(string(data))
+			continue
+		}
 		if name != "bundle" && name != "file" && name != "files" {
 			_ = part.Close()
 			continue
@@ -732,16 +830,16 @@ func readSkillBundleZipPart(w http.ResponseWriter, r *http.Request) ([]byte, boo
 		_ = part.Close()
 		if err != nil {
 			errorResponse(w, "Failed to read bundle", http.StatusBadRequest)
-			return nil, false
+			return nil, "", false
 		}
 		if len(data) > skillBundleMaxBytes {
 			errorResponse(w, "Bundle too large", http.StatusBadRequest)
-			return nil, false
+			return nil, "", false
 		}
-		return data, true
+		return data, agentID, true
 	}
 	errorResponse(w, "Missing zip bundle file (field \"bundle\")", http.StatusBadRequest)
-	return nil, false
+	return nil, "", false
 }
 
 // handleImportSkillBundle imports a folder-shaped skill: SKILL.md plus
@@ -750,8 +848,11 @@ func readSkillBundleZipPart(w http.ResponseWriter, r *http.Request) ([]byte, boo
 func (s *Server) handleImportSkillBundle(w http.ResponseWriter, r *http.Request) {
 	var entries []skillBundleFile
 	shared := false
+	agentID := ""
 	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-		data, ok := readSkillBundleZipPart(w, r)
+		var data []byte
+		var ok bool
+		data, agentID, ok = readSkillBundleZipPart(w, r)
 		if !ok {
 			return
 		}
@@ -770,6 +871,7 @@ func (s *Server) handleImportSkillBundle(w http.ResponseWriter, r *http.Request)
 		var req struct {
 			Content string            `json:"content"`
 			Shared  bool              `json:"shared"`
+			AgentID string            `json:"agentId"`
 			Files   []skillBundleFile `json:"files"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -777,6 +879,7 @@ func (s *Server) handleImportSkillBundle(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		shared = req.Shared
+		agentID = req.AgentID
 		entries = req.Files
 		if strings.TrimSpace(req.Content) != "" {
 			hasSkillMD := false
@@ -798,7 +901,11 @@ func (s *Server) handleImportSkillBundle(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	userID, _ := userIDFromContext(r)
-	skill, err := s.persistImportedSkill(fm, instructions, userID, shared)
+	agentID, ok := s.validateSkillAgent(w, userID, agentID, shared)
+	if !ok {
+		return
+	}
+	skill, err := s.persistImportedSkill(fm, instructions, userID, shared, agentID)
 	if err != nil {
 		skillErrorResponse(w, r, err, "Failed to import skill bundle")
 		return

@@ -25,12 +25,13 @@ import (
 const telegramAPIBase = "https://api.telegram.org/bot%s/"
 
 type telegramConfigJSON struct {
-	Enabled      bool    `json:"enabled"`
-	Configured   bool    `json:"configured"`
-	MainAgentID  string  `json:"mainAgentId"`
-	AllowedIDs   []int64 `json:"allowedIds"`
-	NotifyChatID int64   `json:"notifyChatId"`
-	NotifyTasks  bool    `json:"notifyTasks"`
+	Enabled       bool    `json:"enabled"`
+	Configured    bool    `json:"configured"`
+	MainAgentID   string  `json:"mainAgentId"`
+	AllowedIDs    []int64 `json:"allowedIds"`
+	NotifyChatID  int64   `json:"notifyChatId"`
+	NotifyTasks   bool    `json:"notifyTasks"`
+	UseMarkdownV2 bool    `json:"useMarkdownV2"`
 }
 
 func telegramConfigView(cfg *store.TelegramConfig) telegramConfigJSON {
@@ -41,6 +42,7 @@ func telegramConfigView(cfg *store.TelegramConfig) telegramConfigJSON {
 		view.AllowedIDs = cfg.AllowedIDs
 		view.NotifyChatID = cfg.NotifyChatID
 		view.NotifyTasks = cfg.NotifyTasks
+		view.UseMarkdownV2 = cfg.UseMarkdownV2
 	}
 	if view.AllowedIDs == nil {
 		view.AllowedIDs = []int64{}
@@ -61,12 +63,13 @@ func (s *Server) handleGetTelegramConfig(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleSetTelegramConfig(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	var req struct {
-		Enabled      bool    `json:"enabled"`
-		BotToken     string  `json:"botToken"`
-		MainAgentID  string  `json:"mainAgentId"`
-		AllowedIDs   []int64 `json:"allowedIds"`
-		NotifyChatID int64   `json:"notifyChatId"`
-		NotifyTasks  bool    `json:"notifyTasks"`
+		Enabled       bool    `json:"enabled"`
+		BotToken      string  `json:"botToken"`
+		MainAgentID   string  `json:"mainAgentId"`
+		AllowedIDs    []int64 `json:"allowedIds"`
+		NotifyChatID  int64   `json:"notifyChatId"`
+		NotifyTasks   bool    `json:"notifyTasks"`
+		UseMarkdownV2 bool    `json:"useMarkdownV2"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -90,6 +93,7 @@ func (s *Server) handleSetTelegramConfig(w http.ResponseWriter, r *http.Request)
 		Enabled: req.Enabled, BotToken: token, MainAgentID: req.MainAgentID,
 		OwnerUserID: userID, AllowedIDs: req.AllowedIDs,
 		NotifyChatID: req.NotifyChatID, NotifyTasks: req.NotifyTasks,
+		UseMarkdownV2: req.UseMarkdownV2,
 	}
 	if err := s.Store.UpsertTelegramConfig(cfg); err != nil {
 		internalError(w, r, "Failed to save telegram config", err)
@@ -123,46 +127,150 @@ func telegramValidateToken(token string) error {
 	return nil
 }
 
-func telegramSend(token string, chatID int64, text string) {
+// telegramSendAPI posts one sendMessage call and reports the Telegram
+// message id. The response body is inspected: a parse failure must be
+// visible (logged, and by callers retried as plain text) instead of
+// silently dropping the user's message.
+func telegramSendAPI(token string, chatID int64, text, parseMode string) (int64, error) {
 	if token == "" || chatID == 0 || strings.TrimSpace(text) == "" {
-		return
+		return 0, fmt.Errorf("telegram send: empty target or text")
 	}
-	payload, _ := json.Marshal(map[string]any{"chat_id": chatID, "text": text})
+	fields := map[string]any{"chat_id": chatID, "text": text}
+	if parseMode != "" {
+		fields["parse_mode"] = parseMode
+	}
+	payload, _ := json.Marshal(fields)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf(telegramAPIBase+"sendMessage", token), bytes.NewReader(payload))
 	if err != nil {
-		return
+		return 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		slog.Warn("telegram send failed", "error", err)
-		return
+		return 0, err
 	}
-	resp.Body.Close()
+	defer resp.Body.Close()
+	var out struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
+	}
+	if derr := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&out); derr != nil || !out.OK {
+		desc := out.Description
+		if desc == "" {
+			desc = fmt.Sprintf("http %s", resp.Status)
+		}
+		return 0, fmt.Errorf("telegram sendMessage: %s", desc)
+	}
+	return out.Result.MessageID, nil
+}
+
+// telegramSend is the plain-text sender for bot system messages.
+func telegramSend(token string, chatID int64, text string) {
+	if _, err := telegramSendAPI(token, chatID, text, ""); err != nil {
+		slog.Warn("telegram send failed", "error", err)
+	}
+}
+
+// telegramSendFormatted converts model markdown for Telegram (HTML by
+// default, MarkdownV2 when configured), splits it so every converted
+// chunk fits the 4096 limit, and falls back to the plain source chunk
+// when Telegram rejects the parse mode — the message always lands.
+// Returns the delivered message ids (one per chunk).
+func telegramSendFormatted(token string, chatID int64, markdown string, useMarkdownV2 bool) []int64 {
+	var ids []int64
+	for _, chunk := range splitForTelegram(markdown, useMarkdownV2, 4096) {
+		converted := convertForTelegram(chunk, useMarkdownV2)
+		id, err := telegramSendAPI(token, chatID, converted, telegramParseModeFor(useMarkdownV2))
+		if err != nil {
+			slog.Warn("telegram formatted send failed, falling back to plain text",
+				"error", err, "parseMode", telegramParseModeFor(useMarkdownV2))
+			id, err = telegramSendAPI(token, chatID, chunk, "")
+			if err != nil {
+				slog.Warn("telegram plain fallback send failed", "error", err)
+				continue
+			}
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// telegramDeliveryAvailable reports whether a proactive Telegram
+// delivery can be made for this owner right now (enabled, token, and
+// a resolved destination chat).
+func (s *Server) telegramDeliveryAvailable(ownerID string) bool {
+	cfg, err := s.Store.GetTelegramConfigForUser(ownerID)
+	return err == nil && cfg != nil && cfg.Enabled && cfg.BotToken != "" && telegramTargetChat(cfg) != 0
+}
+
+// telegramTargetChat resolves the chat a proactive Telegram delivery
+// goes to: the configured notify chat, else the first allowed id.
+func telegramTargetChat(cfg *store.TelegramConfig) int64 {
+	if cfg.NotifyChatID != 0 {
+		return cfg.NotifyChatID
+	}
+	if len(cfg.AllowedIDs) > 0 {
+		return cfg.AllowedIDs[0]
+	}
+	return 0
+}
+
+// buildTelegramPromptSection tells agent runs that Telegram is linked
+// for this account and how future deliveries are routed. There is
+// deliberately no Telegram send tool: delivery is done by the system
+// from the run's final answer, so intermediate narration never leaks
+// and the destination is the owner's configured chat, never model-chosen.
+func buildTelegramPromptSection(cfg *store.TelegramConfig) string {
+	if cfg == nil || !cfg.Enabled || cfg.BotToken == "" {
+		return ""
+	}
+	return "\n\n### Telegram linked\n" +
+		"The owner has Telegram linked to this account. Messages that arrive from Telegram are answered there automatically. " +
+		"For delayed or scheduled deliveries, set deliver_to=telegram on check_back or trigger ONLY when the user or the instruction explicitly asks for delivery via Telegram; in every other case the result lands in this chat and the owner's Inbox. " +
+		"There is no Telegram send tool: the system delivers your final answer itself.\n"
 }
 
 // notifyTelegramTaskDone posts a completion notice through the task
-// owner's Telegram plugin when configured.
-func (s *Server) notifyTelegramTaskDone(task *store.AgentTask, status, summary string) {
+// owner's Telegram plugin when configured. The summary is the run's
+// final answer text (already extracted by the caller), sent formatted.
+// Returns true when a message was delivered.
+func (s *Server) notifyTelegramTaskDone(task *store.AgentTask, status, summary string) bool {
 	cfg, err := s.Store.GetTelegramConfigForUser(task.OwnerID)
 	if err != nil || cfg == nil || !cfg.Enabled || !cfg.NotifyTasks || cfg.BotToken == "" {
-		return
+		return false
 	}
-	chatID := cfg.NotifyChatID
-	if chatID == 0 && len(cfg.AllowedIDs) > 0 {
-		chatID = cfg.AllowedIDs[0]
-	}
+	chatID := telegramTargetChat(cfg)
 	if chatID == 0 {
-		return
+		return false
 	}
 	emoji := "✅"
 	if status != store.TaskStatusSucceeded {
 		emoji = "⚠️"
 	}
 	text := fmt.Sprintf("%s Task %s finished (%s)\n%s", emoji, task.ID, status, truncateRunes(summary, 1500))
-	telegramSend(cfg.BotToken, chatID, text)
+	ids := telegramSendFormatted(cfg.BotToken, chatID, text, cfg.UseMarkdownV2)
+	return len(ids) > 0
+}
+
+// deliverTelegramFinal sends a run's final answer text to the owner's
+// Telegram destination (no task header), returning the message ids.
+// ok is false when Telegram is not configured for the owner.
+func (s *Server) deliverTelegramFinal(ownerID, text string) (ids []int64, ok bool) {
+	cfg, err := s.Store.GetTelegramConfigForUser(ownerID)
+	if err != nil || cfg == nil || !cfg.Enabled || cfg.BotToken == "" {
+		return nil, false
+	}
+	chatID := telegramTargetChat(cfg)
+	if chatID == 0 {
+		return nil, false
+	}
+	ids = telegramSendFormatted(cfg.BotToken, chatID, text, cfg.UseMarkdownV2)
+	return ids, len(ids) > 0
 }
 
 // ---- Poller ----
@@ -365,7 +473,7 @@ func (s *Server) handleTelegramMessage(cfg store.TelegramConfig, upd telegramUpd
 	if reply == "" {
 		reply = "(empty response)"
 	}
-	telegramSend(token, chatID, truncateRunes(reply, 3800))
+	telegramSendFormatted(token, chatID, reply, cfg.UseMarkdownV2)
 }
 
 // cancelTask requests cancellation of a running/queued task (best effort).
@@ -428,11 +536,13 @@ func (s *Server) launchTelegramTask(cfg store.TelegramConfig, ownerID, prompt st
 		return nil, err
 	}
 	task, err := s.Store.CreateTask(&store.AgentTask{
-		AgentID:    ag.ID,
-		ChatID:     saved.ID,
-		Kind:       store.TaskKindManual,
-		Title:      title,
-		TaskPrompt: prompt,
+		AgentID:       ag.ID,
+		ChatID:        saved.ID,
+		Kind:          store.TaskKindManual,
+		Title:         title,
+		TaskPrompt:    prompt,
+		OriginChannel: "telegram",
+		Delivery:      "telegram",
 	}, ownerID)
 	if err != nil {
 		return nil, err
@@ -456,16 +566,21 @@ func (s *Server) telegramConversationalTurn(cfg store.TelegramConfig, ownerID, t
 		return "⚠️ Failed to save your message."
 	}
 	messages, _ := s.chatHistoryMessages(chat.ID)
-	result, _, runErr := s.executeWorkRun(context.Background(), workRun{
+	result, assistantID, runErr := s.executeWorkRun(context.Background(), workRun{
 		ownerID:       ownerID,
 		ag:            ag,
 		chat:          chat,
 		messages:      messages,
 		userMessageID: userMsgID,
 		interactive:   false,
+		originChannel: "telegram",
+		turnKind:      "user",
 	})
-	if runErr != nil && strings.TrimSpace(result.Text) == "" {
+	// Only the final answer segment goes to Telegram: intermediate
+	// narration before tool calls stays in the web chain of thought.
+	finalText := s.finalTextForMessage(chat.ID, assistantID, result.Text)
+	if runErr != nil && finalText == "" {
 		return "⚠️ " + runErr.Error()
 	}
-	return strings.TrimSpace(result.Text)
+	return finalText
 }

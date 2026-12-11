@@ -14,7 +14,6 @@ import {
 } from "#/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { useI18n } from "#/i18n";
-import { useAuth } from "#/stores/auth";
 import { useAgentsStore, type Agent } from "#/stores/agents";
 import { listAllTasks, openAgentHomeChat } from "#/services/tasks";
 import {
@@ -25,6 +24,8 @@ import {
   type BotGroup,
 } from "#/services/workspaces";
 import { Input } from "#/components/ui/input";
+import { AgentDefaultsDialog } from "#/components/agents/agent-defaults-dialog";
+import { apiFetch } from "#/services/http";
 import { Label } from "#/components/ui/label";
 import { toast } from "sonner";
 
@@ -35,11 +36,39 @@ export const Route = createFileRoute("/agents/")({
 function AgentsPage() {
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const { all, mine, shared, isLoading, fetchAgents, deleteAgent } =
+  const { all, mine, isLoading, fetchAgents, deleteAgent, archiveAgent } =
     useAgentsStore();
 
-  const [tab, setTab] = React.useState<"all" | "mine" | "shared">("all");
+  const [tab, setTab] = React.useState<"all" | "mine">("all");
+  const [defaultsOpen, setDefaultsOpen] = React.useState(false);
+  const importInputRef = React.useRef<HTMLInputElement>(null);
+
+  async function handleArchiveToggle(agent: Agent) {
+    try {
+      await archiveAgent(agent.id, !agent.archived);
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : t("agents.archiveFailedWithStatus", { status: "" }),
+      );
+    }
+  }
+
+  async function handleImportPackage(fileList: FileList | null) {
+    const file = fileList?.[0];
+    if (!file) return;
+    try {
+      const pkg = JSON.parse(await file.text());
+      const res = await apiFetch("/api/agents/import-package", {
+        method: "POST",
+        body: JSON.stringify({ package: pkg }),
+      });
+      if (!res.ok) throw new Error("import failed");
+      await fetchAgents();
+      toast.success(t("agents.saved"));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("agents.createFailed"));
+    }
+  }
   const [preview, setPreview] = React.useState<Agent | null>(null);
   const [agentToDelete, setAgentToDelete] = React.useState<Agent | null>(null);
   const [isDeleting, setIsDeleting] = React.useState(false);
@@ -47,9 +76,9 @@ function AgentsPage() {
     Map<string, number>
   >(new Map());
 
+  // Every agent belongs to the caller; only the principal is undeletable.
   function canManage(agent: Agent): boolean {
-    if (agent.source === "user_custom") return true;
-    return user?.role === "admin" && !agent.ownerId;
+    return !agent.isPrincipal;
   }
 
   async function confirmDelete() {
@@ -89,8 +118,11 @@ function AgentsPage() {
     };
   }, []);
 
-  const displayed =
-    tab === "mine" ? mine : tab === "shared" ? shared : all;
+  const archivedAgents = React.useMemo(
+    () => all.filter((a) => a.archived),
+    [all],
+  );
+  const displayed = (tab === "mine" ? mine : all).filter((a) => !a.archived);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
@@ -105,20 +137,44 @@ function AgentsPage() {
                 {t("agents.subtitle")}
               </p>
             </div>
-            <Button
-              className="shrink-0 rounded-full px-5"
-              onClick={() => void navigate({ to: "/agents/new" })}
-            >
-              {t("agents.create")}
-            </Button>
+            <div className="flex shrink-0 gap-2">
+              <Button
+                variant="outline"
+                className="rounded-full px-4"
+                onClick={() => setDefaultsOpen(true)}
+              >
+                {t("agents.defaults")}
+              </Button>
+              <Button
+                variant="outline"
+                className="rounded-full px-4"
+                onClick={() => importInputRef.current?.click()}
+              >
+                {t("agents.importPackage")}
+              </Button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="sr-only"
+                onChange={(event) => {
+                  void handleImportPackage(event.target.files);
+                  event.target.value = "";
+                }}
+              />
+              <Button
+                className="rounded-full px-5"
+                onClick={() => void navigate({ to: "/agents/new" })}
+              >
+                {t("agents.create")}
+              </Button>
+            </div>
           </div>
 
           <div className="mt-6">
             <Tabs
               value={tab}
-              onValueChange={(value) =>
-                setTab(value as "all" | "mine" | "shared")
-              }
+              onValueChange={(value) => setTab(value as "all" | "mine")}
             >
               <TabsList className="h-auto gap-2 bg-transparent p-0">
                 <TabsTrigger
@@ -132,12 +188,6 @@ function AgentsPage() {
                   className="rounded-full bg-muted px-4 py-1.5 text-sm data-active:bg-foreground data-active:text-background data-active:shadow-sm"
                 >
                   {t("agents.tabsMine")}
-                </TabsTrigger>
-                <TabsTrigger
-                  value="shared"
-                  className="rounded-full bg-muted px-4 py-1.5 text-sm data-active:bg-foreground data-active:text-background data-active:shadow-sm"
-                >
-                  {t("agents.tabsShared")}
                 </TabsTrigger>
               </TabsList>
             </Tabs>
@@ -183,13 +233,37 @@ function AgentsPage() {
                   agent={agent}
                   onSelect={setPreview}
                   onDelete={canManage(agent) ? setAgentToDelete : undefined}
+                  onArchive={
+                    agent.isPrincipal ? undefined : handleArchiveToggle
+                  }
                   runningTasks={runningByAgent.get(agent.id) ?? 0}
                 />
               ))}
             </div>
           )}
 
-          <GroupsSection agents={all} />
+          {archivedAgents.length > 0 ? (
+            <div className="mt-10">
+              <h2 className="text-sm font-medium text-muted-foreground">
+                {t("agents.archivedTitle")}
+              </h2>
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {archivedAgents.map((agent) => (
+                  <AgentCard
+                    key={agent.id + ":" + agent.source}
+                    agent={agent}
+                    onSelect={setPreview}
+                    onArchive={handleArchiveToggle}
+                    runningTasks={0}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          <GroupsSection agents={all.filter((a) => !a.archived)} />
+
+          <AgentDefaultsDialog open={defaultsOpen} onOpenChange={setDefaultsOpen} />
         </div>
       </div>
 

@@ -11,7 +11,7 @@ import (
 func (s *Store) ListChats(ownerID string) ([]ChatIndexEntry, error) {
 	records, err := s.App.FindRecordsByFilter(
 		ChatsCollection,
-		"owner = {:owner}",
+		"owner = {:owner} && closed = false",
 		"-created",
 		200, 0,
 		dbx.Params{"owner": ownerID},
@@ -143,6 +143,9 @@ func (s *Store) SaveChat(chat *ChatRecord, ownerID string) (*ChatRecord, error) 
 	}
 	if v := record.Collection().Fields.GetByName("kind"); v != nil {
 		record.Set("kind", chat.Kind)
+	}
+	if v := record.Collection().Fields.GetByName("closed"); v != nil {
+		record.Set("closed", chat.Closed)
 	}
 	if v := record.Collection().Fields.GetByName("task_id"); v != nil {
 		record.Set("task_id", chat.TaskID)
@@ -365,6 +368,7 @@ func chatFromRecord(r *core.Record) *ChatRecord {
 		Summary:        r.GetString("summary"),
 		SummaryThrough: r.GetString("summary_through"),
 		Kind:           r.GetString("kind"),
+		Closed:         r.GetBool("closed"),
 		TaskID:         r.GetString("task_id"),
 		GroupID:        r.GetString("group_id"),
 		SpaceID:        r.GetString("space_id"),
@@ -398,4 +402,26 @@ func defaultString(s, def string) string {
 		return def
 	}
 	return s
+}
+
+// ListChatsByAgent returns an agent's chats (newest first, closed
+// excluded), for the list_threads tool and agent-panel thread lists.
+func (s *Store) ListChatsByAgent(ownerID, agentID string, limit int) ([]ChatRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	records, err := s.App.FindRecordsByFilter(
+		ChatsCollection,
+		"owner = {:owner} && agent_id = {:agent} && closed = false",
+		"-created", limit, 0,
+		dbx.Params{"owner": ownerID, "agent": agentID},
+	)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ChatRecord, 0, len(records))
+	for _, r := range records {
+		out = append(out, *chatFromRecord(r))
+	}
+	return out, nil
 }

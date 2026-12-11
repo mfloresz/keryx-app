@@ -8,6 +8,7 @@ import {
   AgentIdentityFields,
   GenerationSection,
   KnowledgeSection,
+  McpSection,
   PromptTagsRow,
   SkillsSection,
   StarterPromptsSection,
@@ -19,6 +20,7 @@ import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import { Label } from "#/components/ui/label";
 import { useI18n } from "#/i18n";
 import { useAgentsStore, type Agent } from "#/stores/agents";
+import { getAuthAdapter } from "#/services/runtime";
 
 export const Route = createFileRoute("/agents/$id")({
   component: AgentEditorPage,
@@ -28,13 +30,16 @@ function AgentEditorPage() {
   const { id } = Route.useParams();
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { getAgent, updateAgent, deleteAgent, duplicateAgent } = useAgentsStore();
+  const { getAgent, updateAgent, deleteAgent, duplicateAgent, archiveAgent } =
+    useAgentsStore();
 
   const [name, setName] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [icon, setIcon] = React.useState("");
   const [systemPrompt, setSystemPrompt] = React.useState("");
   const [tools, setTools] = React.useState<string[]>([]);
+  const [mcpRestricted, setMcpRestricted] = React.useState(false);
+  const [mcpServerIds, setMcpServerIds] = React.useState<string[]>([]);
   const [skills, setSkills] = React.useState<string[]>([]);
   const [starterPrompts, setStarterPrompts] = React.useState<string[]>([]);
   const [knowledge, setKnowledge] = React.useState<AgentKnowledge[]>([]);
@@ -61,6 +66,8 @@ function AgentEditorPage() {
         setIcon(agent.icon ?? "");
         setSystemPrompt(agent.systemPrompt);
         setTools(agent.tools ?? []);
+        setMcpRestricted(agent.mcpRestricted ?? false);
+        setMcpServerIds(agent.mcpServerIds ?? []);
         setSkills(agent.skills ?? []);
         setStarterPrompts(agent.starterPrompts ?? []);
         setKnowledge(agent.knowledge ?? []);
@@ -91,6 +98,8 @@ function AgentEditorPage() {
         icon: icon.trim(),
         systemPrompt,
         tools,
+        mcpRestricted,
+        mcpServerIds,
         skills,
         starterPrompts: starterPrompts
           .map((prompt) => prompt.trim())
@@ -124,6 +133,35 @@ function AgentEditorPage() {
     }
   }
 
+  async function handleExport() {
+    try {
+      const auth = await getAuthAdapter();
+      const res = await fetch(`/api/agents/${encodeURIComponent(id)}/export`, {
+        headers: await auth.getAuthorizationHeaders(),
+      });
+      if (!res.ok) throw new Error("export failed");
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(loadedAgent?.name || "agent").replace(/[^a-z0-9-_]+/gi, "-")}.agent.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("agents.updateFailed"));
+    }
+  }
+
+  async function handleArchiveToggle() {
+    if (!loadedAgent) return;
+    try {
+      await archiveAgent(id, !loadedAgent.archived);
+      void navigate({ to: "/agents" });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t("agents.updateFailed"));
+    }
+  }
+
   async function handleDelete() {
     setIsDeleting(true);
     try {
@@ -146,7 +184,10 @@ function AgentEditorPage() {
     );
   }
 
-  const isUserOwned = loadedAgent?.source === "user_custom";
+  // Every agent the editor can load belongs to the caller (no shared or
+  // global agents anymore); the principal just cannot be deleted.
+  const isUserOwned = loadedAgent !== null;
+  const isPrincipal = loadedAgent?.isPrincipal === true;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -173,12 +214,36 @@ function AgentEditorPage() {
             </Button>
             <Button
               type="button"
-              variant="ghost"
-              className="text-destructive"
-              onClick={() => setDeleteOpen(true)}
+              variant="outline"
+              onClick={() => void handleExport()}
             >
-              {t("agents.delete")}
+              {t("agents.exportPackage")}
             </Button>
+            {!isPrincipal ? (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void handleArchiveToggle()}
+              >
+                {loadedAgent?.archived
+                  ? t("agents.restore")
+                  : t("agents.archive")}
+              </Button>
+            ) : null}
+            {!isPrincipal ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="text-destructive"
+                onClick={() => setDeleteOpen(true)}
+              >
+                {t("agents.delete")}
+              </Button>
+            ) : (
+              <span className="self-center text-xs text-muted-foreground">
+                {t("agents.principalNoDelete")}
+              </span>
+            )}
           </div>
         </div>
 
@@ -210,6 +275,15 @@ function AgentEditorPage() {
 
         <ToolsSection selected={tools} onChange={setTools} />
 
+        <McpSection
+          restricted={mcpRestricted}
+          serverIds={mcpServerIds}
+          onChange={(restricted, ids) => {
+            setMcpRestricted(restricted);
+            setMcpServerIds(ids);
+          }}
+        />
+
         <GenerationSection
           modelId={modelId}
           onModelIdChange={setModelId}
@@ -221,7 +295,7 @@ function AgentEditorPage() {
           onApprovalModeChange={setApprovalMode}
         />
 
-        <SkillsSection selected={skills} onChange={setSkills} />
+        <SkillsSection selected={skills} onChange={setSkills} agentId={id} />
 
         <StarterPromptsSection
           prompts={starterPrompts}

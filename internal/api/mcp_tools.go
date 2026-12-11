@@ -231,6 +231,32 @@ func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, include
 	return out, refs
 }
 
+// agentMcpScope computes the onlyServerIDs for a run: without an agent
+// MCP restriction the incoming scope is kept (chat pins, or nil=all in
+// work runs); with a restriction, work runs (pins==nil) get the agent's
+// allowlist and chats get pin ∩ allowlist.
+func agentMcpScope(ag *store.Agent, pins []string) []string {
+	if ag == nil || !ag.McpRestricted {
+		return pins
+	}
+	if pins == nil {
+		out := make([]string, len(ag.McpServerIDs))
+		copy(out, ag.McpServerIDs)
+		return out
+	}
+	allowed := make(map[string]bool, len(ag.McpServerIDs))
+	for _, id := range ag.McpServerIDs {
+		allowed[id] = true
+	}
+	out := []string{}
+	for _, id := range pins {
+		if allowed[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // isDestructiveMcpTool reports whether an exposed MCP tool is destructive
 // (requires approval), resolved against the refs of one specific run —
 // never against a shared registry, so one user's tools can neither dispatch

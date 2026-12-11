@@ -15,8 +15,8 @@ import (
 type contextKey string
 
 const (
-	contextKeyUserID      contextKey = "userID"
-	contextKeyUserRole    contextKey = "userRole"
+	contextKeyUserID       contextKey = "userID"
+	contextKeyUserRole     contextKey = "userRole"
 	contextKeyUserTokenKey contextKey = "userTokenKey"
 )
 
@@ -76,6 +76,11 @@ type Server struct {
 	// wakeMu serializes delegated-settlement wake-ups: the steer-vs-follow-up
 	// decision and the follow-up coalescing check must be atomic per parent.
 	wakeMu sync.Mutex
+	// Automation overlap guard: ids currently running + ids with one
+	// queued rerun (overlap policy "queue").
+	autoMu      sync.Mutex
+	autoRunning map[string]bool
+	autoQueued  map[string]bool
 	// Steering queues: user messages injected mid-run, per chat.
 	steerMu     sync.Mutex
 	steerQueues map[string][]string
@@ -155,6 +160,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/agents/{id}", s.withAuth(s.handleUpdateAgent))
 	mux.HandleFunc("DELETE /api/agents/{id}", s.withAuth(s.handleDeleteAgent))
 	mux.HandleFunc("POST /api/agents/{id}/duplicate", s.withAuth(s.handleDuplicateAgent))
+	mux.HandleFunc("POST /api/agents/{id}/archive", s.withAuth(s.handleArchiveAgent))
+	mux.HandleFunc("GET /api/agents/{id}/export", s.withAuth(s.handleExportAgentPackage))
+	mux.HandleFunc("POST /api/agents/import-package", s.withAuth(s.handleImportAgentPackage))
+	mux.HandleFunc("GET /api/agent-defaults", s.withAuth(s.handleGetAgentDefaults))
+	mux.HandleFunc("PUT /api/agent-defaults", s.withAuth(s.handleSetAgentDefaults))
+	mux.HandleFunc("GET /api/agents/{id}/skills", s.withAuth(s.handleListAgentSkills))
+	mux.HandleFunc("GET /api/agents/{id}/skills/proposals", s.withAuth(s.handleListSkillProposals))
+	mux.HandleFunc("POST /api/agents/{id}/skills/proposals/{pid}/decide", s.withAuth(s.handleDecideSkillProposal))
 	// Agent tasks (durable work units) + agent home thread
 	mux.HandleFunc("POST /api/agents/{id}/tasks", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateTask)))
 	mux.HandleFunc("GET /api/agents/{id}/tasks", s.withAuth(s.handleListAgentTasks))
@@ -224,6 +237,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/chats/{id}", s.withAuth(s.handleGetChat))
 	mux.HandleFunc("DELETE /api/chats/{id}", s.withAuth(s.handleDeleteChat))
 	mux.HandleFunc("PATCH /api/chats/{id}/title", s.withAuth(s.handleUpdateChatTitle))
+	mux.HandleFunc("POST /api/chats/{id}/regenerate-title", s.withAuth(s.withRateLimit(s.streamLimiter, userKey, s.handleRegenerateChatTitle)))
 	mux.HandleFunc("PATCH /api/chats/{id}/visibility", s.withAuth(s.handleUpdateChatVisibility))
 	mux.HandleFunc("DELETE /api/chats/{id}/messages", s.withAuth(s.handleDeleteMessages))
 	mux.HandleFunc("POST /api/chats/{id}/branches", s.withAuth(s.handleSwitchBranch))
@@ -286,13 +300,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/admin/prompt-overrides/{key}", s.adminRoute(s.handleAdminSetPromptOverride))
 	mux.HandleFunc("DELETE /api/admin/prompt-overrides/{key}", s.adminRoute(s.handleAdminDeletePromptOverride))
 
-	// Admin agent routes (global agents / catalog overrides)
-	mux.HandleFunc("GET /api/admin/agents", s.adminRoute(s.handleAdminListAgents))
-	mux.HandleFunc("POST /api/admin/agents", s.adminRoute(s.handleAdminCreateAgent))
-	mux.HandleFunc("PUT /api/admin/agents/{id}", s.adminRoute(s.handleAdminUpdateAgent))
-	mux.HandleFunc("DELETE /api/admin/agents/{id}", s.adminRoute(s.handleAdminDeleteAgent))
-
 	// User memories (owner-scoped management UI)
+	mux.HandleFunc("GET /api/notifications", s.withAuth(s.handleListNotifications))
+	mux.HandleFunc("POST /api/notifications/{id}/read", s.withAuth(s.handleMarkNotificationRead))
+	mux.HandleFunc("POST /api/notifications/{id}/reply", s.withAuth(s.handleReplyNotification))
 	mux.HandleFunc("GET /api/memories", s.withAuth(s.handleListMemories))
 	mux.HandleFunc("DELETE /api/memories/{id}", s.withAuth(s.handleDeleteMemory))
 	mux.HandleFunc("GET /api/memories/proposals", s.withAuth(s.handleListMemoryProposals))

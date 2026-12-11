@@ -163,6 +163,97 @@ func (s *Server) handleUpdateChatTitle(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, chat, http.StatusOK)
 }
 
+// handleRegenerateChatTitle re-runs AI title generation for a chat on
+// demand, overwriting whatever title it currently has (including a manual
+// rename). Unlike the automatic generation after a stream — which only
+// fills an empty title — this is an explicit user action, so the result is
+// persisted unconditionally, unless the title changed while the provider
+// call was in flight (e.g. a concurrent rename), in which case the newer
+// title wins. The call is synchronous: the response carries the updated
+// chat so the client can refresh its list without polling.
+func (s *Server) handleRegenerateChatTitle(w http.ResponseWriter, r *http.Request) {
+	userID, _ := userIDFromContext(r)
+	chatID := r.PathValue("id")
+
+	var req struct {
+		Language string `json:"language"`
+	}
+	if r.ContentLength != 0 {
+		if err := readJSONBody(r, &req); err != nil {
+			errorResponse(w, "Invalid request body", http.StatusBadRequest)
+			return
+		}
+	}
+
+	chat, err := s.Store.GetChat(chatID, userID)
+	if err != nil {
+		errorResponse(w, "Chat not found", http.StatusNotFound)
+		return
+	}
+
+	messages, err := s.Store.ChatMessages(chatID)
+	if err != nil {
+		internalError(w, r, "Failed to load chat messages", err)
+		return
+	}
+	titleMsg := firstUserMessageText(messages)
+	if titleMsg == "" {
+		errorResponse(w, "Chat has no user messages to generate a title from", http.StatusBadRequest)
+		return
+	}
+
+	// Same provider the automatic generation would use: the admin's
+	// dedicated title model when configured, otherwise the model this
+	// chat runs on. The chat record persists preset/agent but not the raw
+	// model, so the fallback resolves through those (see
+	// chatModelIDForTitle).
+	provider := s.titleTargetFor(chatID, nil).provider
+	if provider == nil {
+		if modelID := s.chatModelIDForTitle(chat, userID); modelID != "" {
+			if p, _, pErr := s.getProviderForModel(modelID, ai.SessionForChat(chatID)); pErr == nil {
+				provider = p
+			}
+		}
+	}
+	if provider == nil {
+		errorResponse(w, "Title generation model unavailable", http.StatusBadGateway)
+		return
+	}
+
+	titlePrompt, lang := s.titlePromptFor(req.Language)
+	titleCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	title, err := provider.GenerateTitle(titleCtx, titlePrompt, ai.TitleUserMessage(ai.ChatMessage{Role: "user", Content: titleMsg}, ai.TextAttachmentBudget), lang)
+	if err != nil || strings.TrimSpace(title) == "" {
+		if err != nil {
+			slog.Warn("failed to regenerate title", "chat", chatID, "error", err)
+		}
+		errorResponse(w, "Failed to generate title", http.StatusBadGateway)
+		return
+	}
+	title = strings.TrimSpace(title)
+
+	unlock := s.lockChat(chatID)
+	defer unlock()
+	current, err := s.Store.GetChat(chatID, userID)
+	if err != nil {
+		errorResponse(w, "Chat not found", http.StatusNotFound)
+		return
+	}
+	if current.Title != chat.Title {
+		// Retitled while the provider call ran: the newer title wins over
+		// the stale regeneration.
+		jsonResponse(w, current, http.StatusOK)
+		return
+	}
+	updated, err := s.Store.UpdateChatTitle(chatID, userID, title)
+	if err != nil {
+		internalError(w, r, "Failed to save regenerated title", err)
+		return
+	}
+	jsonResponse(w, updated, http.StatusOK)
+}
+
 func (s *Server) handleUpdateChatVisibility(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	chatID := r.PathValue("id")
@@ -862,10 +953,14 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// Agent bundle: bound skills (instructions preloaded) and knowledge files
 	// are appended right after the agent's own prompt; unresolvable names are
-	// skipped.
+	// skipped. allowedSkills is the agent's hard allowlist for this run
+	// (private skills + assigned panel skills); it gates preload, pinned
+	// skills, discovery and load_skill below.
 	var agentKnowledge []knowledgeFile
+	var allowedSkills []store.Skill
 	if ag != nil {
-		systemPrompt += renderSkillSections(s.resolveAgentSkills(userID, ag.Skills), skillHeaderBound)
+		allowedSkills = s.agentAllowedSkills(userID, ag)
+		systemPrompt += renderSkillSections(allowedSkills, skillHeaderBound)
 		agentKnowledge = s.loadAgentKnowledge(ag.Knowledge, userID)
 		systemPrompt += buildKnowledgeSection(capKnowledgeFiles(agentKnowledge, knowledgeBudgetChars))
 	}
@@ -877,9 +972,29 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		}
 		systemPrompt += s.Store.UserMemoryPromptSection(userID, scopeID)
 	}
-	// Client-pinned skills for this message: preloads.
+	if ag != nil {
+		systemPrompt += s.agentLogPromptSection(userID, ag.ID)
+	}
+	// Client-pinned skills for this message: preloads. In an agent run they
+	// must belong to the agent's allowlist and are not repeated when the
+	// skill is already preloaded as bound.
 	if len(pinnedSkills) > 0 {
-		systemPrompt += renderSkillSections(s.resolveAgentSkills(userID, pinnedSkills), skillHeaderPinned)
+		if ag != nil {
+			byName := make(map[string]store.Skill, len(allowedSkills))
+			for _, sk := range allowedSkills {
+				byName[sk.Name] = sk
+			}
+			var pinnedResolved []store.Skill
+			for _, name := range pinnedSkills {
+				if sk, ok := byName[name]; ok {
+					pinnedResolved = append(pinnedResolved, sk)
+					delete(byName, name)
+				}
+			}
+			systemPrompt += renderSkillSections(pinnedResolved, skillHeaderPinned)
+		} else {
+			systemPrompt += renderSkillSections(s.resolveAgentSkills(userID, pinnedSkills), skillHeaderPinned)
+		}
 	}
 	fetchActive := webSearchActive || (ag != nil && slices.Contains(ag.Tools, store.AgentToolFetchURL))
 	if webSearchActive {
@@ -907,10 +1022,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 
 	// Skills (progressive disclosure): names + descriptions go into the
 	// prompt, full instructions are loaded on demand via load_skill. A store
-	// error degrades to no skills.
-	skills, err := s.Store.ListEnabledSkillsForUser(userID)
-	if err != nil {
-		skills = nil
+	// error degrades to no skills. Agent runs advertise only their
+	// allowlist; general chats (no agent) keep the full panel catalog.
+	var skills []store.Skill
+	if ag != nil {
+		skills = allowedSkills
+	} else if list, lerr := s.Store.ListEnabledSkillsForUser(userID); lerr == nil {
+		skills = list
 	}
 	if len(skills) > 0 {
 		systemPrompt += s.buildSkillsPromptWithResources(skills)
@@ -927,6 +1045,20 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	delegateActive := (ag != nil && agentToolAllowed(store.AgentToolDelegate, ag.Tools)) || isGroupChat
 	if delegateActive {
 		systemPrompt += s.buildDelegationPrompt(userID)
+	}
+	// Automations: agent runs may create/manage their own routines from
+	// chat (general chats have no agent to schedule as).
+	triggersActive := ag != nil
+	if triggersActive {
+		systemPrompt += buildTriggerPromptSection()
+		systemPrompt += buildThreadPromptSection()
+		if tgCfg, tgErr := s.Store.GetTelegramConfigForUser(userID); tgErr == nil {
+			systemPrompt += buildTelegramPromptSection(tgCfg)
+		}
+	}
+	chiefActive := ag != nil && ag.IsPrincipal
+	if chiefActive {
+		systemPrompt += buildChiefPromptSection()
 	}
 
 	// Inject the dynamic user context (preferred name, current datetime,
@@ -970,7 +1102,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// MCP tools are opt-in per chat: only the servers pinned in the
 	// composer (request or persisted selection) are offered (none
 	// pinned = no MCP tools for the model, no token cost).
-	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), userID, chatMode != "auto", pinnedPlugins)
+	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), userID, chatMode != "auto", agentMcpScope(ag, pinnedPlugins))
 	if len(mcpDefs) > 0 {
 		systemPrompt += buildMcpSystemPrompt()
 		systemPrompt += s.mcpServerInstructionsSection(userID, mcpRefs)
@@ -993,6 +1125,13 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 			remember:        true,
 			project:         project != nil,
 			loadSkill:       len(skills) > 0,
+			createBot:       ag != nil && ag.IsPrincipal,
+			triggers:        triggersActive,
+			infoTools:       true,
+			waits:           triggersActive,
+			threadTools:     triggersActive,
+			chiefTools:      chiefActive,
+			inboxTools:      triggersActive,
 			agentTools:      agentTools,
 			mcpDefs:         mcpDefs,
 		}),
@@ -1011,6 +1150,9 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		language:           req.Language,
 		mcpRefs:            mcpRefs,
 		extraUsage:         extraUsage,
+		approvalMode:       chatMode,
+		originChannel:      "web",
+		turnKind:           "user",
 		approvalHook: func(active *activeStream) ai.ToolApprovalFunc {
 			return s.toolApprovalHook(chatID, active, mcpRefs)
 		},
@@ -1173,16 +1315,10 @@ func (s *Server) generateTitleAsync(chatID, userID, language string, messages []
 	if titleMsg == "" {
 		return
 	}
-	lang := language
-	if lang == "" {
-		lang = "en"
-	}
-
 	go func() {
 		titleCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		titlePrompt := s.Store.GetEffectiveTitlePrompt(s.Cfg.TitleGenerationSystemPrompt).Prompt
-		titlePrompt = strings.ReplaceAll(titlePrompt, "{language}", languageName(lang))
+		titlePrompt, lang := s.titlePromptFor(language)
 		title, err := target.provider.GenerateTitle(titleCtx, titlePrompt, titleMsg, lang)
 		if err != nil || title == "" {
 			return
@@ -1199,6 +1335,69 @@ func (s *Server) generateTitleAsync(chatID, userID, language string, messages []
 			slog.Warn("failed to persist generated title", "chat", chatID, "error", err)
 		}
 	}()
+}
+
+// titlePromptFor resolves the effective title system prompt and language
+// (defaulting to English) for a title generation call.
+func (s *Server) titlePromptFor(language string) (string, string) {
+	lang := language
+	if lang == "" {
+		lang = "en"
+	}
+	prompt := s.Store.GetEffectiveTitlePrompt(s.Cfg.TitleGenerationSystemPrompt).Prompt
+	prompt = strings.ReplaceAll(prompt, "{language}", languageName(lang))
+	return prompt, lang
+}
+
+// firstUserMessageText returns the text of the first user message in a
+// stored transcript (the UI message shape: parts[].text, with converted
+// file markdown under parts[].markdown), which is what title generation
+// summarizes. Empty when the chat has no user text yet.
+func firstUserMessageText(messages []map[string]any) string {
+	for _, m := range messages {
+		if role, _ := m["role"].(string); role != "user" {
+			continue
+		}
+		parts, _ := m["parts"].([]any)
+		var b strings.Builder
+		for _, p := range parts {
+			part, _ := p.(map[string]any)
+			if part == nil {
+				continue
+			}
+			if text, _ := part["text"].(string); text != "" {
+				b.WriteString(text)
+				continue
+			}
+			if md, _ := part["markdown"].(string); md != "" {
+				b.WriteString(md)
+			}
+		}
+		if text := strings.TrimSpace(b.String()); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// chatModelIDForTitle resolves the model a chat runs on, for title
+// regeneration when no dedicated title model is configured. Mirrors the
+// stream's resolution order: the agent's pinned model wins over the
+// chat's preset. Empty when neither resolves.
+func (s *Server) chatModelIDForTitle(chat *store.ChatRecord, userID string) string {
+	if chat.AgentID != "" {
+		if ag, err := s.Store.GetAgentForStream(chat.AgentID, userID); err == nil && ag.ModelID != "" {
+			if pub, ok := s.resolveAgentPublicModelID(ag.ModelID); ok {
+				return pub
+			}
+		}
+	}
+	if chat.Preset != "" {
+		if preset, err := s.Store.GetModelPreset(chat.Preset); err == nil {
+			return preset.ModelID
+		}
+	}
+	return ""
 }
 
 // titleTargetFor resolves the provider to use for title generation: the

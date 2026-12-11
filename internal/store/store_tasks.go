@@ -33,6 +33,9 @@ const (
 	// enqueued when a delegated task settles while the parent is idle, so the
 	// parent agent wakes up and integrates the result on its own.
 	TaskKindFollowup = "followup"
+	// TaskKindCheckback is a delayed run in the SAME chat, created by the
+	// check_back tool: executes the note in that conversation at RunAt.
+	TaskKindCheckback = "checkback"
 )
 
 type AgentTask struct {
@@ -52,6 +55,33 @@ type AgentTask struct {
 	// ParentChatID is set for delegated tasks: the result is posted there
 	// when the subtask finishes.
 	ParentChatID string `json:"parentChatId,omitempty"`
+	// RunAt (RFC3339) delays execution: queued tasks with a future RunAt
+	// are only enqueued by the scheduler tick once due (check_back).
+	RunAt string `json:"runAt,omitempty"`
+	// Consult marks a delegated read-mostly question run (write tools
+	// stripped) as opposed to a handed-off work task.
+	Consult bool `json:"consult,omitempty"`
+	// ParentApprovalMode is the delegating run's approval mode, flowing
+	// down the delegation chain (effective mode = more permissive of
+	// parent/child, never exceeding the child's own ceiling... see
+	// executeWorkRun: stronger of the two wins).
+	ParentApprovalMode string `json:"parentApprovalMode,omitempty"`
+	// BoardItemID links a board-claimed task back to its board item.
+	BoardItemID string `json:"boardItemId,omitempty"`
+	// NoWake marks a one-way delegated notice (reply:"none"): the result
+	// is persisted into the parent chat but the parent agent is not woken.
+	NoWake bool `json:"noWake,omitempty"`
+	// Delivery is the comma-separated set of result destinations chosen at
+	// creation ("chat", "inbox", "telegram"; empty = legacy default by
+	// kind/origin, resolved at delivery time in the API layer).
+	Delivery string `json:"delivery,omitempty"`
+	// OriginChannel records where the requesting turn came from
+	// ("web", "telegram", "system") for delivery routing and eligibility.
+	OriginChannel string `json:"originChannel,omitempty"`
+	// DeliveryReceipt records what was actually delivered and when
+	// (e.g. "telegram:ok#123; inbox:ok#abc"), so a retry never duplicates
+	// a destination that already succeeded (go-bot LastDelivery shape).
+	DeliveryReceipt string `json:"deliveryReceipt,omitempty"`
 	// Depth is the delegation nesting level (0 = directly launched).
 	Depth      int    `json:"depth"`
 	Tokens     int64  `json:"tokens"`
@@ -91,6 +121,14 @@ func (s *Store) ensureAgentTasksCollection(users *core.Collection) (*core.Collec
 	c.Fields.Add(&core.TextField{Name: "webhook_out_url", Max: 1000})
 	c.Fields.Add(&core.TextField{Name: "project_id", Max: 80})
 	c.Fields.Add(&core.TextField{Name: "parent_chat_id", Max: 30})
+	c.Fields.Add(&core.TextField{Name: "run_at", Max: 40})
+	c.Fields.Add(&core.BoolField{Name: "consult"})
+	c.Fields.Add(&core.TextField{Name: "parent_approval_mode", Max: 10})
+	c.Fields.Add(&core.TextField{Name: "board_item_id", Max: 30})
+	c.Fields.Add(&core.BoolField{Name: "no_wake"})
+	c.Fields.Add(&core.TextField{Name: "delivery", Max: 80})
+	c.Fields.Add(&core.TextField{Name: "origin_channel", Max: 20})
+	c.Fields.Add(&core.TextField{Name: "delivery_receipt", Max: 500})
 	c.Fields.Add(&core.NumberField{Name: "depth", OnlyInt: true})
 	c.Fields.Add(&core.NumberField{Name: "tokens", OnlyInt: true})
 	c.Fields.Add(&core.NumberField{Name: "attempts", OnlyInt: true})
@@ -111,6 +149,20 @@ func (s *Store) migrateAgentTasksCollection(c *core.Collection) error {
 	if err := s.ensureField(c, &core.TextField{Name: "parent_chat_id", Max: 30}); err != nil {
 		return err
 	}
+	for _, f := range []core.Field{
+		&core.TextField{Name: "run_at", Max: 40},
+		&core.BoolField{Name: "consult"},
+		&core.TextField{Name: "parent_approval_mode", Max: 10},
+		&core.TextField{Name: "board_item_id", Max: 30},
+		&core.BoolField{Name: "no_wake"},
+		&core.TextField{Name: "delivery", Max: 80},
+		&core.TextField{Name: "origin_channel", Max: 20},
+		&core.TextField{Name: "delivery_receipt", Max: 500},
+	} {
+		if err := s.ensureField(c, f); err != nil {
+			return err
+		}
+	}
 	if err := s.ensureField(c, &core.NumberField{Name: "depth", OnlyInt: true}); err != nil {
 		return err
 	}
@@ -119,33 +171,58 @@ func (s *Store) migrateAgentTasksCollection(c *core.Collection) error {
 
 func taskFromRecord(r *core.Record) *AgentTask {
 	return &AgentTask{
-		ID:              r.Id,
-		OwnerID:         r.GetString("owner"),
-		AgentID:         r.GetString("agent_id"),
-		ChatID:          r.GetString("chat_id"),
-		AutomationID:    r.GetString("automation_id"),
-		Kind:            r.GetString("kind"),
-		Title:           r.GetString("title"),
-		TaskPrompt:      r.GetString("task_prompt"),
-		Status:          r.GetString("status"),
-		AllowWriteTools: r.GetBool("allow_write_tools"),
-		OutputSchema:    r.GetString("output_schema"),
-		WebhookOutURL:   r.GetString("webhook_out_url"),
-		ProjectID:       r.GetString("project_id"),
-		ParentChatID:    r.GetString("parent_chat_id"),
-		Depth:           int(r.GetFloat("depth")),
-		Tokens:          int64(r.GetFloat("tokens")),
-		Attempts:        int(r.GetFloat("attempts")),
-		LastError:       r.GetString("last_error"),
-		Summary:         r.GetString("summary"),
-		StartedAt:       r.GetString("started_at"),
-		FinishedAt:      r.GetString("finished_at"),
-		CreatedAt:       r.GetString("created"),
-		UpdatedAt:       r.GetString("updated"),
+		ID:                 r.Id,
+		OwnerID:            r.GetString("owner"),
+		AgentID:            r.GetString("agent_id"),
+		ChatID:             r.GetString("chat_id"),
+		AutomationID:       r.GetString("automation_id"),
+		Kind:               r.GetString("kind"),
+		Title:              r.GetString("title"),
+		TaskPrompt:         r.GetString("task_prompt"),
+		Status:             r.GetString("status"),
+		AllowWriteTools:    r.GetBool("allow_write_tools"),
+		OutputSchema:       r.GetString("output_schema"),
+		WebhookOutURL:      r.GetString("webhook_out_url"),
+		ProjectID:          r.GetString("project_id"),
+		ParentChatID:       r.GetString("parent_chat_id"),
+		RunAt:              r.GetString("run_at"),
+		Consult:            r.GetBool("consult"),
+		ParentApprovalMode: r.GetString("parent_approval_mode"),
+		BoardItemID:        r.GetString("board_item_id"),
+		NoWake:             r.GetBool("no_wake"),
+		Delivery:           r.GetString("delivery"),
+		OriginChannel:      r.GetString("origin_channel"),
+		DeliveryReceipt:    r.GetString("delivery_receipt"),
+		Depth:              int(r.GetFloat("depth")),
+		Tokens:             int64(r.GetFloat("tokens")),
+		Attempts:           int(r.GetFloat("attempts")),
+		LastError:          r.GetString("last_error"),
+		Summary:            r.GetString("summary"),
+		StartedAt:          r.GetString("started_at"),
+		FinishedAt:         r.GetString("finished_at"),
+		CreatedAt:          r.GetString("created"),
+		UpdatedAt:          r.GetString("updated"),
 	}
 }
 
+// ValidDeliveryTokens reports whether every comma token is a known
+// delivery destination ("chat", "inbox", "telegram"). Empty is valid
+// (legacy default routing resolved in the API layer).
+func ValidDeliveryTokens(delivery string) bool {
+	for _, tok := range strings.Split(delivery, ",") {
+		switch strings.TrimSpace(tok) {
+		case "", "chat", "inbox", "telegram":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func validateTaskInput(t *AgentTask) error {
+	if !ValidDeliveryTokens(t.Delivery) {
+		return ErrInvalid
+	}
 	if strings.TrimSpace(t.TaskPrompt) == "" || len(t.TaskPrompt) > 20000 {
 		return ErrInvalid
 	}
@@ -181,6 +258,14 @@ func (s *Store) CreateTask(t *AgentTask, ownerID string) (*AgentTask, error) {
 	record.Set("webhook_out_url", t.WebhookOutURL)
 	record.Set("project_id", t.ProjectID)
 	record.Set("parent_chat_id", t.ParentChatID)
+	record.Set("run_at", t.RunAt)
+	record.Set("consult", t.Consult)
+	record.Set("parent_approval_mode", t.ParentApprovalMode)
+	record.Set("board_item_id", t.BoardItemID)
+	record.Set("no_wake", t.NoWake)
+	record.Set("delivery", t.Delivery)
+	record.Set("origin_channel", t.OriginChannel)
+	record.Set("delivery_receipt", t.DeliveryReceipt)
 	record.Set("depth", t.Depth)
 	if err := s.App.Save(record); err != nil {
 		return nil, err
@@ -271,6 +356,10 @@ func (s *Store) UpdateTaskStatus(id, status string, mut func(t *AgentTask)) erro
 	rec.Set("summary", t.Summary)
 	rec.Set("started_at", t.StartedAt)
 	rec.Set("finished_at", t.FinishedAt)
+	rec.Set("run_at", t.RunAt)
+	rec.Set("delivery", t.Delivery)
+	rec.Set("origin_channel", t.OriginChannel)
+	rec.Set("delivery_receipt", t.DeliveryReceipt)
 	return s.App.Save(rec)
 }
 
@@ -306,4 +395,120 @@ func (s *Store) FindAgentHomeChat(ownerID, agentID string) (*ChatRecord, error) 
 		return nil, ErrNotFound
 	}
 	return chatFromRecord(rec), nil
+}
+
+// GetTaskByChatID returns the most recent task owning a chat (delegation
+// ancestry walks use it: task -> ParentChatID -> that chat's task ...).
+func (s *Store) GetTaskByChatID(ownerID, chatID string) (*AgentTask, error) {
+	records, err := s.App.FindRecordsByFilter(AgentTasksCollection,
+		"owner = {:o} && chat_id = {:c}", "-created", 1, 0,
+		dbx.Params{"o": ownerID, "c": chatID})
+	if err != nil || len(records) == 0 {
+		return nil, ErrNotFound
+	}
+	return taskFromRecord(records[0]), nil
+}
+
+// ListTasksByParentChat returns tasks delegated from a parent chat.
+func (s *Store) ListTasksByParentChat(ownerID, parentChatID string) ([]AgentTask, error) {
+	records, err := s.App.FindRecordsByFilter(AgentTasksCollection,
+		"owner = {:o} && parent_chat_id = {:p}", "-created", 100, 0,
+		dbx.Params{"o": ownerID, "p": parentChatID})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AgentTask, 0, len(records))
+	for _, r := range records {
+		out = append(out, *taskFromRecord(r))
+	}
+	return out, nil
+}
+
+// ListDueDelayedTasks returns queued tasks whose RunAt is at or before now
+// (check_back runs). Immediate tasks (RunAt empty) are enqueued at create
+// time and never appear here.
+func (s *Store) ListDueDelayedTasks(now time.Time) ([]AgentTask, error) {
+	records, err := s.App.FindRecordsByFilter(AgentTasksCollection,
+		"status = 'queued' && run_at != ''", "+created", 200, 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []AgentTask
+	for _, r := range records {
+		t, perr := time.Parse(time.RFC3339, r.GetString("run_at"))
+		if perr != nil || t.After(now) {
+			continue
+		}
+		out = append(out, *taskFromRecord(r))
+	}
+	return out, nil
+}
+
+// CountPendingCheckbacks counts a bot's queued check-back tasks (per-bot
+// cap) and, when chatID is set, only those in that conversation (per-chat
+// cap). OpenMausBot limits: 50 per bot, 10 per conversation.
+func (s *Store) CountPendingCheckbacks(ownerID, agentID, chatID string) (int, error) {
+	filter := "owner = {:o} && agent_id = {:a} && kind = {:k} && status = 'queued'"
+	params := dbx.Params{"o": ownerID, "a": agentID, "k": TaskKindCheckback}
+	if chatID != "" {
+		filter += " && chat_id = {:c}"
+		params["c"] = chatID
+	}
+	records, err := s.App.FindRecordsByFilter(AgentTasksCollection, filter, "", 0, 0, params)
+	if err != nil {
+		return 0, err
+	}
+	return len(records), nil
+}
+
+// FindPendingFollowupTask returns the oldest queued/running follow-up
+// task for a chat (the coalescing target for wake settlements), or
+// ErrNotFound when none is pending.
+func (s *Store) FindPendingFollowupTask(ownerID, chatID string) (*AgentTask, error) {
+	rec, err := s.App.FindFirstRecordByFilter(AgentTasksCollection,
+		"owner = {:o} && chat_id = {:c} && kind = {:k} && (status = 'queued' || status = 'running')",
+		dbx.Params{"o": ownerID, "c": chatID, "k": TaskKindFollowup})
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	return taskFromRecord(rec), nil
+}
+
+// AppendTaskPrompt extends a queued task's prompt with additional wake
+// content, so coalesced settlements (follow-up already pending) are not
+// lost when the follow-up starts: its run assembly reads the full prompt.
+func (s *Store) AppendTaskPrompt(id, extra string) error {
+	rec, err := s.App.FindRecordById(AgentTasksCollection, id)
+	if err != nil {
+		return ErrNotFound
+	}
+	if rec.GetString("status") != TaskStatusQueued {
+		return ErrInvalid
+	}
+	combined := rec.GetString("task_prompt") + "\n\n" + extra
+	if len(combined) > maxLongTextChars {
+		combined = combined[:maxLongTextChars]
+	}
+	rec.Set("task_prompt", combined)
+	return s.App.Save(rec)
+}
+
+// ListFailedTasksSince returns tasks that reached a terminal failure state
+// after `since` (automation "task_failures" pre-AI check).
+func (s *Store) ListFailedTasksSince(ownerID string, since time.Time) ([]AgentTask, error) {
+	tasks, err := s.ListTasks(ownerID, "")
+	if err != nil {
+		return nil, err
+	}
+	var out []AgentTask
+	for _, t := range tasks {
+		if t.Status != TaskStatusFailed && t.Status != TaskStatusInterrupted {
+			continue
+		}
+		ft, perr := time.Parse(time.RFC3339, t.FinishedAt)
+		if perr == nil && ft.After(since) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
 }
