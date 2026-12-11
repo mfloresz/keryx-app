@@ -259,6 +259,64 @@ describe("ChatMessageItem", () => {
     expect(chain?.textContent).not.toContain("partial content");
   });
 
+  it("shows the MCP server icon, human title, and elapsed while running", () => {
+    // Live shape: the transport stamps title/toolMetadata at
+    // tool-input-start, so the step already carries the brand from the
+    // first streaming instant — before any result exists.
+    const { container } = renderMessage(
+      [
+        {
+          type: "tool-mcp_erank_get_bulk_keyword_stats",
+          toolCallId: "c1",
+          state: "input-streaming",
+          title: "Get Bulk Keyword Stats",
+          toolMetadata: {
+            mcpServerId: "srv_erank",
+            mcpServerName: "erank",
+            mcpIconUrl: "/api/mcp-servers/srv_erank/icon",
+          },
+        },
+      ],
+      { isStreaming: true },
+    );
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    const trigger = chain?.querySelector(
+      "[data-slot=trace-collapsible-trigger]",
+    );
+    expect(trigger?.textContent).toContain("Get Bulk Keyword Stats");
+    expect(trigger?.textContent).not.toContain("mcp_erank");
+    // The elapsed counter lives on the step line inside the open chain.
+    expect(chain?.textContent).toContain("0s");
+    const img = container.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("/api/mcp-servers/srv_erank/icon");
+  });
+
+  it("shows the MCP icon and title on a persisted (dynamic) tool part", () => {
+    // Reload shape: the backend persists the MCP meta on the dynamic-tool
+    // part, so finished steps keep their brand and readable name.
+    const { container } = renderMessage([
+      {
+        type: "dynamic-tool",
+        toolCallId: "c1",
+        toolName: "mcp_erank_get_bulk_keyword_stats",
+        state: "output-available",
+        input: { keywords: ["hola"] },
+        output: "ok",
+        mcpServerId: "srv_erank",
+        mcpServerName: "erank",
+        mcpIconUrl: "/api/mcp-servers/srv_erank/icon",
+        title: "Get Bulk Keyword Stats",
+      },
+    ]);
+
+    const chain = container.querySelector("[data-slot=chain-of-thought]");
+    expect(chain?.textContent).toContain("Get Bulk Keyword Stats");
+    expect(chain?.textContent).not.toContain("mcp_erank_get_bulk");
+    const img = container.querySelector("img");
+    expect(img?.getAttribute("src")).toBe("/api/mcp-servers/srv_erank/icon");
+  });
+
   it("stays in the working state during pauses between steps", () => {
     // Every step is done and the final answer has not started, but the
     // stream is still live (the model is about to speak again): the

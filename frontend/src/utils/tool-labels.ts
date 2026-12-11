@@ -18,6 +18,62 @@ import type { Translate } from "#/i18n";
 
 export type ToolLabelPhase = "running" | "done" | "failed";
 
+/**
+ * MCP display metadata attached to a tool part by the transport/backend:
+ * the owning server (its brand icon renders beside the step) and the
+ * server-provided human tool title. Live parts carry it in `toolMetadata`
+ * (plus the SDK `title` field); persisted parts carry the same fields at
+ * the top level.
+ */
+export interface ToolMeta {
+  serverId?: string;
+  serverName?: string;
+  iconUrl?: string;
+  title?: string;
+}
+
+function metaString(record: Record<string, unknown>, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** Reads {@link ToolMeta} from a live or persisted tool part, if present. */
+export function readToolMeta(part: unknown): ToolMeta | undefined {
+  if (!part || typeof part !== "object") return undefined;
+  const record = part as Record<string, unknown>;
+  const metaRecord =
+    record.toolMetadata && typeof record.toolMetadata === "object"
+      ? (record.toolMetadata as Record<string, unknown>)
+      : {};
+  const serverId = metaString(metaRecord, "mcpServerId") ?? metaString(record, "mcpServerId");
+  const serverName =
+    metaString(metaRecord, "mcpServerName") ?? metaString(record, "mcpServerName");
+  const iconUrl = metaString(metaRecord, "mcpIconUrl") ?? metaString(record, "mcpIconUrl");
+  const title = metaString(metaRecord, "title") ?? metaString(record, "title");
+  if (!serverId && !serverName && !iconUrl && !title) return undefined;
+  return { serverId, serverName, iconUrl, title };
+}
+
+/**
+ * Human-readable fallback name for an MCP tool when the server provides no
+ * title: the exposed `mcp_<server>_<tool>` name minus its prefixes, with
+ * snake/kebab segments split and capitalized ("Get Bulk Keyword Stats").
+ * Without the server name the server segment stays in — still far more
+ * readable than the raw synthetic name.
+ */
+function humanizeMcpToolName(toolName: string, serverName?: string): string {
+  let rest = toolName.startsWith("mcp_") ? toolName.slice(4) : toolName;
+  if (serverName) {
+    const prefix = serverName.replace(/[^A-Za-z0-9_-]/g, "_") + "_";
+    if (rest.startsWith(prefix)) rest = rest.slice(prefix.length);
+  }
+  return rest
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
 const MAX_LABEL_VALUE = 80;
 
 function truncate(value: string): string {
@@ -90,11 +146,14 @@ export function describeToolCall({
   input,
   phase,
   t,
+  meta,
 }: {
   toolName: string;
   input?: unknown;
   phase: ToolLabelPhase;
   t: Translate;
+  /** MCP display metadata (server name/title), when the part carries any. */
+  meta?: ToolMeta;
 }): string {
   const record = toolInputRecord(input);
 
@@ -105,6 +164,20 @@ export function describeToolCall({
     return phase === "failed"
       ? t("chat.tools.failedAction", { action: lowercaseFirst(modelLabel) })
       : modelLabel;
+  }
+
+  // MCP tools have no input-derived wording of their own: show the
+  // server-provided human title when there is one, else a humanized form
+  // of the exposed name — in every phase, so the step reads the same while
+  // running and when done (never the raw `mcp_<server>_<tool>` name).
+  if (toolName.startsWith("mcp_")) {
+    const display =
+      meta?.title?.trim() || humanizeMcpToolName(toolName, meta?.serverName);
+    if (display) {
+      return phase === "failed"
+        ? t("chat.tools.failed", { name: display })
+        : display;
+    }
   }
 
   const pick = (running: string, done: string): string => {
@@ -277,6 +350,7 @@ export function findRunningToolLabel(
       input: part.input,
       phase: "running",
       t,
+      meta: readToolMeta(part),
     });
   }
   return null;

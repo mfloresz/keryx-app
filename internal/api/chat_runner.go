@@ -410,14 +410,20 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	// can run at the same time (there is no prompt cache to share); with the
 	// same provider the title keeps running after the finish event, as before.
 	var (
-		titleTarget   titleGenerationTarget
+		titleTargets  []titleGenerationTarget
 		titleParallel bool
 	)
 	if p.titleChat != nil && p.titleChat.Title == "" {
-		titleTarget = s.titleTargetFor(p.chatID, p.provider)
-		titleParallel = titleTarget.providerID != "" && titleTarget.providerID != p.providerID
+		primary := s.titleTargetFor(p.chatID, p.provider)
+		if primary.providerID == "" && p.providerID != "" && p.model != "" {
+			// Chat's own provider: key it by provider/model so a preset
+			// pointing at the same model is not tried twice.
+			primary.modelKey = p.providerID + "/" + p.model
+		}
+		titleTargets = s.titleTargetsFor(p.chatID, primary)
+		titleParallel = primary.providerID != "" && primary.providerID != p.providerID
 		if titleParallel {
-			s.generateTitleAsync(p.chatID, p.userID, p.language, p.messages, titleTarget)
+			s.generateTitleAsync(p.chatID, p.userID, p.language, p.messages, titleTargets)
 		}
 	}
 
@@ -472,39 +478,42 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 			// slot now so the chain of thought shows the running step
 			// instead of popping in only once the call completes.
 			timeline.startTool(chunk.ToolCallID, chunk.ToolName)
-			active.broadcast("tool_call_start", map[string]string{
+			timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
+			active.broadcast("tool_call_start", mergeMcpMeta(map[string]string{
 				"name":       chunk.ToolName,
 				"toolCallId": chunk.ToolCallID,
-			})
+			}, p.mcpRefs, chunk.ToolName))
 		case ai.StreamChunkToolCallDelta:
 			// Argument fragments are relayed live (the client derives
 			// the step label from the partial input, e.g. an artifact
 			// title) but not accumulated in the timeline: the completed
 			// arguments land via openTool, and the placeholder stays
 			// light in the persisted partial message.
-			active.broadcast("tool_call_delta", map[string]string{
+			active.broadcast("tool_call_delta", mergeMcpMeta(map[string]string{
 				"name":       chunk.ToolName,
 				"toolCallId": chunk.ToolCallID,
 				"delta":      chunk.Input,
-			})
+			}, p.mcpRefs, chunk.ToolName))
 		case ai.StreamChunkToolCall:
 			// Surface live tool activity: the execution stays server-side,
 			// the client only learns that a tool was invoked and with what
 			// arguments. The placeholder opens the tool's timeline slot;
 			// sources/artifacts produced while it runs land right after it.
 			timeline.openTool(chunk.ToolCallID, chunk.ToolName, chunk.Input)
-			active.broadcast("tool_call", map[string]string{
+			timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
+			active.broadcast("tool_call", mergeMcpMeta(map[string]string{
 				"name":       chunk.ToolName,
 				"toolCallId": chunk.ToolCallID,
 				"input":      chunk.Input,
-			})
+			}, p.mcpRefs, chunk.ToolName))
 		case ai.StreamChunkToolResult:
 			timeline.completeTool(chunk.ToolCallID, chunk.ToolName, chunk.Input, chunk.Output)
-			active.broadcast("tool_result", map[string]string{
+			timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
+			active.broadcast("tool_result", mergeMcpMeta(map[string]string{
 				"name":       chunk.ToolName,
 				"toolCallId": chunk.ToolCallID,
 				"output":     chunk.Output,
-			})
+			}, p.mcpRefs, chunk.ToolName))
 		default:
 			partialText.WriteString(chunk.Text)
 			// Record the text as its own timeline segment: a chunk
@@ -625,8 +634,8 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	}
 	active.broadcastFinish("finish", finishExtra)
 
-	if titleTarget.provider != nil && !titleParallel {
-		s.generateTitleAsync(p.chatID, p.userID, p.language, p.messages, titleTarget)
+	if len(titleTargets) > 0 && !titleParallel {
+		s.generateTitleAsync(p.chatID, p.userID, p.language, p.messages, titleTargets)
 	}
 	// Background memory: fold older history into the chat's summary once
 	// the conversation grows past half the default context budget.

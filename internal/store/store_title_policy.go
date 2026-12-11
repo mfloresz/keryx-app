@@ -18,8 +18,9 @@ func (s *Store) GetTitleGenerationPolicy() (*TitleGenerationPolicy, error) {
 	}
 
 	return &TitleGenerationPolicy{
-		Mode:    TitleGenerationMode(record.GetString("mode")),
-		ModelID: record.GetString("model_id"),
+		Mode:            TitleGenerationMode(record.GetString("mode")),
+		ModelID:         record.GetString("model_id"),
+		FallbackModelID: record.GetString("fallback_model_id"),
 	}, nil
 }
 
@@ -40,13 +41,15 @@ func (s *Store) SetTitleGenerationPolicy(policy *TitleGenerationPolicy) (*TitleG
 
 	existing.Set("mode", string(policy.Mode))
 	existing.Set("model_id", policy.ModelID)
+	existing.Set("fallback_model_id", policy.FallbackModelID)
 
 	if err := s.App.Save(existing); err != nil {
 		return nil, err
 	}
 
 	return &TitleGenerationPolicy{
-		Mode:    TitleGenerationMode(existing.GetString("mode")),
-		ModelID: existing.GetString("model_id"),
+		Mode:            TitleGenerationMode(existing.GetString("mode")),
+		ModelID:         existing.GetString("model_id"),
+		FallbackModelID: existing.GetString("fallback_model_id"),
 	}, nil
 }

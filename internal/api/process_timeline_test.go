@@ -80,6 +80,48 @@ func TestStartToolUpgradesInPlace(t *testing.T) {
 	}
 }
 
+// TestSetToolMetaStampsMcpFields: MCP display metadata lands on the tool
+// placeholder (and survives open/complete upgrades) so a reload keeps the
+// server icon and human title; unknown calls and empty values are ignored.
+func TestSetToolMetaStampsMcpFields(t *testing.T) {
+	tl := &processTimeline{}
+	tl.startTool("c1", "mcp_erank_get_bulk_keyword_stats")
+	tl.setToolMeta("c1", map[string]string{
+		"mcpServerId": "srv_erank", "mcpServerName": "erank",
+		"mcpIconUrl": "/api/mcp-servers/srv_erank/icon", "title": "Get Bulk Keyword Stats",
+		"bogus": "ignored",
+	})
+	tl.openTool("c1", "mcp_erank_get_bulk_keyword_stats", `{"keywords":[]}`)
+	tl.completeTool("c1", "mcp_erank_get_bulk_keyword_stats", `{"keywords":[]}`, "ok")
+	tl.setToolMeta("missing", map[string]string{"title": "nope"})
+
+	parts := tl.partsSnapshot()
+	if len(parts) != 1 {
+		t.Fatalf("parts = %v, want the single tool part", parts)
+	}
+	part := parts[0]
+	if part["mcpServerId"] != "srv_erank" || part["mcpServerName"] != "erank" ||
+		part["mcpIconUrl"] != "/api/mcp-servers/srv_erank/icon" || part["title"] != "Get Bulk Keyword Stats" {
+		t.Errorf("MCP meta on part = %v", part)
+	}
+	if _, ok := part["bogus"]; ok {
+		t.Errorf("unknown meta key persisted: %v", part)
+	}
+
+	// The reconnect prologue re-emits the persisted meta on its events.
+	events := timelinePrologueEvents(parts)
+	found := false
+	for _, ev := range events {
+		if ev.event == "tool_call" && ev.extra["mcpIconUrl"] == "/api/mcp-servers/srv_erank/icon" &&
+			ev.extra["title"] == "Get Bulk Keyword Stats" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("prologue events = %v, want tool_call carrying MCP meta", events)
+	}
+}
+
 // TestTimelinePrologueStreamingTool: a tool whose arguments are still
 // streaming rebuilds as tool_call_start (plus the persisted input
 // fragment, if any) so live deltas have a partial call to append to;

@@ -18,8 +18,6 @@ import {
   listAgentTasks,
   type AgentTask,
 } from "#/services/tasks";
-import { clearChatMessages } from "#/services/chat-transport";
-import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import { toast } from "sonner";
 import { cn } from "cn";
 
@@ -44,8 +42,6 @@ export function AgentPanelBody({
   const { all: allAgents, getAgent } = useAgentsStore();
   const { chats, fetchChats } = useChatStore();
   const [tasks, setTasks] = React.useState<AgentTask[]>([]);
-  const [clearOpen, setClearOpen] = React.useState(false);
-  const [isClearing, setIsClearing] = React.useState(false);
 
   React.useEffect(() => {
     void fetchChats();
@@ -96,7 +92,10 @@ export function AgentPanelBody({
     (item) => item.kind !== "agent_home" && item.kind !== "task",
   );
 
-  function conversationRow(item: (typeof agentChats)[number]) {
+  function conversationRow(
+    item: (typeof agentChats)[number],
+    labelOverride?: string,
+  ) {
     const active = item.id === currentChatId;
     const status = statusByChat.get(item.id);
     return (
@@ -118,7 +117,9 @@ export function AgentPanelBody({
         ) : (
           <MessageSquareIcon className="size-3.5 shrink-0 opacity-70" />
         )}
-        <span className="min-w-0 flex-1 truncate">{item.label}</span>
+        <span className="min-w-0 flex-1 truncate">
+          {labelOverride ?? item.label}
+        </span>
         {status === "running" || status === "queued" ? (
           <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />
         ) : status === "failed" ? (
@@ -142,7 +143,8 @@ export function AgentPanelBody({
           <Icon className="size-5" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="truncate font-medium">{agent.name}</p>
+          {/* No name here: the sidebar selection and the chat header
+              already show it; the panel is identified by its avatar. */}
           {agent.description ? (
             <p className="line-clamp-2 text-xs text-muted-foreground">
               {agent.description}
@@ -170,39 +172,8 @@ export function AgentPanelBody({
 
       <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-6 px-4 py-4">
-          <div className="flex flex-wrap gap-1.5">
-            {agent.modelId ? (
-              <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px]">
-                {agent.modelId}
-              </span>
-            ) : null}
-            {agent.temperature != null ? (
-              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px]">
-                temp {agent.temperature}
-              </span>
-            ) : null}
-            {agent.maxSteps ? (
-              <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px]">
-                steps {agent.maxSteps}
-              </span>
-            ) : null}
-            {(agent.tools ?? []).map((tool) => (
-              <span
-                key={tool}
-                className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px]"
-              >
-                {tool}
-              </span>
-            ))}
-            {(agent.skills ?? []).map((skill) => (
-              <span
-                key={skill}
-                className="rounded-md bg-muted px-1.5 py-0.5 text-[11px]"
-              >
-                {skill}
-              </span>
-            ))}
-          </div>
+          {/* Raw knobs (model/temp/steps/tools/skills) live on the agent
+              edit page; the panel stays conversational. */}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -234,10 +205,15 @@ export function AgentPanelBody({
             </div>
             {mainChats.length > 0 ? (
               <div>
-                <p className="px-2 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                  {t("agents.panel.mainThread")}
-                </p>
-                {mainChats.map(conversationRow)}
+                {/* No section header: the (first) main row itself carries
+                    the "main conversation" label instead of repeating
+                    the agent name the sidebar/header already show. */}
+                {mainChats.map((item, index) =>
+                  conversationRow(
+                    item,
+                    index === 0 ? t("agents.panel.mainThread") : undefined,
+                  ),
+                )}
               </div>
             ) : null}
             {taskChats.length > 0 ? (
@@ -245,21 +221,19 @@ export function AgentPanelBody({
                 <p className="px-2 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
                   {t("agents.tasks.title")}
                 </p>
-                {taskChats.slice(0, 8).map(conversationRow)}
+                {taskChats.slice(0, 8).map((item) => conversationRow(item))}
               </div>
             ) : null}
-            <div>
-              <p className="px-2 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                {t("agents.panel.otherThreads")}
-              </p>
-              {otherChats.length === 0 ? (
-                <p className="px-2 py-1 text-xs text-muted-foreground">
-                  {t("agents.panel.noOtherThreads")}
+            {otherChats.length > 0 ? (
+              <div>
+                <p className="px-2 pt-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+                  {t("agents.panel.otherThreads")}
                 </p>
-              ) : (
-                otherChats.slice(0, 8).map(conversationRow)
-              )}
-            </div>
+                {otherChats.slice(0, 8).map((item) =>
+                  conversationRow(item),
+                )}
+              </div>
+            ) : null}
           </div>
 
           <AgentTasksSection agentId={agent.id} />
@@ -270,54 +244,18 @@ export function AgentPanelBody({
         </div>
       </ScrollArea>
 
-      <div className="space-y-2 border-t p-3">
-        <div className="flex gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            className="flex-1 text-destructive hover:text-destructive"
-            onClick={() => setClearOpen(true)}
-          >
-            {t("agents.panel.clearConversation")}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            className="flex-1"
-            onClick={() =>
-              void navigate({ to: "/agents/$id", params: { id: agent.id } })
-            }
-          >
-            {t("agents.panel.editAgent")}
-          </Button>
-        </div>
+      <div className="border-t p-3">
+        <Button
+          type="button"
+          variant="outline"
+          className="w-full"
+          onClick={() =>
+            void navigate({ to: "/agents/$id", params: { id: agent.id } })
+          }
+        >
+          {t("agents.panel.editAgent")}
+        </Button>
       </div>
-
-      <ConfirmDialog
-        open={clearOpen}
-        onOpenChange={(open) => {
-          if (!open && !isClearing) setClearOpen(false);
-        }}
-        title={t("agents.panel.clearTitle")}
-        description={t("agents.panel.clearDescription")}
-        confirmLabel={isClearing ? t("app.loading") : t("agents.panel.clearConversation")}
-        cancelLabel={t("app.cancel")}
-        destructive
-        onConfirm={() => {
-          setIsClearing(true);
-          void (async () => {
-            try {
-              await clearChatMessages(currentChatId);
-              toast.success(t("agents.panel.cleared"));
-              window.location.reload();
-            } catch {
-              toast.error(t("agents.panel.clearFailed"));
-              setIsClearing(false);
-              setClearOpen(false);
-            }
-          })();
-        }}
-      />
     </div>
   );
 }

@@ -509,7 +509,6 @@ func (s *Server) telegramHomeChat(ownerID string, ag *store.Agent) (*store.ChatR
 		return existing, nil
 	}
 	return s.Store.SaveChat(&store.ChatRecord{
-		Title:   ag.Name,
 		AgentID: ag.ID,
 		Kind:    store.ChatKindHome,
 	}, ownerID)

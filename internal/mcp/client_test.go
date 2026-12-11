@@ -22,6 +22,39 @@ import (
 	"golang.org/x/oauth2"
 )
 
+// TestConvertToolTitlePrecedence pins the MCP display-title resolution:
+// tool.title wins, then annotations.title, then empty (callers fall back
+// to the tool name).
+func TestConvertToolTitlePrecedence(t *testing.T) {
+	cases := []struct {
+		name string
+		tool *sdkmcp.Tool
+		want string
+	}{
+		{
+			name: "tool title wins",
+			tool: &sdkmcp.Tool{Name: "get_bulk_keyword_stats", Title: "Get Bulk Keyword Stats",
+				Annotations: &sdkmcp.ToolAnnotations{Title: "Annotation title"}},
+			want: "Get Bulk Keyword Stats",
+		},
+		{
+			name: "annotation title fallback",
+			tool: &sdkmcp.Tool{Name: "search", Annotations: &sdkmcp.ToolAnnotations{Title: "Search"}},
+			want: "Search",
+		},
+		{
+			name: "no title anywhere",
+			tool: &sdkmcp.Tool{Name: "search"},
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		if got := convertTool(tc.tool).Title; got != tc.want {
+			t.Errorf("%s: Title = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // fakeSdkServer is a real MCP server (official SDK) with one destructive
 // "echo" tool, served over both HTTP tests and the stdio test process.
 func fakeSdkServer() *sdkmcp.Server {

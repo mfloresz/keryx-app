@@ -337,8 +337,9 @@ func (s *Server) handleAdminGetTitleGenerationPolicy(w http.ResponseWriter, r *h
 
 func (s *Server) handleAdminSetTitleGenerationPolicy(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Mode    string `json:"mode"`
-		ModelID string `json:"modelId"`
+		Mode            string `json:"mode"`
+		ModelID         string `json:"modelId"`
+		FallbackModelID string `json:"fallbackModelId"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
@@ -355,15 +356,23 @@ func (s *Server) handleAdminSetTitleGenerationPolicy(w http.ResponseWriter, r *h
 		return
 	}
 
+	if req.FallbackModelID != "" {
+		if _, _, err := ai.ResolveModel(req.FallbackModelID); err != nil {
+			errorResponse(w, "Invalid fallback model ID", http.StatusBadRequest)
+			return
+		}
+	}
+
 	policy, err := s.Store.SetTitleGenerationPolicy(&store.TitleGenerationPolicy{
-		Mode:    store.TitleGenerationMode(req.Mode),
-		ModelID: req.ModelID,
+		Mode:            store.TitleGenerationMode(req.Mode),
+		ModelID:         req.ModelID,
+		FallbackModelID: req.FallbackModelID,
 	})
 	if err != nil {
 		internalError(w, r, "Failed to save title generation policy", err)
 		return
 	}
-	auditLog(r, "title_policy.set", req.Mode, "modelId", req.ModelID)
+	auditLog(r, "title_policy.set", req.Mode, "modelId", req.ModelID, "fallbackModelId", req.FallbackModelID)
 
 	jsonResponse(w, policy, http.StatusOK)
 }

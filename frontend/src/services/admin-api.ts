@@ -52,6 +52,7 @@ export interface WebSearchConfig {
 export interface TitleGenerationPolicy {
   mode: "chat_model" | "custom";
   modelId?: string;
+  fallbackModelId?: string;
 }
 
 export interface ModelPreset {
@@ -164,10 +165,11 @@ export const getTitleGenerationPolicy = () =>
 export const setTitleGenerationPolicy = (
   mode: TitleGenerationPolicy["mode"],
   modelId: string,
+  fallbackModelId: string,
 ) =>
   adminFetch("/api/admin/title-generation-policy", {
     method: "PUT",
-    body: JSON.stringify({ mode, modelId }),
+    body: JSON.stringify({ mode, modelId, fallbackModelId }),
   }).then((r) => readJson<Record<string, unknown>>(r));
 
 export const getModelPresets = () =>

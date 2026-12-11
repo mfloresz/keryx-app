@@ -27,6 +27,7 @@ import type {
   PendingAttachment,
   PublicModelPreset,
 } from "#/components/chat/types";
+import { McpServerIcon } from "#/components/mcp/mcp-server-icon";
 import { Attachment, AttachmentMedia } from "#/components/ui/attachment";
 import { Button } from "#/components/ui/button";
 import {
@@ -978,9 +979,9 @@ export function ChatPromptInput({
                       title={server.name}
                       className="inline-flex max-w-full items-center gap-1 rounded-md bg-primary/10 py-0.5 pr-1.5 pl-2"
                     >
-                      <PlugIcon
-                        aria-hidden
-                        className="size-3.5 shrink-0 text-primary"
+                      <McpServerIcon
+                        url={server.iconUrl}
+                        className="size-3.5 shrink-0"
                       />
                       <span className="max-w-24 truncate text-xs leading-4 font-semibold text-foreground sm:max-w-32">
                         {server.name}

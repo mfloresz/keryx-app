@@ -568,11 +568,20 @@ func (s *Server) handleAgentHomeChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing, fErr := s.Store.FindAgentHomeChat(userID, ag.ID); fErr == nil && existing != nil {
+		// Legacy home chats were seeded with Title = agent name, which
+		// both repeats the name everywhere and blocks topic-title
+		// generation. Clear it once; display fallbacks re-add the
+		// agent name where a label is needed until a topic title lands.
+		if existing.Title == ag.Name {
+			existing.Title = ""
+			_, _ = s.Store.SaveChat(existing, userID)
+		}
 		jsonResponse(w, map[string]any{"chatId": existing.ID, "created": false}, http.StatusOK)
 		return
 	}
+	// No seeded title: the topic-title generation names this thread
+	// from its first exchanges (the agent name stays in the sidebar).
 	saved, cErr := s.Store.SaveChat(&store.ChatRecord{
-		Title:   ag.Name,
 		AgentID: ag.ID,
 		Kind:    store.ChatKindHome,
 	}, userID)

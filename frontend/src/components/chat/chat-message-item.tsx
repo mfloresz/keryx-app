@@ -23,6 +23,7 @@ import {
 import * as React from "react";
 
 import { Markdown } from "#/components/chat/markdown";
+import { McpServerIcon } from "#/components/mcp/mcp-server-icon";
 import {
   Attachment,
   AttachmentContent,
@@ -45,6 +46,7 @@ import {
   TraceCollapsible,
   TraceCollapsibleContent,
   TraceCollapsibleTrigger,
+  TraceDescription,
   TraceIcon,
   TraceLine,
   TraceTitle,
@@ -64,8 +66,10 @@ import {
 import { findLastInternalIndex } from "#/utils/partition-parts";
 import {
   describeToolCall,
+  readToolMeta,
   readToolName,
   type ToolLabelPhase,
+  type ToolMeta,
 } from "#/utils/tool-labels";
 
 export interface ChatMessageItemProps {
@@ -195,6 +199,8 @@ type ToolStepData = {
   };
   /** Citations that followed this tool part (search/fetch steps). */
   sources: Array<{ key: string; title: string; url?: string }>;
+  /** MCP server display metadata (icon/title), when the part carries any. */
+  meta?: ToolMeta;
 };
 
 type ProcessStep =
@@ -229,6 +235,7 @@ function ToolPart({
   sources,
   running,
   onApproval,
+  meta,
 }: {
   toolName: string;
   state: string;
@@ -243,6 +250,8 @@ function ToolPart({
   /** Whether the run is still streaming this step (see isStepRunning). */
   running?: boolean;
   onApproval?: (payload: { approvalId: string; approved: boolean }) => void;
+  /** MCP display metadata (server icon/title) for MCP tool steps. */
+  meta?: ToolMeta;
 }) {
   const { t } = useI18n();
   const isError = state === "output-error";
@@ -273,6 +282,29 @@ function ToolPart({
         ? "done"
         : "running";
 
+  // Human-readable name for the approval templates, which read better with
+  // the server-provided title than the raw synthetic MCP name.
+  const displayName = meta
+    ? describeToolCall({ toolName, input, phase: "done", t, meta })
+    : toolName;
+
+  // Elapsed seconds beside the step title while the call runs (and frozen
+  // once it lands, for as long as this mounted step survives). ponytail:
+  // counts from mount, which is when the call was announced — close enough
+  // to the server-side start; a persisted timestamp would be exact but
+  // needs the part shape to change.
+  const [elapsedSec, setElapsedSec] = React.useState<number | null>(null);
+  const isRunningPhase = phase === "running";
+  React.useEffect(() => {
+    if (!isRunningPhase) return undefined;
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    const id = setInterval(() => {
+      setElapsedSec(Math.round((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(id);
+  }, [isRunningPhase]);
+
   return (
     <Trace>
       <TraceLine
@@ -285,22 +317,25 @@ function ToolPart({
         }
       >
         <TraceIcon>
-          <WrenchIcon />
+          {meta ? <McpServerIcon url={meta.iconUrl} /> : <WrenchIcon />}
         </TraceIcon>
         <TraceTitle>
           {needsApproval
-            ? t("chat.tools.awaitingApproval", { name: toolName })
+            ? t("chat.tools.awaitingApproval", { name: displayName })
             : wasDenied
-              ? t("chat.tools.denied", { name: toolName })
-              : describeToolCall({ toolName, input, phase, t })}
+              ? t("chat.tools.denied", { name: displayName })
+              : describeToolCall({ toolName, input, phase, t, meta })}
         </TraceTitle>
+        {elapsedSec !== null ? (
+          <TraceDescription>{elapsedSec}s</TraceDescription>
+        ) : null}
       </TraceLine>
 
       {needsApproval ? (
         <div className="flex flex-wrap items-center gap-2">
           <p className="text-xs text-muted-foreground">
             {approval?.requestReason ??
-              t("chat.tools.approvalDescription", { name: toolName })}
+              t("chat.tools.approvalDescription", { name: displayName })}
           </p>
           <div className="ms-auto flex items-center gap-1">
             <Button
@@ -476,6 +511,7 @@ function ChainStep({
       sources={step.tool.sources}
       running={running}
       onApproval={onToolApproval}
+      meta={step.tool.meta}
     />
   );
 }
@@ -587,13 +623,22 @@ function ChainOfThought({
         runningStep.tool.state === "approval-requested" &&
         !runningStep.tool.approval?.approved
           ? t("chat.tools.awaitingApproval", {
-              name: runningStep.tool.toolName,
+              name: runningStep.tool.meta
+                ? describeToolCall({
+                    toolName: runningStep.tool.toolName,
+                    input: runningStep.tool.input,
+                    phase: "done",
+                    t,
+                    meta: runningStep.tool.meta,
+                  })
+                : runningStep.tool.toolName,
             })
           : describeToolCall({
               toolName: runningStep.tool.toolName,
               input: runningStep.tool.input,
               phase: "running",
               t,
+              meta: runningStep.tool.meta,
             });
     } else {
       summary = t("chat.thinking");
@@ -950,6 +995,7 @@ export const ChatMessageItem = React.memo(function ChatMessageItem({
           output: tool.output,
           approval: tool.approval,
           sources: [],
+          meta: readToolMeta(part),
         },
       });
       return;

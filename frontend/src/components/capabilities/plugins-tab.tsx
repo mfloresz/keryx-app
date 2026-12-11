@@ -1,5 +1,4 @@
 import {
-  PlugIcon,
   PlusIcon,
   Settings2Icon,
   SparklesIcon,
@@ -9,6 +8,7 @@ import {
 import * as React from "react";
 import { toast } from "sonner";
 
+import { McpServerIcon } from "#/components/mcp/mcp-server-icon";
 import { Button } from "#/components/ui/button";
 import { ConfirmDialog } from "#/components/ui/confirm-dialog";
 import {
@@ -630,24 +630,6 @@ function StringMapEntriesEditor({
       ))}
       {addButton}
     </div>
-  );
-}
-
-/** Card icon for a custom MCP server: the favicon the backend fetched
- * from the server URL's origin, falling back to a generic plug glyph when
- * there is none (stdio, localhost, or a site with no favicon). */
-function McpServerIcon({ url }: { url?: string }) {
-  const [failed, setFailed] = React.useState(false);
-  if (!url || failed) {
-    return <PlugIcon className="size-4 text-muted-foreground" />;
-  }
-  return (
-    <img
-      src={url}
-      alt=""
-      className="size-4 object-contain"
-      onError={() => setFailed(true)}
-    />
   );
 }
 

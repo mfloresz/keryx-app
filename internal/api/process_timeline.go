@@ -194,6 +194,30 @@ func (tl *processTimeline) startTool(toolCallID, toolName string) {
 	})
 }
 
+// setToolMeta stamps MCP display metadata (server id/name, icon URL, human
+// title) onto the placeholder for a tool call, under the same wire names
+// mergeMcpMeta uses in broadcasts. Called right after startTool/openTool/
+// completeTool for MCP tools so the persisted part keeps the server's brand
+// icon and readable name after a reload; a missing placeholder is ignored
+// (the meta lands on the next openTool via the caller's repeat call).
+func (tl *processTimeline) setToolMeta(toolCallID string, meta map[string]string) {
+	if tl == nil || len(meta) == 0 {
+		return
+	}
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	for _, part := range tl.parts {
+		if part["type"] == "dynamic-tool" && part["toolCallId"] == toolCallID {
+			for _, key := range []string{"mcpServerId", "mcpServerName", "mcpIconUrl", "title"} {
+				if v := meta[key]; v != "" {
+					part[key] = v
+				}
+			}
+			return
+		}
+	}
+}
+
 // openTool records the completed arguments of a tool that is about to run,
 // so the partial persistence shows it (and following sources/artifacts
 // land after it) while it executes; completeTool fills the result in

@@ -27,6 +27,43 @@ type mcpToolRef struct {
 	remoteName  string
 	destructive bool
 	client      *mcp.Client
+	// Title is the server-provided human-readable tool title (empty when
+	// the server provides none) and IconURL the stored server favicon URL
+	// (empty when the server has no icon). Both ride along in tool-call
+	// broadcasts and the persisted timeline part so the chat can show the
+	// server's brand icon and a readable tool name while the call runs.
+	Title   string
+	IconURL string
+}
+
+// mcpMetaMap builds the MCP display metadata for toolName (server id/name,
+// icon URL, human title) under the wire names the frontend transport reads
+// back into the tool part's metadata. Nil for non-MCP tools.
+func mcpMetaMap(refs map[string]mcpToolRef, toolName string) map[string]string {
+	ref, ok := refs[toolName]
+	if !ok {
+		return nil
+	}
+	meta := map[string]string{
+		"mcpServerId":   ref.serverID,
+		"mcpServerName": ref.serverName,
+	}
+	if ref.IconURL != "" {
+		meta["mcpIconUrl"] = ref.IconURL
+	}
+	if ref.Title != "" {
+		meta["title"] = ref.Title
+	}
+	return meta
+}
+
+// mergeMcpMeta adds the MCP display metadata for toolName to a broadcast
+// extra map, in place. Non-MCP tools pass through untouched.
+func mergeMcpMeta(extra map[string]string, refs map[string]mcpToolRef, toolName string) map[string]string {
+	for k, v := range mcpMetaMap(refs, toolName) {
+		extra[k] = v
+	}
+	return extra
 }
 
 // sanitizeMcpToolName builds a provider-safe tool name from a server name
@@ -182,6 +219,8 @@ func (s *Server) mcpToolSet(ctx context.Context, ownerID string, includeDestruct
 				remoteName:  t.Name,
 				destructive: destructive,
 				client:      client,
+				Title:       t.Title,
+				IconURL:     srv.Info().IconURL,
 			}
 		}
 	}

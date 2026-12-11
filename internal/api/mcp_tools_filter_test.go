@@ -166,3 +166,41 @@ func TestMcpToolSetOptInByServerIDs(t *testing.T) {
 		t.Fatalf("nil allowlist defs = %v, want 4 tools from both servers", defs)
 	}
 }
+
+// TestMergeMcpMeta pins the display-metadata broadcast contract: MCP tools
+// get server id/name plus icon/title when present, first-party tools pass
+// through untouched.
+func TestMergeMcpMeta(t *testing.T) {
+	refs := map[string]mcpToolRef{
+		"mcp_erank_get_stats": {
+			serverID: "srv1", serverName: "erank", remoteName: "get_stats",
+			Title: "Get Stats", IconURL: "/api/mcp-servers/srv1/icon",
+		},
+		"mcp_bare_ping": {serverID: "srv2", serverName: "bare", remoteName: "ping"},
+	}
+
+	extra := mergeMcpMeta(map[string]string{"name": "mcp_erank_get_stats"}, refs, "mcp_erank_get_stats")
+	if extra["mcpServerId"] != "srv1" || extra["mcpServerName"] != "erank" ||
+		extra["mcpIconUrl"] != "/api/mcp-servers/srv1/icon" || extra["title"] != "Get Stats" {
+		t.Errorf("extra = %v, want full MCP meta", extra)
+	}
+
+	bare := mergeMcpMeta(map[string]string{"name": "mcp_bare_ping"}, refs, "mcp_bare_ping")
+	if bare["mcpServerId"] != "srv2" {
+		t.Errorf("bare extra = %v, want server id", bare)
+	}
+	if _, ok := bare["mcpIconUrl"]; ok {
+		t.Errorf("bare extra = %v, must omit icon when the server has none", bare)
+	}
+	if _, ok := bare["title"]; ok {
+		t.Errorf("bare extra = %v, must omit title when the server provides none", bare)
+	}
+
+	plain := mergeMcpMeta(map[string]string{"name": "web_search"}, refs, "web_search")
+	if len(plain) != 1 {
+		t.Errorf("plain extra = %v, want untouched", plain)
+	}
+	if got := mcpMetaMap(refs, "web_search"); got != nil {
+		t.Errorf("mcpMetaMap(web_search) = %v, want nil", got)
+	}
+}

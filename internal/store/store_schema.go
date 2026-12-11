@@ -369,8 +369,9 @@ func (s *Store) ensureProviderKeysCollection() error {
 }
 
 func (s *Store) ensureTitleGenerationPolicyCollection() error {
-	if _, err := s.App.FindCollectionByNameOrId(TitleGenerationPolicyCollection); err == nil {
-		return nil
+	if existing, err := s.App.FindCollectionByNameOrId(TitleGenerationPolicyCollection); err == nil {
+		// Pre-existing installs predate the fallback model field.
+		return s.ensureField(existing, &core.TextField{Name: "fallback_model_id", Max: 200})
 	}
 	c := core.NewBaseCollection(TitleGenerationPolicyCollection)
 	adminOnly := adminRule
@@ -381,6 +382,7 @@ func (s *Store) ensureTitleGenerationPolicyCollection() error {
 	c.DeleteRule = new(adminOnly)
 	c.Fields.Add(&core.TextField{Name: "mode", Required: true, Max: 20})
 	c.Fields.Add(&core.TextField{Name: "model_id", Max: 200})
+	c.Fields.Add(&core.TextField{Name: "fallback_model_id", Max: 200})
 	addSystemDateFields(c)
 	if err := s.App.Save(c); err != nil {
 		return err

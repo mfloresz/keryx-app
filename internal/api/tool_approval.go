@@ -98,13 +98,13 @@ func (s *Server) toolApprovalHook(chatID string, active *activeStream, mcpRefs m
 		// a late answer cannot revive a finished stream.
 		defer s.toolApprovals.remove(approvalID)
 
-		extra := map[string]string{
+		extra := mergeMcpMeta(map[string]string{
 			"approvalId": approvalID,
 			"toolCallId": toolCallID,
 			"name":       toolName,
 			"input":      input,
 			"reason":     approvalReason(toolName, input),
-		}
+		}, mcpRefs, toolName)
 		// The event goes to the stream's subscribers only — the HTTP request
 		// that started the run is just another observer now. It is also
 		// recorded on the stream so a client that subscribes while the

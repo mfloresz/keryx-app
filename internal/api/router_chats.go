@@ -31,6 +31,25 @@ func (s *Server) handleListChats(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, "Failed to list chats", http.StatusInternalServerError)
 		return
 	}
+	// Display fallback only: home chats created without a seeded title
+	// (topic title pending) list under their agent's name. The stored
+	// title stays empty so topic generation still runs.
+	agentNames := map[string]string{}
+	for i := range chats {
+		if chats[i].Kind != store.ChatKindHome || strings.TrimSpace(chats[i].Title) != "" || chats[i].AgentID == "" {
+			continue
+		}
+		name, seen := agentNames[chats[i].AgentID]
+		if !seen {
+			if ag, aErr := s.Store.GetAgentForStream(chats[i].AgentID, userID); aErr == nil && ag != nil {
+				name = ag.Name
+			}
+			agentNames[chats[i].AgentID] = name
+		}
+		if name != "" {
+			chats[i].Title = name
+		}
+	}
 	jsonResponse(w, chats, http.StatusOK)
 }
 
@@ -207,23 +226,25 @@ func (s *Server) handleRegenerateChatTitle(w http.ResponseWriter, r *http.Reques
 	// chat runs on. The chat record persists preset/agent but not the raw
 	// model, so the fallback resolves through those (see
 	// chatModelIDForTitle).
-	provider := s.titleTargetFor(chatID, nil).provider
-	if provider == nil {
+	primary := s.titleTargetFor(chatID, nil)
+	if primary.provider == nil {
 		if modelID := s.chatModelIDForTitle(chat, userID); modelID != "" {
 			if p, _, pErr := s.getProviderForModel(modelID, ai.SessionForChat(chatID)); pErr == nil {
-				provider = p
+				primary = titleGenerationTarget{provider: p, modelID: modelID}
+				if info, upstream, err := ai.ResolveModel(modelID); err == nil {
+					primary.modelKey = info.ID + "/" + upstream
+				}
 			}
 		}
 	}
-	if provider == nil {
+	targets := s.titleTargetsFor(chatID, primary)
+	if len(targets) == 0 {
 		errorResponse(w, "Title generation model unavailable", http.StatusBadGateway)
 		return
 	}
 
 	titlePrompt, lang := s.titlePromptFor(req.Language)
-	titleCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-	defer cancel()
-	title, err := provider.GenerateTitle(titleCtx, titlePrompt, ai.TitleUserMessage(ai.ChatMessage{Role: "user", Content: titleMsg}, ai.TextAttachmentBudget), lang)
+	title, err := generateTitleWithFallback(r.Context(), targets, titlePrompt, ai.TitleUserMessage(ai.ChatMessage{Role: "user", Content: titleMsg}, ai.TextAttachmentBudget), lang, titleAttemptTimeout, titleTotalBudget)
 	if err != nil || strings.TrimSpace(title) == "" {
 		if err != nil {
 			slog.Warn("failed to regenerate title", "chat", chatID, "error", err)
@@ -1286,21 +1307,97 @@ func contextBudgetFor(modelID string) int {
 	return ai.DefaultContextBudgetChars
 }
 
-// titleGenerationTarget is the resolved provider for a background title
-// request, plus the catalog id it came from (empty when the chat's own
+// Title generation attempts: each model gets titleAttemptTimeout, and the
+// whole fallback chain is capped at titleTotalBudget.
+const (
+	titleAttemptTimeout = 20 * time.Second
+	titleTotalBudget    = 60 * time.Second
+)
+
+// titlePresetFallbackIDs is the fixed preset order tried after the primary
+// title model and the admin-configured fallback model.
+var titlePresetFallbackIDs = []string{"fast", "reflect", "extended_context"}
+
+// titleGenerationTarget is one resolved candidate for a title request: a
+// provider plus the catalog id it came from (empty when the chat's own
 // provider is reused).
 type titleGenerationTarget struct {
 	provider ai.Provider
 	// providerID is the title provider's catalog id; empty when the chat's
 	// own provider is used, so callers can tell a custom model apart.
 	providerID string
+	// modelID is the public catalog model id, when known. modelKey is the
+	// providerID/upstream-model pair used to deduplicate the chain; one of
+	// the two is set whenever the candidate's model is known.
+	modelID  string
+	modelKey string
+}
+
+func (t titleGenerationTarget) dedupKey() string {
+	if t.modelKey != "" {
+		return t.modelKey
+	}
+	if t.modelID != "" {
+		return "model:" + t.modelID
+	}
+	return ""
+}
+
+func (t titleGenerationTarget) logModel() string {
+	if t.modelID != "" {
+		return t.modelID
+	}
+	if t.modelKey != "" {
+		return t.modelKey
+	}
+	if t.providerID != "" {
+		return t.providerID
+	}
+	return "chat model"
+}
+
+// generateTitleWithFallback tries each target in order until one returns a
+// non-empty title. Every attempt is capped at perAttempt and the whole
+// chain at total; a failure (error or empty title) moves to the next model.
+func generateTitleWithFallback(ctx context.Context, targets []titleGenerationTarget, systemPrompt, userMessage, language string, perAttempt, total time.Duration) (string, error) {
+	if len(targets) == 0 {
+		return "", errors.New("no title generation model available")
+	}
+	ctx, cancel := context.WithTimeout(ctx, total)
+	defer cancel()
+
+	var lastErr error
+	for _, target := range targets {
+		if target.provider == nil {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			break
+		}
+		attemptCtx, attemptCancel := context.WithTimeout(ctx, perAttempt)
+		title, err := target.provider.GenerateTitle(attemptCtx, systemPrompt, userMessage, language)
+		attemptCancel()
+		if err == nil {
+			if trimmed := strings.TrimSpace(title); trimmed != "" {
+				return trimmed, nil
+			}
+			err = errors.New("empty title from model")
+		}
+		lastErr = err
+		slog.Warn("title generation attempt failed", "model", target.logModel(), "error", err)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no title generation model available")
+	}
+	return "", lastErr
 }
 
 // generateTitleAsync generates the chat title in the background. The title is
 // persisted under the chat lock only if the chat still has none; if the
 // process dies before it lands, the next message regenerates it (same
 // condition as when title generation was synchronous).
-func (s *Server) generateTitleAsync(chatID, userID, language string, messages []ai.ChatMessage, target titleGenerationTarget) {
+func (s *Server) generateTitleAsync(chatID, userID, language string, messages []ai.ChatMessage, targets []titleGenerationTarget) {
 	var firstUserMsg *ai.ChatMessage
 	for i := range messages {
 		if messages[i].Role == "user" {
@@ -1308,7 +1405,7 @@ func (s *Server) generateTitleAsync(chatID, userID, language string, messages []
 			break
 		}
 	}
-	if firstUserMsg == nil || target.provider == nil {
+	if firstUserMsg == nil || len(targets) == 0 {
 		return
 	}
 	titleMsg := ai.TitleUserMessage(*firstUserMsg, ai.TextAttachmentBudget)
@@ -1316,11 +1413,12 @@ func (s *Server) generateTitleAsync(chatID, userID, language string, messages []
 		return
 	}
 	go func() {
-		titleCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
 		titlePrompt, lang := s.titlePromptFor(language)
-		title, err := target.provider.GenerateTitle(titleCtx, titlePrompt, titleMsg, lang)
+		title, err := generateTitleWithFallback(context.Background(), targets, titlePrompt, titleMsg, lang, titleAttemptTimeout, titleTotalBudget)
 		if err != nil || title == "" {
+			if err != nil {
+				slog.Warn("failed to generate title", "chat", chatID, "error", err)
+			}
 			return
 		}
 
@@ -1400,20 +1498,17 @@ func (s *Server) chatModelIDForTitle(chat *store.ChatRecord, userID string) stri
 	return ""
 }
 
-// titleTargetFor resolves the provider to use for title generation: the
-// admin-configured lightweight model when set, otherwise the chat's provider.
-func (s *Server) titleTargetFor(chatID string, fallback ai.Provider) titleGenerationTarget {
-	policy, err := s.Store.GetTitleGenerationPolicy()
-	if err != nil || policy.Mode != store.TitleModeCustom || policy.ModelID == "" {
-		return titleGenerationTarget{provider: fallback}
-	}
-	info, upstreamModel, err := ai.ResolveModel(policy.ModelID)
+// titleTargetForModel builds a fresh provider for one catalog model. A
+// fresh instance is required (not the cached chat provider): GenerateTitle
+// sends no per-request model, so the provider's own Model is the one used.
+func (s *Server) titleTargetForModel(chatID, modelID string) (titleGenerationTarget, error) {
+	info, upstreamModel, err := ai.ResolveModel(modelID)
 	if err != nil {
-		return titleGenerationTarget{provider: fallback}
+		return titleGenerationTarget{}, err
 	}
 	apiKey, err := s.apiKeyForProvider(info.ID)
 	if err != nil {
-		return titleGenerationTarget{provider: fallback}
+		return titleGenerationTarget{}, err
 	}
 	// Titles share the chat's OpenCode session so they hit the same
 	// prompt-cache grouping.
@@ -1432,7 +1527,67 @@ func (s *Server) titleTargetFor(chatID string, fallback ai.Provider) titleGenera
 			OpenRouter: info.ID == "openrouter",
 		},
 		providerID: info.ID,
+		modelID:    modelID,
+		modelKey:   info.ID + "/" + upstreamModel,
+	}, nil
+}
+
+// titleTargetFor resolves the primary provider for title generation: the
+// admin-configured lightweight model when set, otherwise the chat's provider.
+func (s *Server) titleTargetFor(chatID string, fallback ai.Provider) titleGenerationTarget {
+	policy, err := s.Store.GetTitleGenerationPolicy()
+	if err != nil || policy.Mode != store.TitleModeCustom || policy.ModelID == "" {
+		return titleGenerationTarget{provider: fallback}
 	}
+	if target, err := s.titleTargetForModel(chatID, policy.ModelID); err == nil {
+		return target
+	}
+	return titleGenerationTarget{provider: fallback}
+}
+
+// titleTargetsFor builds the full ordered fallback chain for a title
+// request: the primary target first, then the admin-configured fallback
+// model, then the fast/reflect/extended_context preset models. Candidates
+// that do not resolve (unknown model, missing API key) are skipped, as are
+// duplicates of a model already in the chain.
+func (s *Server) titleTargetsFor(chatID string, primary titleGenerationTarget) []titleGenerationTarget {
+	targets := make([]titleGenerationTarget, 0, len(titlePresetFallbackIDs)+2)
+	seen := make(map[string]bool)
+	add := func(t titleGenerationTarget) {
+		if t.provider == nil {
+			return
+		}
+		if key := t.dedupKey(); key != "" {
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+		}
+		targets = append(targets, t)
+	}
+	add(primary)
+
+	policy, err := s.Store.GetTitleGenerationPolicy()
+	modelIDs := make([]string, 0, len(titlePresetFallbackIDs)+1)
+	if err == nil && policy != nil && policy.FallbackModelID != "" {
+		modelIDs = append(modelIDs, policy.FallbackModelID)
+	}
+	for _, presetID := range titlePresetFallbackIDs {
+		if preset, err := s.Store.GetModelPreset(presetID); err == nil && preset.ModelID != "" {
+			modelIDs = append(modelIDs, preset.ModelID)
+		}
+	}
+	for _, modelID := range modelIDs {
+		if modelID == primary.modelID {
+			continue
+		}
+		target, err := s.titleTargetForModel(chatID, modelID)
+		if err != nil {
+			continue
+		}
+		add(target)
+	}
+	return targets
 }
 
 // titleProviderFor returns only the provider half of titleTargetFor.
@@ -1958,33 +2113,48 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 				"toolCallId": prologueStringField(part, "toolCallId"),
 				"input":      prologueValueString(part["input"]),
 			}
+			for k, v := range prologueMcpMeta(part) {
+				extra[k] = v
+			}
 			if part["state"] == "input-streaming" {
 				// Still generating arguments: rebuild the streaming
 				// placeholder (start, plus whatever input fragment was
 				// persisted) so the live deltas that follow have a
 				// partial call to append to.
-				events = append(events, streamEvent{event: "tool_call_start", extra: map[string]string{
+				startExtra := map[string]string{
 					"name":       extra["name"],
 					"toolCallId": extra["toolCallId"],
-				}})
+				}
+				for k, v := range prologueMcpMeta(part) {
+					startExtra[k] = v
+				}
+				events = append(events, streamEvent{event: "tool_call_start", extra: startExtra})
 				if extra["input"] != "" {
-					events = append(events, streamEvent{event: "tool_call_delta", extra: map[string]string{
+					deltaExtra := map[string]string{
 						"name":       extra["name"],
 						"toolCallId": extra["toolCallId"],
 						"delta":      extra["input"],
-					}})
+					}
+					for k, v := range prologueMcpMeta(part) {
+						deltaExtra[k] = v
+					}
+					events = append(events, streamEvent{event: "tool_call_delta", extra: deltaExtra})
 				}
 				continue
 			}
 			events = append(events, streamEvent{event: "tool_call", extra: extra})
 			if output, ok := part["output"]; ok && output != nil {
+				resultExtra := map[string]string{
+					"name":       extra["name"],
+					"toolCallId": extra["toolCallId"],
+					"output":     prologueValueString(output),
+				}
+				for k, v := range prologueMcpMeta(part) {
+					resultExtra[k] = v
+				}
 				pendingResults = append(pendingResults, streamEvent{
 					event: "tool_result",
-					extra: map[string]string{
-						"name":       extra["name"],
-						"toolCallId": extra["toolCallId"],
-						"output":     prologueValueString(output),
-					},
+					extra: resultExtra,
 				})
 			}
 		case "source-url":
@@ -2015,6 +2185,19 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 	}
 	flushResults()
 	return events
+}
+
+// prologueMcpMeta extracts the MCP display metadata persisted on a tool
+// part (see processTimeline.setToolMeta) so reconnect prologue events carry
+// the same server icon/title the live broadcast sent.
+func prologueMcpMeta(part map[string]any) map[string]string {
+	meta := map[string]string{}
+	for _, key := range []string{"mcpServerId", "mcpServerName", "mcpIconUrl", "title"} {
+		if v := prologueStringField(part, key); v != "" {
+			meta[key] = v
+		}
+	}
+	return meta
 }
 
 func prologueStringField(part map[string]any, key string) string {

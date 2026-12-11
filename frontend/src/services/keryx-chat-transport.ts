@@ -18,6 +18,29 @@ interface KeryxChatTransportOptions {
   headers?: () => Promise<Record<string, string>>;
 }
 
+/**
+ * MCP display metadata the backend attaches to tool-call events (server
+ * id/name, brand icon URL, human tool title), repacked as the AI SDK's
+ * `toolMetadata` so it survives on the tool part from `tool-input-start`
+ * through the result — the chat renders the server icon and readable name
+ * from it while the call runs. Undefined when the event carries none
+ * (first-party tools), which leaves any existing metadata untouched.
+ */
+function mcpToolMetadata(data: Record<string, unknown>): Record<string, string> | undefined {
+  const meta: Record<string, string> = {};
+  for (const key of ["mcpServerId", "mcpServerName", "mcpIconUrl"] as const) {
+    const value = data[key];
+    if (typeof value === "string" && value !== "") meta[key] = value;
+  }
+  return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
+/** Human-readable MCP tool title from a tool-call event, if any. */
+function mcpToolTitle(data: Record<string, unknown>): string | undefined {
+  const value = data.title;
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
 // parseMaybeJSON turns tool payloads into objects when they are valid JSON
 // (tool inputs always are), leaving plain strings untouched.
 function parseMaybeJSON(value: unknown): unknown {
@@ -639,6 +662,8 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       type: "tool-input-start",
                       toolCallId: data.toolCallId,
                       toolName: data.name ?? "tool",
+                      title: mcpToolTitle(data),
+                      toolMetadata: mcpToolMetadata(data),
                     } as UIMessageChunk);
                   } else if (
                     data.type === "tool_call_delta" &&
@@ -655,6 +680,8 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                         type: "tool-input-start",
                         toolCallId: data.toolCallId,
                         toolName: data.name ?? "tool",
+                        title: mcpToolTitle(data),
+                        toolMetadata: mcpToolMetadata(data),
                       } as UIMessageChunk);
                     }
                     const delta =
@@ -685,6 +712,8 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       toolCallId: data.toolCallId,
                       toolName: data.name ?? "tool",
                       input: parseMaybeJSON(data.input),
+                      title: mcpToolTitle(data),
+                      toolMetadata: mcpToolMetadata(data),
                     } as UIMessageChunk);
                   } else if (data.type === "tool_result" && data.toolCallId) {
                     closeText();
@@ -693,6 +722,7 @@ export class KeryxChatTransport implements ChatTransport<UIMessage> {
                       type: "tool-output-available",
                       toolCallId: data.toolCallId,
                       output: parseMaybeJSON(data.output),
+                      toolMetadata: mcpToolMetadata(data),
                     } as UIMessageChunk);
                   } else if (data.type === "tool_approval" && data.approvalId) {
                     // The backend is blocked waiting for the user to approve

@@ -197,6 +197,10 @@ const (
 type TitleGenerationPolicy struct {
 	Mode    TitleGenerationMode `json:"mode"`
 	ModelID string              `json:"modelId,omitempty"`
+	// FallbackModelID is tried when the primary title model fails, before
+	// falling back to the fast/reflect/extended_context preset models.
+	// Empty means no configured fallback (preset models only).
+	FallbackModelID string `json:"fallbackModelId,omitempty"`
 }
 
 type AllowedModel struct {

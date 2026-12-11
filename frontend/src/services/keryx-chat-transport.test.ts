@@ -304,6 +304,69 @@ describe("KeryxChatTransport", () => {
     fetchSpy.mockRestore();
   });
 
+  it("carries MCP server meta and title onto the tool chunks from the start", async () => {
+    const mcpMeta = {
+      mcpServerId: "srv_erank",
+      mcpServerName: "erank",
+      mcpIconUrl: "/api/mcp-servers/srv_erank/icon",
+      title: "Get Bulk Keyword Stats",
+    };
+    const { transport, fetchSpy } = transportFor(
+      sseResponse([
+        JSON.stringify({
+          type: "tool_call_start",
+          name: "mcp_erank_get_bulk_keyword_stats",
+          toolCallId: "call_mcp",
+          ...mcpMeta,
+        }),
+        JSON.stringify({
+          type: "tool_call",
+          name: "mcp_erank_get_bulk_keyword_stats",
+          toolCallId: "call_mcp",
+          input: '{"keywords":["hola"]}',
+          ...mcpMeta,
+        }),
+        JSON.stringify({
+          type: "tool_result",
+          name: "mcp_erank_get_bulk_keyword_stats",
+          toolCallId: "call_mcp",
+          output: "ok",
+          ...mcpMeta,
+        }),
+        JSON.stringify({ type: "finish" }),
+      ]),
+    );
+
+    const stream = await transport.sendMessages({
+      trigger: "submit-message",
+      chatId: "x",
+      messageId: undefined,
+      messages: [],
+      abortSignal: undefined,
+      body: { preset: "fast" },
+    });
+
+    const chunks = await collect(stream as never);
+    const expectedMeta = {
+      mcpServerId: "srv_erank",
+      mcpServerName: "erank",
+      mcpIconUrl: "/api/mcp-servers/srv_erank/icon",
+    };
+
+    const start = chunks.find((c) => c.type === "tool-input-start");
+    expect(start?.title).toBe("Get Bulk Keyword Stats");
+    expect(start?.toolMetadata).toEqual(expectedMeta);
+
+    const available = chunks.find((c) => c.type === "tool-input-available");
+    expect(available?.title).toBe("Get Bulk Keyword Stats");
+    expect(available?.toolMetadata).toEqual(expectedMeta);
+
+    const output = chunks.find((c) => c.type === "tool-output-available");
+    expect(output?.toolMetadata).toEqual(expectedMeta);
+
+    fetchSpy.mockRestore();
+  });
+
   it("synthesizes tool-input-start when a delta arrives without one", async () => {
     const { transport, fetchSpy } = transportFor(
       sseResponse([

@@ -28,7 +28,11 @@ const protocolVersion = "2025-03-26"
 
 // Tool is one entry of a server's tools/list result.
 type Tool struct {
-	Name        string          `json:"name"`
+	Name string `json:"name"`
+	// Title is the human-readable display title, resolved per the MCP
+	// precedence (tool.title, then annotations.title); empty when the
+	// server provides neither.
+	Title       string          `json:"title,omitempty"`
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"inputSchema"`
 	Annotations *Annotations    `json:"annotations,omitempty"`
@@ -199,7 +203,10 @@ func (c *Client) Close() error {
 }
 
 func convertTool(t *sdkmcp.Tool) Tool {
-	out := Tool{Name: t.Name, Description: t.Description}
+	out := Tool{Name: t.Name, Description: t.Description, Title: t.Title}
+	if out.Title == "" && t.Annotations != nil {
+		out.Title = t.Annotations.Title
+	}
 	if t.InputSchema != nil {
 		if raw, err := json.Marshal(t.InputSchema); err == nil {
 			out.InputSchema = raw

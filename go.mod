@@ -1,6 +1,6 @@
 module keryx-server
 
-go 1.27
+go 1.27.5
 
 require (
 	ganigeorgiev.com/pocketbase/dbx v1.14.0

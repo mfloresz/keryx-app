@@ -823,6 +823,10 @@ function WebSearchCard({
 // Title generation policy
 // ---------------------------------------------------------------------------
 
+// Sentinel select value for "no configured fallback model" (empty string
+// is not a valid Select item value in every implementation).
+const NO_FALLBACK_MODEL = "__none__";
+
 function TitlePolicyCard({
   policy,
   catalog,
@@ -838,6 +842,7 @@ function TitlePolicyCard({
   const [mode, setMode] =
     React.useState<TitleGenerationPolicy["mode"]>("chat_model");
   const [modelId, setModelId] = React.useState("");
+  const [fallbackModelId, setFallbackModelId] = React.useState("");
   const [isSaving, setIsSaving] = React.useState(false);
   const [dirty, setDirty] = React.useState(false);
 
@@ -845,13 +850,14 @@ function TitlePolicyCard({
     if (policy && !dirty) {
       setMode(policy.mode);
       setModelId(policy.modelId ?? "");
+      setFallbackModelId(policy.fallbackModelId ?? "");
     }
   }, [policy, dirty]);
 
   async function handleSave() {
     setIsSaving(true);
     try {
-      await setTitleGenerationPolicy(mode, modelId);
+      await setTitleGenerationPolicy(mode, modelId, fallbackModelId);
       setDirty(false);
       await onChanged();
       toast.success(t("app.save"));
@@ -926,6 +932,47 @@ function TitlePolicyCard({
               </SelectContent>
             </Select>
           ) : null}
+          <div className="space-y-1.5">
+            <span className="text-sm font-medium">
+              {t("admin.models.fallbackModel")}
+            </span>
+            <Select
+              items={{
+                [NO_FALLBACK_MODEL]: t("admin.models.noFallbackModel"),
+                ...Object.fromEntries(
+                  catalog.map((model) => [
+                    model.id,
+                    `${model.displayName} · ${model.provider}`,
+                  ]),
+                ),
+              }}
+              value={fallbackModelId === "" ? NO_FALLBACK_MODEL : fallbackModelId}
+              onValueChange={(value) => {
+                const selected = String(value);
+                setFallbackModelId(
+                  selected === NO_FALLBACK_MODEL ? "" : selected,
+                );
+                setDirty(true);
+              }}
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder={t("admin.models.chooseModel")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NO_FALLBACK_MODEL}>
+                  {t("admin.models.noFallbackModel")}
+                </SelectItem>
+                {catalog.map((model) => (
+                  <SelectItem key={model.id} value={model.id}>
+                    {model.displayName} · {model.provider}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">
+              {t("admin.models.fallbackModelDescription")}
+            </p>
+          </div>
           <Button
             size="sm"
             disabled={!dirty || isSaving}
