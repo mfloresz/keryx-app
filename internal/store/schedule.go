@@ -56,13 +56,13 @@ func ParseSchedule(spec string) (*Schedule, error) {
 	case strings.HasPrefix(spec, "every:"):
 		body := spec[len("every:"):]
 		if len(body) < 2 {
-			return nil, fmt.Errorf("%w: bad interval spec", ErrInvalid)
+			return nil, fmt.Errorf("bad interval spec: %w", ErrInvalid)
 		}
 		nStr, unit := body[:len(body)-1], body[len(body)-1:]
 		if !allDigits(nStr) {
-			return nil, fmt.Errorf("%w: interval count must be a positive integer", ErrInvalid)
+			return nil, fmt.Errorf("interval count must be a positive integer: %w", ErrInvalid)
 		}
-		n, _ := strconv.Atoi(nStr)
+		n, _ := strconv.Atoi(nStr) // cannot fail: allDigits checked above
 		var d time.Duration
 		switch unit {
 		case "m":
@@ -70,10 +70,10 @@ func ParseSchedule(spec string) (*Schedule, error) {
 		case "h":
 			d = time.Duration(n) * time.Hour
 		default:
-			return nil, fmt.Errorf("%w: interval unit must be m or h", ErrInvalid)
+			return nil, fmt.Errorf("interval unit must be m or h: %w", ErrInvalid)
 		}
 		if d < minScheduleInterval || d > maxScheduleInterval {
-			return nil, fmt.Errorf("%w: interval out of range (15m..168h)", ErrInvalid)
+			return nil, fmt.Errorf("interval out of range (15m..168h): %w", ErrInvalid)
 		}
 		return &Schedule{Interval: d}, nil
 	case strings.HasPrefix(spec, "daily:"):
@@ -81,30 +81,30 @@ func ParseSchedule(spec string) (*Schedule, error) {
 		parts := strings.Split(body, ":")
 		if len(parts) != 2 || len(parts[0]) != 2 || len(parts[1]) != 2 ||
 			!allDigits(parts[0]) || !allDigits(parts[1]) {
-			return nil, fmt.Errorf("%w: daily spec must be daily:HH:MM", ErrInvalid)
+			return nil, fmt.Errorf("daily spec must be daily:HH:MM: %w", ErrInvalid)
 		}
-		hh, _ := strconv.Atoi(parts[0])
-		mm, _ := strconv.Atoi(parts[1])
+		hh, _ := strconv.Atoi(parts[0]) // cannot fail: allDigits checked above
+		mm, _ := strconv.Atoi(parts[1]) // cannot fail: allDigits checked above
 		if hh > 23 || mm > 59 {
-			return nil, fmt.Errorf("%w: daily time out of range", ErrInvalid)
+			return nil, fmt.Errorf("daily time out of range: %w", ErrInvalid)
 		}
 		return &Schedule{DailyHour: hh, DailyMinute: mm, daily: true}, nil
 	case strings.HasPrefix(spec, "once:"):
 		at, err := time.Parse(time.RFC3339, strings.TrimSpace(spec[len("once:"):]))
 		if err != nil {
-			return nil, fmt.Errorf("%w: once spec must be once:<RFC3339 with offset>", ErrInvalid)
+			return nil, fmt.Errorf("once spec must be once:<RFC3339 with offset>: %w", ErrInvalid)
 		}
 		return &Schedule{Once: at, once: true}, nil
 	case strings.HasPrefix(spec, "cron:"):
 		body := strings.TrimSpace(spec[len("cron:"):])
 		at := strings.LastIndex(body, "@")
 		if at <= 0 || at == len(body)-1 {
-			return nil, fmt.Errorf("%w: cron spec must be cron:<expr>@<IANA timezone>", ErrInvalid)
+			return nil, fmt.Errorf("cron spec must be cron:<expr>@<IANA timezone>: %w", ErrInvalid)
 		}
 		expr, zone := strings.TrimSpace(body[:at]), strings.TrimSpace(body[at+1:])
 		loc, err := time.LoadLocation(zone)
 		if err != nil {
-			return nil, fmt.Errorf("%w: unknown timezone %q", ErrInvalid, zone)
+			return nil, fmt.Errorf("unknown timezone %q: %w", zone, ErrInvalid)
 		}
 		cs, err := parseCronExpr(expr, loc)
 		if err != nil {
@@ -112,17 +112,17 @@ func ParseSchedule(spec string) (*Schedule, error) {
 		}
 		return &Schedule{cron: cs, cronRaw: expr, cronZone: zone}, nil
 	default:
-		return nil, fmt.Errorf("%w: unknown schedule spec", ErrInvalid)
+		return nil, fmt.Errorf("unknown schedule spec: %w", ErrInvalid)
 	}
 }
 
 func parseCronField(spec string, lo, hi int) (map[int]bool, bool, error) {
 	out := make(map[int]bool)
-	any := spec == "*"
+	wildcard := spec == "*"
 	for _, part := range strings.Split(spec, ",") {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			return nil, false, fmt.Errorf("%w: bad cron field %q", ErrInvalid, spec)
+			return nil, false, fmt.Errorf("bad cron field %q: %w", spec, ErrInvalid)
 		}
 		step := 1
 		base := part
@@ -130,7 +130,7 @@ func parseCronField(spec string, lo, hi int) (map[int]bool, bool, error) {
 			base = part[:i]
 			n, err := strconv.Atoi(part[i+1:])
 			if err != nil || n < 1 {
-				return nil, false, fmt.Errorf("%w: bad cron step %q", ErrInvalid, spec)
+				return nil, false, fmt.Errorf("bad cron step %q: %w", spec, ErrInvalid)
 			}
 			step = n
 		}
@@ -140,32 +140,32 @@ func parseCronField(spec string, lo, hi int) (map[int]bool, bool, error) {
 		} else if i := strings.Index(base, "-"); i >= 0 {
 			var err error
 			if from, err = strconv.Atoi(base[:i]); err != nil {
-				return nil, false, fmt.Errorf("%w: bad cron range %q", ErrInvalid, spec)
+				return nil, false, fmt.Errorf("bad cron range %q: %w", spec, ErrInvalid)
 			}
 			if to, err = strconv.Atoi(base[i+1:]); err != nil {
-				return nil, false, fmt.Errorf("%w: bad cron range %q", ErrInvalid, spec)
+				return nil, false, fmt.Errorf("bad cron range %q: %w", spec, ErrInvalid)
 			}
 		} else {
 			v, err := strconv.Atoi(base)
 			if err != nil {
-				return nil, false, fmt.Errorf("%w: bad cron value %q", ErrInvalid, spec)
+				return nil, false, fmt.Errorf("bad cron value %q: %w", spec, ErrInvalid)
 			}
 			from, to = v, v
 		}
 		if from < lo || to > hi || from > to {
-			return nil, false, fmt.Errorf("%w: cron field %q out of range %d-%d", ErrInvalid, spec, lo, hi)
+			return nil, false, fmt.Errorf("cron field %q out of range %d-%d: %w", spec, lo, hi, ErrInvalid)
 		}
 		for v := from; v <= to; v += step {
 			out[v] = true
 		}
 	}
-	return out, any, nil
+	return out, wildcard, nil
 }
 
 func parseCronExpr(expr string, loc *time.Location) (*cronSpec, error) {
 	fields := strings.Fields(expr)
 	if len(fields) != 5 {
-		return nil, fmt.Errorf("%w: cron expression must have 5 fields", ErrInvalid)
+		return nil, fmt.Errorf("cron expression must have 5 fields: %w", ErrInvalid)
 	}
 	cs := &cronSpec{loc: loc}
 	var err error

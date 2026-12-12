@@ -1,6 +1,8 @@
 package store
 
 import (
+	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -38,6 +40,7 @@ const (
 	TaskKindCheckback = "checkback"
 )
 
+// AgentTask is a durable unit of agent work with its own chat and lifecycle.
 type AgentTask struct {
 	ID              string `json:"id"`
 	OwnerID         string `json:"ownerId,omitempty"`
@@ -295,6 +298,7 @@ func (s *Store) GetTaskByIDOnly(id string) (*AgentTask, error) {
 	return taskFromRecord(rec), nil
 }
 
+// GetTask returns one task by id for its owner.
 func (s *Store) GetTask(id, ownerID string) (*AgentTask, error) {
 	rec, err := s.App.FindFirstRecordByFilter(
 		AgentTasksCollection,
@@ -373,9 +377,11 @@ func (s *Store) RecoverTasksOnBoot() (queued []AgentTask, err error) {
 	}
 	for _, r := range records {
 		if r.GetString("status") == "running" {
-			_ = s.UpdateTaskStatus(r.Id, TaskStatusInterrupted, func(t *AgentTask) {
+			if err := s.UpdateTaskStatus(r.Id, TaskStatusInterrupted, func(t *AgentTask) {
 				t.LastError = "interrupted by server restart"
-			})
+			}); err != nil {
+				slog.Warn("failed to mark task interrupted on boot", "task", r.Id, "err", err)
+			}
 			continue
 		}
 		queued = append(queued, *taskFromRecord(r))
@@ -403,7 +409,10 @@ func (s *Store) GetTaskByChatID(ownerID, chatID string) (*AgentTask, error) {
 	records, err := s.App.FindRecordsByFilter(AgentTasksCollection,
 		"owner = {:o} && chat_id = {:c}", "-created", 1, 0,
 		dbx.Params{"o": ownerID, "c": chatID})
-	if err != nil || len(records) == 0 {
+	if err != nil {
+		return nil, fmt.Errorf("get task by chat: %w", err)
+	}
+	if len(records) == 0 {
 		return nil, ErrNotFound
 	}
 	return taskFromRecord(records[0]), nil

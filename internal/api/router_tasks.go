@@ -105,13 +105,13 @@ func (s *Server) enqueueTask(taskID string) {
 				// mark it failed unless it already reached a terminal state
 				// (the panic may have happened after the final status write).
 				if task, gErr := s.Store.GetTaskByIDOnly(taskID); gErr != nil {
-					slog.Error("task run panicked: failed to load task to mark failed", "task", taskID, "error", gErr)
+					slog.Error("task run panicked: failed to load task to mark failed", "task", taskID, "err", gErr)
 				} else if task.Status == store.TaskStatusQueued || task.Status == store.TaskStatusRunning {
 					if uErr := s.Store.UpdateTaskStatus(taskID, store.TaskStatusFailed, func(t *store.AgentTask) {
 						t.Summary = truncateRunes("task run panicked", 2000)
 						t.LastError = truncateRunes("task run panicked", 1000)
 					}); uErr != nil {
-						slog.Error("task run panicked: failed to mark task failed", "task", taskID, "error", uErr)
+						slog.Error("task run panicked: failed to mark task failed", "task", taskID, "err", uErr)
 					}
 				}
 			}
@@ -121,7 +121,7 @@ func (s *Server) enqueueTask(taskID string) {
 		defer func() { <-sem }()
 		task, err := s.Store.GetTaskByIDOnly(taskID)
 		if err != nil {
-			slog.Error("task run: failed to load task", "task", taskID, "error", err)
+			slog.Error("task run: failed to load task", "task", taskID, "err", err)
 			return
 		}
 		if task.Status == store.TaskStatusCancelled {
@@ -142,7 +142,7 @@ func (s *Server) enqueueTask(taskID string) {
 func (s *Server) RecoverTasks() {
 	queued, err := s.Store.RecoverTasksOnBoot()
 	if err != nil {
-		slog.Error("task recovery failed", "error", err)
+		slog.Error("task recovery failed", "err", err)
 		return
 	}
 	for _, t := range queued {
@@ -174,7 +174,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 			t.Summary = truncateRunes(summary, 2000)
 			t.LastError = truncateRunes(summary, 1000)
 		}); err != nil {
-			slog.Error("task: failed to mark task failed", "task", task.ID, "error", err)
+			slog.Error("task: failed to mark task failed", "task", task.ID, "err", err)
 		}
 		if auto != nil {
 			s.recordAutomationOutcomeOnce(outcomeRecorded, *auto, false, truncateRunes(summary, 500), "", int(tokens), nextRun)
@@ -215,7 +215,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 			if rErr := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusQueued, func(t *store.AgentTask) {
 				t.RunAt = retryAt
 			}); rErr != nil {
-				slog.Error("task: failed to reschedule busy task", "task", task.ID, "error", rErr)
+				slog.Error("task: failed to reschedule busy task", "task", task.ID, "err", rErr)
 			}
 			return
 		}
@@ -223,7 +223,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 	// Claim inside the lock: mark running before releasing it so a
 	// concurrent enqueue observes a non-queued status and backs off.
 	if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusRunning, nil); err != nil {
-		slog.Error("task: failed to mark task running", "task", task.ID, "error", err)
+		slog.Error("task: failed to mark task running", "task", task.ID, "err", err)
 	}
 	s.taskMu.Unlock()
 	messages, lastUserID := s.chatHistoryMessages(task.ChatID)
@@ -284,7 +284,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 			t.LastError = ""
 		}
 	}); err != nil {
-		slog.Error("task: failed to persist final task status", "task", task.ID, "status", status, "error", err)
+		slog.Error("task: failed to persist final task status", "task", task.ID, "status", status, "err", err)
 	}
 
 	// Board items claimed by this task settle (done/failed) and unblock
@@ -392,7 +392,7 @@ func (s *Server) runTaskExecution(task store.AgentTask, auto *store.Automation, 
 		if err := s.Store.UpdateTaskStatus(task.ID, status, func(t *store.AgentTask) {
 			t.DeliveryReceipt = receipt
 		}); err != nil {
-			slog.Error("task: failed to persist delivery receipt", "task", task.ID, "error", err)
+			slog.Error("task: failed to persist delivery receipt", "task", task.ID, "err", err)
 		}
 	}
 	slog.Info("task finished", "task", task.ID, "status", status, "chat", task.ChatID)
@@ -427,6 +427,10 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	req.TaskPrompt = strings.TrimSpace(req.TaskPrompt)
 	if req.TaskPrompt == "" || len(req.TaskPrompt) > 20000 {
 		errorResponse(w, "Invalid task (taskPrompt required, max 20000)", http.StatusBadRequest)
+		return
+	}
+	if err := validateWebhookOutURL(req.WebhookOutURL); err != nil {
+		errorResponse(w, "Invalid webhookOutUrl", http.StatusBadRequest)
 		return
 	}
 	if req.ProjectID != "" {
@@ -515,7 +519,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		cancel()
 	} else if task.Status == store.TaskStatusQueued {
 		if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusCancelled, nil); err != nil {
-			slog.Error("task cancel: failed to mark task cancelled", "task", task.ID, "error", err)
+			slog.Error("task cancel: failed to mark task cancelled", "task", task.ID, "err", err)
 		}
 	} else {
 		errorResponse(w, "Task is not cancellable in its current state", http.StatusConflict)
@@ -554,7 +558,11 @@ func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.enqueueTask(task.ID)
-	updated, _ := s.Store.GetTask(task.ID, userID)
+	updated, err := s.Store.GetTask(task.ID, userID)
+	if err != nil {
+		internalError(w, r, "Failed to load task", err)
+		return
+	}
 	jsonResponse(w, updated, http.StatusOK)
 }
 
@@ -574,7 +582,9 @@ func (s *Server) handleAgentHomeChat(w http.ResponseWriter, r *http.Request) {
 		// agent name where a label is needed until a topic title lands.
 		if existing.Title == ag.Name {
 			existing.Title = ""
-			_, _ = s.Store.SaveChat(existing, userID)
+			if _, serr := s.Store.SaveChat(existing, userID); serr != nil {
+				slog.Warn("agent home chat: failed to clear legacy title", "chat", existing.ID, "err", serr)
+			}
 		}
 		jsonResponse(w, map[string]any{"chatId": existing.ID, "created": false}, http.StatusOK)
 		return

@@ -16,6 +16,7 @@ const (
 	NotificationToAgent = "agent"
 )
 
+// Notification is an in-app notification for a user or an agent.
 type Notification struct {
 	ID            string `json:"id"`
 	OwnerID       string `json:"ownerId,omitempty"`
@@ -68,6 +69,7 @@ func notificationFromRecord(r *core.Record) *Notification {
 	}
 }
 
+// CreateNotification stores a notification for ownerID.
 func (s *Store) CreateNotification(n *Notification, ownerID string) (*Notification, error) {
 	n.Text = strings.TrimSpace(n.Text)
 	if ownerID == "" || n.Text == "" || len(n.Text) > 20000 {
@@ -94,6 +96,7 @@ func (s *Store) CreateNotification(n *Notification, ownerID string) (*Notificati
 	return notificationFromRecord(record), nil
 }
 
+// ListNotifications lists notifications, optionally unread-only and agent-filtered.
 func (s *Store) ListNotifications(ownerID, recipientKind, agentID string, unreadOnly bool, limit int) ([]Notification, error) {
 	if limit <= 0 {
 		limit = 100
@@ -118,6 +121,7 @@ func (s *Store) ListNotifications(ownerID, recipientKind, agentID string, unread
 	return out, nil
 }
 
+// CountUnreadNotifications counts unread notifications matching the filter.
 func (s *Store) CountUnreadNotifications(ownerID, recipientKind, agentID string) (int, error) {
 	items, err := s.ListNotifications(ownerID, recipientKind, agentID, true, 500)
 	if err != nil {
@@ -126,6 +130,7 @@ func (s *Store) CountUnreadNotifications(ownerID, recipientKind, agentID string)
 	return len(items), nil
 }
 
+// MarkNotificationRead marks one notification as read.
 func (s *Store) MarkNotificationRead(id, ownerID string) error {
 	record, err := s.App.FindFirstRecordByFilter(NotificationsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {
@@ -135,17 +140,31 @@ func (s *Store) MarkNotificationRead(id, ownerID string) error {
 	return s.App.Save(record)
 }
 
+// MarkNotificationsRead marks every matching unread notification as read.
 func (s *Store) MarkNotificationsRead(ownerID, recipientKind, agentID string) error {
-	items, err := s.ListNotifications(ownerID, recipientKind, agentID, true, 500)
+	// One query for the unread records, then save each (PocketBase has
+	// no bulk update): avoids a FindFirst per notification.
+	filter := "owner = {:o} && recipient_kind = {:k} && read_flag = false"
+	params := dbx.Params{"o": ownerID, "k": recipientKind}
+	if agentID != "" {
+		filter += " && agent_id = {:a}"
+		params["a"] = agentID
+	}
+	records, err := s.App.FindRecordsByFilter(NotificationsCollection, filter, "-created", 500, 0, params)
 	if err != nil {
 		return err
 	}
-	for _, n := range items {
-		_ = s.MarkNotificationRead(n.ID, ownerID)
+	var firstErr error
+	for _, record := range records {
+		record.Set("read_flag", true)
+		if err := s.App.Save(record); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	return firstErr
 }
 
+// GetNotification returns one notification by id for its owner.
 func (s *Store) GetNotification(id, ownerID string) (*Notification, error) {
 	record, err := s.App.FindFirstRecordByFilter(NotificationsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {

@@ -20,28 +20,29 @@ import (
 // and are never exposed: the public shape lists header/env names only.
 
 const (
-	McpTransportHTTP  = "http"
-	McpTransportStdio = "stdio"
+	MCPTransportHTTP  = "http"
+	MCPTransportStdio = "stdio"
 )
 
 // Auth modes for HTTP MCP servers. OAuth servers obtain/refresh access
 // tokens through the authorization-code flow (DCR + PKCE) instead of static
-// headers; the resulting state lives encrypted in McpOAuthState.
+// headers; the resulting state lives encrypted in MCPOAuthState.
 const (
-	McpAuthNone  = "none"
-	McpAuthOAuth = "oauth"
+	MCPAuthNone  = "none"
+	MCPAuthOAuth = "oauth"
 )
 
-// McpAuthOf normalizes a requested auth mode: anything other than "oauth"
+// MCPAuthOf normalizes a requested auth mode: anything other than "oauth"
 // is the default static-header authentication.
-func McpAuthOf(auth string) string {
-	if auth == McpAuthOAuth {
-		return McpAuthOAuth
+func MCPAuthOf(auth string) string {
+	if auth == MCPAuthOAuth {
+		return MCPAuthOAuth
 	}
-	return McpAuthNone
+	return MCPAuthNone
 }
 
-type McpServer struct {
+// MCPServer is a per-user registered MCP server (HTTP or stdio).
+type MCPServer struct {
 	ID        string            `json:"id"`
 	OwnerID   string            `json:"ownerId,omitempty"`
 	Name      string            `json:"name"`
@@ -64,7 +65,7 @@ type McpServer struct {
 	// (tool-level opt-out to keep chat context free of unwanted tools).
 	DisabledTools []string `json:"disabled_tools,omitempty"`
 	// OAuthConnected reports whether an OAuth state blob is stored (the
-	// tokens themselves are only available via GetMcpOAuthState).
+	// tokens themselves are only available via GetMCPOAuthState).
 	OAuthConnected bool `json:"-"`
 	// Icon is the stored favicon filename (fetched from the server URL's
 	// origin at create/update time; empty when none was found). The wire
@@ -72,7 +73,8 @@ type McpServer struct {
 	Icon string `json:"-"`
 }
 
-type McpServerInfo struct {
+// MCPServerInfo is the API-facing view of an MCPServer.
+type MCPServerInfo struct {
 	ID             string   `json:"id"`
 	OwnerID        string   `json:"ownerId,omitempty"`
 	Name           string   `json:"name"`
@@ -90,9 +92,9 @@ type McpServerInfo struct {
 	IconURL        string   `json:"iconUrl,omitempty"`
 }
 
-// McpOAuthState is the encrypted per-server OAuth client+token state. It is
-// never part of McpServerInfo; only OAuthConnected leaks its existence.
-type McpOAuthState struct {
+// MCPOAuthState is the encrypted per-server OAuth client+token state. It is
+// never part of MCPServerInfo; only OAuthConnected leaks its existence.
+type MCPOAuthState struct {
 	ClientID     string    `json:"client_id"`
 	ClientSecret string    `json:"client_secret,omitempty"`
 	AuthURL      string    `json:"auth_url,omitempty"`
@@ -104,13 +106,13 @@ type McpOAuthState struct {
 	Expiry       time.Time `json:"expiry"`
 }
 
-// McpTransportOf normalizes a stored/requested transport value: anything
+// MCPTransportOf normalizes a stored/requested transport value: anything
 // other than "stdio" is the default streamable HTTP transport.
-func McpTransportOf(t string) string {
-	if t == McpTransportStdio {
-		return McpTransportStdio
+func MCPTransportOf(t string) string {
+	if t == MCPTransportStdio {
+		return MCPTransportStdio
 	}
-	return McpTransportHTTP
+	return MCPTransportHTTP
 }
 
 // mcpOwnerRule scopes direct PocketBase API access to the record owner.
@@ -118,14 +120,14 @@ func McpTransportOf(t string) string {
 // depth for the raw collection API.
 const mcpOwnerRule = "@request.auth.id != '' && owner = @request.auth.id"
 
-func (s *Store) ensureMcpServersCollection(users *core.Collection) (*core.Collection, error) {
-	if existing, err := s.App.FindCollectionByNameOrId(McpServersCollection); err == nil {
-		if err := s.migrateMcpServersCollection(existing, users); err != nil {
+func (s *Store) ensureMCPServersCollection(users *core.Collection) (*core.Collection, error) {
+	if existing, err := s.App.FindCollectionByNameOrId(MCPServersCollection); err == nil {
+		if err := s.migrateMCPServersCollection(existing, users); err != nil {
 			return nil, err
 		}
 		return existing, nil
 	}
-	c := core.NewBaseCollection(McpServersCollection)
+	c := core.NewBaseCollection(MCPServersCollection)
 	ownerRule := mcpOwnerRule
 	c.ListRule = new(ownerRule)
 	c.ViewRule = new(ownerRule)
@@ -135,7 +137,7 @@ func (s *Store) ensureMcpServersCollection(users *core.Collection) (*core.Collec
 	c.Fields.Add(&core.RelationField{Name: "owner", CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true})
 	c.Fields.Add(&core.TextField{Name: "name", Required: true, Max: 80})
 	// url is not required at the DB level: stdio servers have no URL. The
-	// per-transport requirement is enforced by validateMcpServer.
+	// per-transport requirement is enforced by validateMCPServer.
 	c.Fields.Add(&core.TextField{Name: "url", Max: 1000})
 	c.Fields.Add(&core.TextField{Name: "transport", Max: 20})
 	c.Fields.Add(&core.TextField{Name: "auth", Max: 20})
@@ -157,11 +159,11 @@ func (s *Store) ensureMcpServersCollection(users *core.Collection) (*core.Collec
 	return c, nil
 }
 
-// migrateMcpServersCollection adds the stdio fields to pre-existing
+// migrateMCPServersCollection adds the stdio fields to pre-existing
 // collections and relaxes url (required at creation time) so stdio servers
 // can be saved without one. The per-transport requirement lives in
-// validateMcpServer.
-func (s *Store) migrateMcpServersCollection(c *core.Collection, users *core.Collection) error {
+// validateMCPServer.
+func (s *Store) migrateMCPServersCollection(c *core.Collection, users *core.Collection) error {
 	if err := s.ensureField(c, &core.RelationField{Name: "owner", CollectionId: users.Id, MaxSelect: 1, CascadeDelete: true}); err != nil {
 		return err
 	}
@@ -169,7 +171,7 @@ func (s *Store) migrateMcpServersCollection(c *core.Collection, users *core.Coll
 	// likely created them and completed their OAuth). Rows stay ownerless —
 	// and therefore invisible to everyone — when no admin exists yet.
 	if adminID, err := s.oldestAdminID(); err == nil && adminID != "" {
-		records, ferr := s.App.FindRecordsByFilter(McpServersCollection, "", "", 0, 0)
+		records, ferr := s.App.FindRecordsByFilter(MCPServersCollection, "", "", 0, 0)
 		if ferr != nil {
 			return ferr
 		}
@@ -263,13 +265,13 @@ func (s *Store) mcpHeadersDecrypted(r *core.Record) map[string]string {
 	return s.mcpMapDecrypted(r, "headers_encrypted")
 }
 
-func mcpFromRecord(s *Store, r *core.Record) *McpServer {
-	return &McpServer{
+func mcpFromRecord(s *Store, r *core.Record) *MCPServer {
+	return &MCPServer{
 		ID:             r.Id,
 		OwnerID:        r.GetString("owner"),
 		Name:           r.GetString("name"),
-		Transport:      McpTransportOf(r.GetString("transport")),
-		Auth:           McpAuthOf(r.GetString("auth")),
+		Transport:      MCPTransportOf(r.GetString("transport")),
+		Auth:           MCPAuthOf(r.GetString("auth")),
 		URL:            r.GetString("url"),
 		Command:        r.GetString("command"),
 		Args:           recordStringSlice(r, "args"),
@@ -283,7 +285,8 @@ func mcpFromRecord(s *Store, r *core.Record) *McpServer {
 	}
 }
 
-func (m *McpServer) Info() McpServerInfo {
+// Info returns the API-facing view of the server.
+func (m *MCPServer) Info() MCPServerInfo {
 	names := make([]string, 0, len(m.Headers))
 	for k := range m.Headers {
 		names = append(names, k)
@@ -292,12 +295,12 @@ func (m *McpServer) Info() McpServerInfo {
 	for k := range m.Env {
 		envNames = append(envNames, k)
 	}
-	info := McpServerInfo{
-		ID: m.ID, OwnerID: m.OwnerID, Name: m.Name, Transport: McpTransportOf(m.Transport), Auth: McpAuthOf(m.Auth),
+	info := MCPServerInfo{
+		ID: m.ID, OwnerID: m.OwnerID, Name: m.Name, Transport: MCPTransportOf(m.Transport), Auth: MCPAuthOf(m.Auth),
 		URL: m.URL, Enabled: m.Enabled, HeaderNames: names, EnvNames: envNames,
 		OAuthConnected: m.OAuthConnected,
 	}
-	if info.Transport == McpTransportStdio {
+	if info.Transport == MCPTransportStdio {
 		info.Command = m.Command
 		info.Args = m.Args
 	}
@@ -310,28 +313,28 @@ func (m *McpServer) Info() McpServerInfo {
 }
 
 const (
-	maxMcpStdioArgs       = 32
-	maxMcpStdioArgLen     = 500
-	maxMcpEnvEntries      = 32
-	maxMcpInstructions    = 8000
-	maxMcpDisabledTools   = 200
-	maxMcpDisabledToolLen = 200
+	maxMCPStdioArgs       = 32
+	maxMCPStdioArgLen     = 500
+	maxMCPEnvEntries      = 32
+	maxMCPInstructions    = 8000
+	maxMCPDisabledTools   = 200
+	maxMCPDisabledToolLen = 200
 	mcpIconMaxBytes       = 256 << 10
 )
 
-func validateMcpServer(srv *McpServer) error {
+func validateMCPServer(srv *MCPServer) error {
 	srv.Name = strings.TrimSpace(srv.Name)
 	srv.URL = strings.TrimSpace(srv.URL)
 	srv.Command = strings.TrimSpace(srv.Command)
-	srv.Transport = McpTransportOf(srv.Transport)
-	srv.Auth = McpAuthOf(srv.Auth)
+	srv.Transport = MCPTransportOf(srv.Transport)
+	srv.Auth = MCPAuthOf(srv.Auth)
 	if srv.Name == "" || len(srv.Name) > 80 {
 		return ErrInvalid
 	}
 	if strings.TrimSpace(srv.OwnerID) == "" {
 		return ErrInvalid
 	}
-	if len(srv.Instructions) > maxMcpInstructions {
+	if len(srv.Instructions) > maxMCPInstructions {
 		return ErrInvalid
 	}
 	// Normalize the disabled-tool list: trimmed, non-empty, deduplicated.
@@ -340,7 +343,7 @@ func validateMcpServer(srv *McpServer) error {
 		normalized := make([]string, 0, len(srv.DisabledTools))
 		for _, tool := range srv.DisabledTools {
 			tool = strings.TrimSpace(tool)
-			if tool == "" || len(tool) > maxMcpDisabledToolLen {
+			if tool == "" || len(tool) > maxMCPDisabledToolLen {
 				return ErrInvalid
 			}
 			if !seen[tool] {
@@ -348,29 +351,29 @@ func validateMcpServer(srv *McpServer) error {
 				normalized = append(normalized, tool)
 			}
 		}
-		if len(normalized) > maxMcpDisabledTools {
+		if len(normalized) > maxMCPDisabledTools {
 			return ErrInvalid
 		}
 		srv.DisabledTools = normalized
 	}
 	// OAuth is an HTTP-transport concept (browser redirect flow); stdio
 	// servers authenticate through their environment instead.
-	if srv.Auth == McpAuthOAuth && srv.Transport == McpTransportStdio {
+	if srv.Auth == MCPAuthOAuth && srv.Transport == MCPTransportStdio {
 		return ErrInvalid
 	}
-	if srv.Transport == McpTransportStdio {
+	if srv.Transport == MCPTransportStdio {
 		if srv.Command == "" || len(srv.Command) > 1000 {
 			return ErrInvalid
 		}
-		if len(srv.Args) > maxMcpStdioArgs {
+		if len(srv.Args) > maxMCPStdioArgs {
 			return ErrInvalid
 		}
 		for _, arg := range srv.Args {
-			if len(arg) > maxMcpStdioArgLen {
+			if len(arg) > maxMCPStdioArgLen {
 				return ErrInvalid
 			}
 		}
-		if len(srv.Env) > maxMcpEnvEntries {
+		if len(srv.Env) > maxMCPEnvEntries {
 			return ErrInvalid
 		}
 		for k, v := range srv.Env {
@@ -389,7 +392,7 @@ func validateMcpServer(srv *McpServer) error {
 	return nil
 }
 
-func (s *Store) setMcpMap(record *core.Record, field string, values map[string]string) error {
+func (s *Store) setMCPMap(record *core.Record, field string, values map[string]string) error {
 	if len(values) == 0 {
 		record.Set(field, "")
 		return nil
@@ -409,18 +412,18 @@ func (s *Store) setMcpMap(record *core.Record, field string, values map[string]s
 	return nil
 }
 
-func (s *Store) setMcpHeaders(record *core.Record, headers map[string]string) error {
-	return s.setMcpMap(record, "headers_encrypted", headers)
+func (s *Store) setMCPHeaders(record *core.Record, headers map[string]string) error {
+	return s.setMCPMap(record, "headers_encrypted", headers)
 }
 
-// setMcpServerFields writes the transport-specific columns of a server
+// setMCPServerFields writes the transport-specific columns of a server
 // record. HTTP servers carry no command/args/env (cleared on switch), stdio
 // servers carry no URL.
-func setMcpServerFields(record *core.Record, srv *McpServer) error {
+func setMCPServerFields(record *core.Record, srv *MCPServer) error {
 	record.Set("owner", srv.OwnerID)
-	record.Set("transport", McpTransportOf(srv.Transport))
-	record.Set("auth", McpAuthOf(srv.Auth))
-	if McpTransportOf(srv.Transport) == McpTransportStdio {
+	record.Set("transport", MCPTransportOf(srv.Transport))
+	record.Set("auth", MCPAuthOf(srv.Auth))
+	if MCPTransportOf(srv.Transport) == MCPTransportStdio {
 		record.Set("url", "")
 		record.Set("command", srv.Command)
 		var argsRaw string
@@ -444,64 +447,65 @@ func setMcpServerFields(record *core.Record, srv *McpServer) error {
 	return nil
 }
 
-// ListMcpServersForUser returns one user's MCP servers (decrypted headers
+// ListMCPServersForUser returns one user's MCP servers (decrypted headers
 // included for internal use).
-func (s *Store) ListMcpServersForUser(ownerID string) ([]McpServer, error) {
-	records, err := s.App.FindRecordsByFilter(McpServersCollection, "owner = {:o}", "name", 0, 0, dbx.Params{"o": ownerID})
+func (s *Store) ListMCPServersForUser(ownerID string) ([]MCPServer, error) {
+	records, err := s.App.FindRecordsByFilter(MCPServersCollection, "owner = {:o}", "name", 0, 0, dbx.Params{"o": ownerID})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]McpServer, 0, len(records))
+	out := make([]MCPServer, 0, len(records))
 	for _, r := range records {
 		out = append(out, *mcpFromRecord(s, r))
 	}
 	return out, nil
 }
 
-// ListEnabledMcpServersForUser returns the user's enabled servers in name
+// ListEnabledMCPServersForUser returns the user's enabled servers in name
 // order (run-time discovery).
-func (s *Store) ListEnabledMcpServersForUser(ownerID string) ([]McpServer, error) {
-	records, err := s.App.FindRecordsByFilter(McpServersCollection, "owner = {:o} && enabled = true", "name", 0, 0, dbx.Params{"o": ownerID})
+func (s *Store) ListEnabledMCPServersForUser(ownerID string) ([]MCPServer, error) {
+	records, err := s.App.FindRecordsByFilter(MCPServersCollection, "owner = {:o} && enabled = true", "name", 0, 0, dbx.Params{"o": ownerID})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]McpServer, 0, len(records))
+	out := make([]MCPServer, 0, len(records))
 	for _, r := range records {
 		out = append(out, *mcpFromRecord(s, r))
 	}
 	return out, nil
 }
 
-// GetMcpServerForUser resolves a server only when it belongs to ownerID;
+// GetMCPServerForUser resolves a server only when it belongs to ownerID;
 // another user's server is indistinguishable from a missing one.
-func (s *Store) GetMcpServerForUser(ownerID, id string) (*McpServer, error) {
-	record, err := s.App.FindRecordById(McpServersCollection, id)
+func (s *Store) GetMCPServerForUser(ownerID, id string) (*MCPServer, error) {
+	record, err := s.App.FindRecordById(MCPServersCollection, id)
 	if err != nil || record.GetString("owner") != ownerID {
 		return nil, ErrNotFound
 	}
 	return mcpFromRecord(s, record), nil
 }
 
-func (s *Store) CreateMcpServer(srv *McpServer) (*McpServer, error) {
-	if err := validateMcpServer(srv); err != nil {
+// CreateMCPServer registers a new MCP server for its owner.
+func (s *Store) CreateMCPServer(srv *MCPServer) (*MCPServer, error) {
+	if err := validateMCPServer(srv); err != nil {
 		return nil, err
 	}
-	if existing, err := s.App.FindFirstRecordByFilter(McpServersCollection, "owner = {:o} && name = {:n}", dbx.Params{"o": srv.OwnerID, "n": srv.Name}); err == nil && existing != nil {
+	if existing, err := s.App.FindFirstRecordByFilter(MCPServersCollection, "owner = {:o} && name = {:n}", dbx.Params{"o": srv.OwnerID, "n": srv.Name}); err == nil && existing != nil {
 		return nil, ErrInvalid
 	}
-	collection, err := s.App.FindCollectionByNameOrId(McpServersCollection)
+	collection, err := s.App.FindCollectionByNameOrId(MCPServersCollection)
 	if err != nil {
 		return nil, err
 	}
 	record := core.NewRecord(collection)
 	record.Set("name", srv.Name)
-	setMcpServerFields(record, srv)
+	setMCPServerFields(record, srv)
 	record.Set("enabled", srv.Enabled)
-	if err := s.setMcpHeaders(record, srv.Headers); err != nil {
+	if err := s.setMCPHeaders(record, srv.Headers); err != nil {
 		return nil, err
 	}
-	if McpTransportOf(srv.Transport) == McpTransportStdio {
-		if err := s.setMcpMap(record, "env_encrypted", srv.Env); err != nil {
+	if MCPTransportOf(srv.Transport) == MCPTransportStdio {
+		if err := s.setMCPMap(record, "env_encrypted", srv.Env); err != nil {
 			return nil, err
 		}
 	}
@@ -511,8 +515,9 @@ func (s *Store) CreateMcpServer(srv *McpServer) (*McpServer, error) {
 	return mcpFromRecord(s, record), nil
 }
 
-func (s *Store) UpdateMcpServer(ownerID, id string, srv *McpServer) (*McpServer, error) {
-	record, err := s.App.FindRecordById(McpServersCollection, id)
+// UpdateMCPServer replaces a registered MCP server's configuration.
+func (s *Store) UpdateMCPServer(ownerID, id string, srv *MCPServer) (*MCPServer, error) {
+	record, err := s.App.FindRecordById(MCPServersCollection, id)
 	if err != nil || record.GetString("owner") != ownerID {
 		return nil, ErrNotFound
 	}
@@ -522,8 +527,8 @@ func (s *Store) UpdateMcpServer(ownerID, id string, srv *McpServer) (*McpServer,
 	// with its command/args when the update does not provide them. Same for
 	// an empty auth mode.
 	if srv.Transport == "" {
-		srv.Transport = McpTransportOf(record.GetString("transport"))
-		if srv.Transport == McpTransportStdio && srv.Command == "" {
+		srv.Transport = MCPTransportOf(record.GetString("transport"))
+		if srv.Transport == MCPTransportStdio && srv.Command == "" {
 			srv.Command = record.GetString("command")
 			if srv.Args == nil {
 				srv.Args = recordStringSlice(record, "args")
@@ -531,7 +536,7 @@ func (s *Store) UpdateMcpServer(ownerID, id string, srv *McpServer) (*McpServer,
 		}
 	}
 	if srv.Auth == "" {
-		srv.Auth = McpAuthOf(record.GetString("auth"))
+		srv.Auth = MCPAuthOf(record.GetString("auth"))
 	}
 	// Instructions keep the stored value unless the caller explicitly set
 	// them (InstructionsSet, e.g. an admin deliberately clearing them);
@@ -542,35 +547,35 @@ func (s *Store) UpdateMcpServer(ownerID, id string, srv *McpServer) (*McpServer,
 	if srv.DisabledTools == nil {
 		srv.DisabledTools = recordStringSlice(record, "disabled_tools")
 	}
-	if err := validateMcpServer(srv); err != nil {
+	if err := validateMCPServer(srv); err != nil {
 		return nil, err
 	}
-	if existing, err := s.App.FindFirstRecordByFilter(McpServersCollection, "owner = {:o} && name = {:n}", dbx.Params{"o": ownerID, "n": srv.Name}); err == nil && existing != nil && existing.Id != id {
+	if existing, err := s.App.FindFirstRecordByFilter(MCPServersCollection, "owner = {:o} && name = {:n}", dbx.Params{"o": ownerID, "n": srv.Name}); err == nil && existing != nil && existing.Id != id {
 		return nil, ErrInvalid
 	}
 	record.Set("name", srv.Name)
-	setMcpServerFields(record, srv)
+	setMCPServerFields(record, srv)
 	record.Set("enabled", srv.Enabled)
 	// nil headers = keep existing; non-nil (even empty) replaces.
 	if srv.Headers != nil {
-		if err := s.setMcpHeaders(record, srv.Headers); err != nil {
+		if err := s.setMCPHeaders(record, srv.Headers); err != nil {
 			return nil, err
 		}
 	}
 	// nil env = keep existing (stdio); non-nil replaces. Switching to HTTP
 	// clears any stored env so stale secrets do not linger.
-	if McpTransportOf(srv.Transport) == McpTransportStdio {
+	if MCPTransportOf(srv.Transport) == MCPTransportStdio {
 		if srv.Env != nil {
-			if err := s.setMcpMap(record, "env_encrypted", srv.Env); err != nil {
+			if err := s.setMCPMap(record, "env_encrypted", srv.Env); err != nil {
 				return nil, err
 			}
 		}
-	} else if err := s.setMcpMap(record, "env_encrypted", nil); err != nil {
+	} else if err := s.setMCPMap(record, "env_encrypted", nil); err != nil {
 		return nil, err
 	}
 	// Switching auth off ("none" explicitly requested) discards any stored
 	// OAuth state so stale tokens do not linger.
-	if McpAuthOf(srv.Auth) != McpAuthOAuth {
+	if MCPAuthOf(srv.Auth) != MCPAuthOAuth {
 		record.Set("oauth_encrypted", "")
 	}
 	if err := s.App.Save(record); err != nil {
@@ -579,33 +584,40 @@ func (s *Store) UpdateMcpServer(ownerID, id string, srv *McpServer) (*McpServer,
 	return mcpFromRecord(s, record), nil
 }
 
-// GetMcpOAuthState returns the decrypted OAuth state for a server, or
+// GetMCPOAuthState returns the decrypted OAuth state for a server, or
 // (nil, nil) when the server has never completed an OAuth login (or was
-// disconnected).
-func (s *Store) GetMcpOAuthState(serverID string) (*McpOAuthState, error) {
-	record, err := s.App.FindRecordById(McpServersCollection, serverID)
+// disconnected). Decryption/parse failures are real errors, not
+// "not connected": a rotated key or corrupt row must stay visible.
+func (s *Store) GetMCPOAuthState(serverID string) (*MCPOAuthState, error) {
+	record, err := s.App.FindRecordById(MCPServersCollection, serverID)
 	if err != nil {
 		return nil, ErrNotFound
 	}
 	enc := record.GetString("oauth_encrypted")
-	if enc == "" || s.Encryptor == nil {
+	if enc == "" {
 		return nil, nil
+	}
+	if s.Encryptor == nil {
+		return nil, fmt.Errorf("decrypt MCP OAuth state: encryptor not configured")
 	}
 	plain, err := s.Encryptor.Decrypt(enc)
-	if err != nil || plain == "" {
+	if err != nil {
+		return nil, fmt.Errorf("decrypt MCP OAuth state: %w", err)
+	}
+	if plain == "" {
 		return nil, nil
 	}
-	var state McpOAuthState
+	var state MCPOAuthState
 	if err := json.Unmarshal([]byte(plain), &state); err != nil {
-		return nil, nil
+		return nil, fmt.Errorf("parse MCP OAuth state: %w", err)
 	}
 	return &state, nil
 }
 
-// SetMcpOAuthState replaces the encrypted OAuth state for a server. A nil
+// SetMCPOAuthState replaces the encrypted OAuth state for a server. A nil
 // state clears it (disconnect).
-func (s *Store) SetMcpOAuthState(serverID string, state *McpOAuthState) error {
-	record, err := s.App.FindRecordById(McpServersCollection, serverID)
+func (s *Store) SetMCPOAuthState(serverID string, state *MCPOAuthState) error {
+	record, err := s.App.FindRecordById(MCPServersCollection, serverID)
 	if err != nil {
 		return ErrNotFound
 	}
@@ -628,17 +640,18 @@ func (s *Store) SetMcpOAuthState(serverID string, state *McpOAuthState) error {
 	return s.App.Save(record)
 }
 
-func (s *Store) DeleteMcpServer(ownerID, id string) error {
-	record, err := s.App.FindRecordById(McpServersCollection, id)
+// DeleteMCPServer removes a registered MCP server.
+func (s *Store) DeleteMCPServer(ownerID, id string) error {
+	record, err := s.App.FindRecordById(MCPServersCollection, id)
 	if err != nil || record.GetString("owner") != ownerID {
 		return ErrNotFound
 	}
 	return s.App.Delete(record)
 }
 
-// SetMcpIcon stores the favicon fetched for a server (owner-scoped).
-func (s *Store) SetMcpIcon(ownerID, id string, file *filesystem.File) error {
-	record, err := s.App.FindRecordById(McpServersCollection, id)
+// SetMCPIcon stores the favicon fetched for a server (owner-scoped).
+func (s *Store) SetMCPIcon(ownerID, id string, file *filesystem.File) error {
+	record, err := s.App.FindRecordById(MCPServersCollection, id)
 	if err != nil || record.GetString("owner") != ownerID {
 		return ErrNotFound
 	}
@@ -646,9 +659,9 @@ func (s *Store) SetMcpIcon(ownerID, id string, file *filesystem.File) error {
 	return s.App.Save(record)
 }
 
-// ClearMcpIcon removes a server's stored favicon (owner-scoped).
-func (s *Store) ClearMcpIcon(ownerID, id string) error {
-	record, err := s.App.FindRecordById(McpServersCollection, id)
+// ClearMCPIcon removes a server's stored favicon (owner-scoped).
+func (s *Store) ClearMCPIcon(ownerID, id string) error {
+	record, err := s.App.FindRecordById(MCPServersCollection, id)
 	if err != nil || record.GetString("owner") != ownerID {
 		return ErrNotFound
 	}
@@ -656,10 +669,10 @@ func (s *Store) ClearMcpIcon(ownerID, id string) error {
 	return s.App.Save(record)
 }
 
-// GetMcpIconData returns the stored favicon bytes and media type
+// GetMCPIconData returns the stored favicon bytes and media type
 // (owner-scoped; ErrNotFound when the server has no icon).
-func (s *Store) GetMcpIconData(ownerID, id string) ([]byte, string, error) {
-	record, err := s.App.FindRecordById(McpServersCollection, id)
+func (s *Store) GetMCPIconData(ownerID, id string) ([]byte, string, error) {
+	record, err := s.App.FindRecordById(MCPServersCollection, id)
 	if err != nil || record.GetString("owner") != ownerID {
 		return nil, "", ErrNotFound
 	}

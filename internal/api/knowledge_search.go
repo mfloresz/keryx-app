@@ -3,10 +3,11 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
-	"unicode/utf8"
+	"sync"
 
 	"keryx-server/internal/ai"
 )
@@ -30,28 +31,47 @@ func knowledgeTokens(text string) []string {
 }
 
 // chunkKnowledgeFiles splits each file into ~chunk-sized pieces at
-// paragraph/line boundaries where possible.
+// paragraph/line boundaries where possible. All offsets are in runes:
+// slicing by bytes at a rune count would corrupt multi-byte text.
 func chunkKnowledgeFiles(files []knowledgeFile) []knowledgeFile {
 	var out []knowledgeFile
 	for _, f := range files {
-		text := f.Text
-		for len(text) > 0 {
-			if utf8.RuneCountInString(text) <= knowledgeChunkChars {
-				out = append(out, knowledgeFile{Filename: f.Filename, MediaType: f.MediaType, Text: text})
+		runes := []rune(f.Text)
+		for len(runes) > 0 {
+			if len(runes) <= knowledgeChunkChars {
+				out = append(out, knowledgeFile{Filename: f.Filename, MediaType: f.MediaType, Text: string(runes)})
 				break
 			}
 			cut := knowledgeChunkChars
 			// Prefer a paragraph or line break in the second half.
-			if idx := strings.LastIndex(text[:cut], "\n\n"); idx > cut/2 {
+			if idx := lastRunePairIndex(runes[:cut], '\n', '\n'); idx > cut/2 {
 				cut = idx
-			} else if idx := strings.LastIndexByte(text[:cut], '\n'); idx > cut/2 {
+			} else if idx := lastRuneIndex(runes[:cut], '\n'); idx > cut/2 {
 				cut = idx + 1
 			}
-			out = append(out, knowledgeFile{Filename: f.Filename, MediaType: f.MediaType, Text: strings.TrimSpace(text[:cut])})
-			text = strings.TrimSpace(text[cut:])
+			out = append(out, knowledgeFile{Filename: f.Filename, MediaType: f.MediaType, Text: strings.TrimSpace(string(runes[:cut]))})
+			runes = []rune(strings.TrimSpace(string(runes[cut:])))
 		}
 	}
 	return out
+}
+
+func lastRuneIndex(runes []rune, target rune) int {
+	for i := len(runes) - 1; i >= 0; i-- {
+		if runes[i] == target {
+			return i
+		}
+	}
+	return -1
+}
+
+func lastRunePairIndex(runes []rune, first, second rune) int {
+	for i := len(runes) - 2; i >= 0; i-- {
+		if runes[i] == first && runes[i+1] == second {
+			return i
+		}
+	}
+	return -1
 }
 
 type scoredChunk struct {
@@ -59,47 +79,111 @@ type scoredChunk struct {
 	score float64
 }
 
+// knowledgeIndex is a chunked+tokenized corpus. Chunking and tokenizing
+// on every search re-does the same work per tool call, so indexes are
+// cached by corpus hash (small LRU; ponytail: fixed cap of 4 corpora,
+// upgrade to a proper LRU if many agents search concurrently).
+type knowledgeIndex struct {
+	chunks     []knowledgeFile
+	chunkTerms []map[string]int // per-chunk term counts (all terms)
+	df         map[string]int   // document frequency per term
+}
+
+var knowledgeIndexes = struct {
+	sync.Mutex
+	byHash map[uint64]*knowledgeIndex
+	order  []uint64 // insertion order, oldest first
+}{byHash: make(map[uint64]*knowledgeIndex)}
+
+const maxKnowledgeIndexes = 4
+
+func knowledgeIndexFor(files []knowledgeFile) *knowledgeIndex {
+	h := fnv.New64a()
+	for _, f := range files {
+		h.Write([]byte(f.Filename))
+		h.Write([]byte{0})
+		h.Write([]byte(f.Text))
+		h.Write([]byte{0})
+	}
+	key := h.Sum64()
+	knowledgeIndexes.Lock()
+	if idx, ok := knowledgeIndexes.byHash[key]; ok {
+		knowledgeIndexes.Unlock()
+		return idx
+	}
+	knowledgeIndexes.Unlock()
+
+	chunks := chunkKnowledgeFiles(files)
+	idx := &knowledgeIndex{chunks: chunks, df: map[string]int{}}
+	idx.chunkTerms = make([]map[string]int, len(chunks))
+	for i, ch := range chunks {
+		counts := map[string]int{}
+		for _, t := range knowledgeTokens(ch.Text) {
+			counts[t]++
+		}
+		idx.chunkTerms[i] = counts
+		for t := range counts {
+			idx.df[t]++
+		}
+	}
+
+	knowledgeIndexes.Lock()
+	defer knowledgeIndexes.Unlock()
+	if existing, ok := knowledgeIndexes.byHash[key]; ok {
+		return existing
+	}
+	knowledgeIndexes.byHash[key] = idx
+	knowledgeIndexes.order = append(knowledgeIndexes.order, key)
+	for len(knowledgeIndexes.order) > maxKnowledgeIndexes {
+		oldest := knowledgeIndexes.order[0]
+		knowledgeIndexes.order = knowledgeIndexes.order[1:]
+		delete(knowledgeIndexes.byHash, oldest)
+	}
+	return idx
+}
+
 // searchKnowledgeChunks ranks chunks against query terms: each distinct
 // query term scores by frequency in the chunk, rare terms (across the
 // corpus) weigh more. Returns the best chunks with their source file.
 func searchKnowledgeChunks(files []knowledgeFile, query string, topK int) []knowledgeFile {
-	chunks := chunkKnowledgeFiles(files)
 	terms := map[string]bool{}
 	for _, t := range knowledgeTokens(query) {
 		if len(t) >= 3 {
 			terms[t] = true
 		}
 	}
-	if len(terms) == 0 || len(chunks) == 0 {
+	if len(terms) == 0 || len(files) == 0 {
 		return nil
 	}
-	// Document frequency per term across chunks.
-	df := map[string]int{}
-	chunkTerms := make([]map[string]int, len(chunks))
-	for i, ch := range chunks {
-		counts := map[string]int{}
-		for _, t := range knowledgeTokens(ch.Text) {
-			if terms[t] {
-				counts[t]++
-			}
-		}
-		chunkTerms[i] = counts
-		for t := range counts {
-			df[t]++
-		}
+	idx := knowledgeIndexFor(files)
+	chunks := idx.chunks
+	if len(chunks) == 0 {
+		return nil
 	}
 	scored := make([]scoredChunk, 0, len(chunks))
 	for i, ch := range chunks {
 		var score float64
-		for t, n := range chunkTerms[i] {
-			rarity := 1.0 + 1.0/(1.0+float64(df[t]))
+		for t, n := range idx.chunkTerms[i] {
+			if !terms[t] {
+				continue
+			}
+			rarity := 1.0 + 1.0/(1.0+float64(idx.df[t]))
 			score += float64(n) * rarity
 		}
 		if score > 0 {
 			scored = append(scored, scoredChunk{file: ch, score: score})
 		}
 	}
-	sort.SliceStable(scored, func(a, b int) bool { return scored[a].score > scored[b].score })
+	slices.SortStableFunc(scored, func(a, b scoredChunk) int {
+		switch {
+		case a.score > b.score:
+			return -1
+		case a.score < b.score:
+			return 1
+		default:
+			return 0
+		}
+	})
 	if topK <= 0 {
 		topK = knowledgeSearchTopK
 	}

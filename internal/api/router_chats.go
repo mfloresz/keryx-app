@@ -24,6 +24,10 @@ import (
 // verbatim into the chat record.
 const maxUserMessageBytes = 1 << 20 // 1 MiB
 
+// noStepCap is the maxSteps sentinel for agent chats: no step cap
+// (the run is bounded by time and quota instead).
+const noStepCap = -1
+
 func (s *Server) handleListChats(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	chats, err := s.Store.ListChats(userID)
@@ -136,7 +140,7 @@ func (s *Server) handleSearchChatMessages(w http.ResponseWriter, r *http.Request
 	q := r.URL.Query().Get("q")
 	results, err := s.Store.SearchChatMessages(userID, q, 30)
 	if err != nil {
-		errorResponse(w, "Search failed: "+err.Error(), http.StatusInternalServerError)
+		internalError(w, r, "Search failed", err)
 		return
 	}
 	jsonResponse(w, results, http.StatusOK)
@@ -247,7 +251,7 @@ func (s *Server) handleRegenerateChatTitle(w http.ResponseWriter, r *http.Reques
 	title, err := generateTitleWithFallback(r.Context(), targets, titlePrompt, ai.TitleUserMessage(ai.ChatMessage{Role: "user", Content: titleMsg}, ai.TextAttachmentBudget), lang, titleAttemptTimeout, titleTotalBudget)
 	if err != nil || strings.TrimSpace(title) == "" {
 		if err != nil {
-			slog.Warn("failed to regenerate title", "chat", chatID, "error", err)
+			slog.Warn("failed to regenerate title", "chat", chatID, "err", err)
 		}
 		errorResponse(w, "Failed to generate title", http.StatusBadGateway)
 		return
@@ -583,7 +587,7 @@ func (s *Server) restorePreviousBranchAfterEmptyRegeneration(chatID, userID stri
 	}
 	branches, err := decodeBranches(chat.Branches)
 	if err != nil {
-		slog.Error("decode chat branches for regeneration rollback", "error", err, "chat", chatID)
+		slog.Error("decode chat branches for regeneration rollback", "err", err, "chat", chatID)
 		return
 	}
 
@@ -618,7 +622,7 @@ func (s *Server) restorePreviousBranchAfterEmptyRegeneration(chatID, userID stri
 	}
 	previousMessages, err := messageMaps(previous.Messages)
 	if err != nil {
-		slog.Error("decode previous branch snapshot messages for regeneration rollback", "error", err, "chat", chatID)
+		slog.Error("decode previous branch snapshot messages for regeneration rollback", "err", err, "chat", chatID)
 		return
 	}
 
@@ -635,14 +639,14 @@ func (s *Server) restorePreviousBranchAfterEmptyRegeneration(chatID, userID stri
 	branches[rootID] = state
 	chat.Branches, err = encodeBranches(branches)
 	if err != nil {
-		slog.Error("encode chat branches for regeneration rollback", "error", err, "chat", chatID)
+		slog.Error("encode chat branches for regeneration rollback", "err", err, "chat", chatID)
 		return
 	}
 	if err := s.Store.ReplaceChatMessages(chatID, restored); err != nil {
 		return
 	}
 	if _, err := s.Store.SaveChat(chat, userID); err != nil {
-		slog.Error("failed to restore previous chat branch after empty regeneration", "error", err, "chat", chatID)
+		slog.Error("failed to restore previous chat branch after empty regeneration", "err", err, "chat", chatID)
 	}
 }
 
@@ -744,7 +748,12 @@ func (s *Server) handleSaveVote(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	chat.Votes, _ = json.Marshal(votes)
+	votesJSON, merr := json.Marshal(votes)
+	if merr != nil {
+		internalError(w, r, "Failed to save vote", merr)
+		return
+	}
+	chat.Votes = votesJSON
 	if _, err := s.Store.SaveChat(chat, userID); err != nil {
 		errorResponse(w, "Failed to save vote", http.StatusInternalServerError)
 		return
@@ -767,116 +776,53 @@ func (s *Server) handleListFavorites(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleChatStream handles streaming chat completions via SSE.
+// chatStreamRequest is the POST /api/chats/{id}/stream body.
+type chatStreamRequest struct {
+	Model        string           `json:"model"`
+	Preset       string           `json:"preset"`
+	Messages     []ai.ChatMessage `json:"messages"`
+	WebSearch    bool             `json:"webSearch"`
+	SearchEngine string           `json:"searchEngine"`
+	Language     string           `json:"language"`
+	Username     string           `json:"username"`
+	Datetime     string           `json:"datetime"`
+	Timezone     string           `json:"timezone"`
+	// UserMessage is the full client-side UI message object for the new
+	// user message (id, role, createdAt, parts). The backend persists it
+	// verbatim before streaming so it survives failed/aborted streams.
+	UserMessage json.RawMessage `json:"userMessage"`
+	// AgentID selects an Agent whose system prompt fully overrides the
+	// base prompt. Empty = use base.
+	AgentID string `json:"agentId"`
+	// ProjectID attaches a project workspace: file tools become
+	// available and a workspace section is appended to the prompt.
+	// Empty = plain chat (no workspace tools).
+	ProjectID string `json:"projectId"`
+	// PinnedSkills requests up to maxPinnedSkills skills whose full
+	// instructions are preloaded into this run's prompt.
+	PinnedSkills []string `json:"pinnedSkills"`
+	// PinnedPlugins lists the MCP server ids the user selected in the
+	// composer for this run. MCP tools are opt-in: absent/empty means
+	// no plugin tools are offered to the model at all (saving tokens);
+	// unknown ids are ignored by the tool-set filter.
+	PinnedPlugins []string `json:"pinnedPlugins"`
+	// ApprovalMode is the composer's per-message permission choice
+	// ("ask" | "full"); empty/invalid keeps the agent's configured
+	// mode. It can tighten but never loosen beyond that mode (see
+	// effectiveApprovalMode).
+	ApprovalMode string `json:"approvalMode"`
+}
+
 func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	chatID := r.PathValue("id")
 
-	var req struct {
-		Model        string           `json:"model"`
-		Preset       string           `json:"preset"`
-		Messages     []ai.ChatMessage `json:"messages"`
-		WebSearch    bool             `json:"webSearch"`
-		SearchEngine string           `json:"searchEngine"`
-		Language     string           `json:"language"`
-		Username     string           `json:"username"`
-		Datetime     string           `json:"datetime"`
-		Timezone     string           `json:"timezone"`
-		// UserMessage is the full client-side UI message object for the new
-		// user message (id, role, createdAt, parts). The backend persists it
-		// verbatim before streaming so it survives failed/aborted streams.
-		UserMessage json.RawMessage `json:"userMessage"`
-		// AgentID selects an Agent whose system prompt fully overrides the
-		// base prompt. Empty = use base.
-		AgentID string `json:"agentId"`
-		// ProjectID attaches a project workspace: file tools become
-		// available and a workspace section is appended to the prompt.
-		// Empty = plain chat (no workspace tools).
-		ProjectID string `json:"projectId"`
-		// PinnedSkills requests up to maxPinnedSkills skills whose full
-		// instructions are preloaded into this run's prompt.
-		PinnedSkills []string `json:"pinnedSkills"`
-		// PinnedPlugins lists the MCP server ids the user selected in the
-		// composer for this run. MCP tools are opt-in: absent/empty means
-		// no plugin tools are offered to the model at all (saving tokens);
-		// unknown ids are ignored by the tool-set filter.
-		PinnedPlugins []string `json:"pinnedPlugins"`
-		// ApprovalMode is the composer's per-message permission choice
-		// ("ask" | "full"); empty/invalid keeps the agent's configured
-		// mode. It can tighten but never loosen beyond that mode (see
-		// effectiveApprovalMode).
-		ApprovalMode string `json:"approvalMode"`
-	}
-	if err := readJSONBody(r, &req); err != nil {
-		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+	req, ok := s.parseChatStreamRequest(w, r, userID)
+	if !ok {
 		return
 	}
 
-	if len(req.PinnedSkills) > maxPinnedSkills {
-		errorResponse(w, fmt.Sprintf("Too many pinned skills (max %d)", maxPinnedSkills), http.StatusBadRequest)
-		return
-	}
-
-	// Resolve preset to model ID if provided.
-	if req.Preset != "" {
-		preset, err := s.Store.GetModelPreset(req.Preset)
-		if err != nil {
-			errorResponse(w, "Invalid preset", http.StatusBadRequest)
-			return
-		}
-		req.Model = preset.ModelID
-	}
-
-	if req.Model == "" {
-		errorResponse(w, "Missing model", http.StatusBadRequest)
-		return
-	}
-
-	if len(req.Messages) == 0 {
-		errorResponse(w, "Missing messages", http.StatusBadRequest)
-		return
-	}
-	var filtered []ai.ChatMessage
-	for _, m := range req.Messages {
-		if m.Role != "user" && m.Role != "assistant" {
-			errorResponse(w, fmt.Sprintf("Invalid message role: %q", m.Role), http.StatusBadRequest)
-			return
-		}
-		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && len(m.ToolCalls) == 0 {
-			continue
-		}
-		resolved, err := s.resolveAttachments(userID, m)
-		if err != nil {
-			errorResponse(w, "Failed to load attachments", http.StatusBadRequest)
-			return
-		}
-		filtered = append(filtered, resolved)
-	}
-	if len(filtered) == 0 || filtered[len(filtered)-1].Role != "user" {
-		errorResponse(w, "Last message must be a non-empty user message", http.StatusBadRequest)
-		return
-	}
-	req.Messages = filtered
-
-	// Resolve the agent early: its pinned model (when configured) replaces
-	// the chat model for this run, so allowance, quota, context budget and
-	// provider resolution below all see the effective model.
-	var ag *store.Agent
-	if req.AgentID != "" {
-		if resolved, agErr := s.Store.GetAgentForStream(req.AgentID, userID); agErr == nil {
-			ag = resolved
-			slog.Info("stream agent", "agentId", ag.ID, "source", string(ag.Source), "chat", chatID)
-		} else {
-			slog.Warn("agent not found, fallback to base", "agentId", req.AgentID, "chat", chatID)
-		}
-	}
-	effectiveModelID := req.Model
-	if ag != nil && ag.ModelID != "" {
-		if pub, ok := s.resolveAgentPublicModelID(ag.ModelID); ok {
-			effectiveModelID = pub
-		} else {
-			slog.Warn("agent model_id unresolved, using chat model", "agentId", ag.ID, "modelId", ag.ModelID, "chat", chatID)
-		}
-	}
+	ag, effectiveModelID := s.resolveStreamAgent(userID, chatID, req)
 
 	// Keep the full (pre-trim) conversation for the background summarizer,
 	// then apply the model's context budget: keep the newest messages that
@@ -909,7 +855,7 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 		if p, pErr := s.Store.GetProjectForOwner(req.ProjectID, userID); pErr == nil {
 			project = p
 		} else {
-			slog.Warn("project not found, streaming without workspace", "projectId", req.ProjectID, "chat", chatID, "user", userID)
+			slog.Warn("project not found, streaming without workspace", "project_id", req.ProjectID, "chat", chatID, "user", userID)
 			// Don't persist an invalid selection.
 			req.ProjectID = ""
 		}
@@ -957,12 +903,273 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// session via its new chat ID. Restarts must create a new chat.
 	provider, resolvedModel, err := s.getProviderForModel(effectiveModelID, ai.SessionForChat(chatID))
 	if err != nil {
-		// getProviderForModel errors are operator-facing configuration issues
-		// (e.g. missing API key), so they're safe and useful to surface.
-		errorResponse(w, "Failed to get provider: "+err.Error(), http.StatusInternalServerError)
+		// getProviderForModel errors are operator-facing configuration
+		// issues (e.g. missing API key): the generic message reaches the
+		// client, the detail stays in the server log.
+		internalError(w, r, "Failed to get provider", err)
 		return
 	}
 
+	parts := s.buildStreamSystemPrompt(streamPromptInput{
+		userID:          userID,
+		chat:            chat,
+		ag:              ag,
+		project:         project,
+		pinnedSkills:    pinnedSkills,
+		webSearchActive: webSearchActive,
+		req:             req,
+	})
+	systemPrompt := parts.systemPrompt
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		errorResponse(w, "Streaming not supported", http.StatusInternalServerError)
+		return
+	}
+
+	var agentTools []string
+	if ag != nil {
+		agentTools = ag.Tools
+	}
+	var projectExec ai.ToolExecFunc
+	if project != nil {
+		projectExec = projectToolExec(s, project.ID, userID)
+	}
+
+	// The run's parameters: the tool set and dispatcher are finalized inside
+	// startChatRun, where the activeStream exists (citations, artifacts and
+	// the approval hook broadcast through it).
+	// Approval precedence in interactive chats: the composer's current
+	// choice, then the chat's persisted choice, then the agent's mode.
+	// The per-chat choice is the owner's explicit permission for this
+	// conversation, so "full" works in agent chats too.
+	agentApprovalMode := ""
+	if ag != nil {
+		agentApprovalMode = ag.ApprovalMode
+	}
+	chatMode := effectiveApprovalMode(req.ApprovalMode, chat.ApprovalMode, agentApprovalMode)
+	// MCP tools are opt-in per chat: only the servers pinned in the
+	// composer (request or persisted selection) are offered (none
+	// pinned = no MCP tools for the model, no token cost).
+	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), userID, chatMode != "auto", agentMCPScope(ag, pinnedPlugins))
+	if len(mcpDefs) > 0 {
+		systemPrompt += buildMCPSystemPrompt()
+		systemPrompt += s.mcpServerInstructionsSection(userID, mcpRefs)
+	}
+	extraUsage := &ai.Usage{}
+	params := chatRunParams{
+		chatID:              chatID,
+		userID:              userID,
+		model:               resolvedModel,
+		messages:            req.Messages,
+		fullMessages:        fullMessages,
+		contextBudget:       contextBudgetFor(effectiveModelID),
+		contextWindowTokens: contextWindowTokensFor(effectiveModelID),
+		compactionThreshold: s.compactionThreshold(),
+		systemPrompt:        systemPrompt,
+		tools: chatToolSet(chatToolOptions{
+			webSearchActive: webSearchActive,
+			fetchURL:        parts.fetchActive,
+			delegate:        parts.delegateActive,
+			delegateForced:  parts.isGroupChat,
+			searchKnowledge: knowledgeOverflowsPrompt(parts.agentKnowledge),
+			remember:        true,
+			project:         project != nil,
+			loadSkill:       len(parts.skills) > 0,
+			createBot:       ag != nil && ag.IsPrincipal,
+			triggers:        parts.triggersActive,
+			infoTools:       true,
+			waits:           parts.triggersActive,
+			threadTools:     parts.triggersActive,
+			chiefTools:      parts.chiefActive,
+			inboxTools:      parts.triggersActive,
+			agentTools:      agentTools,
+			mcpDefs:         mcpDefs,
+		}),
+		knowledgeFiles: parts.agentKnowledge,
+		steerDrain: func() []string {
+			return s.drainSteer(chatID)
+		},
+		projectExec:        projectExec,
+		webSearchActive:    webSearchActive,
+		braveAPIKey:        braveAPIKey,
+		provider:           provider,
+		providerID:         providerIDForModel(effectiveModelID),
+		userMessageID:      userMessageID,
+		assistantMessageID: assistantMessageID,
+		titleChat:          chat,
+		language:           req.Language,
+		mcpRefs:            mcpRefs,
+		extraUsage:         extraUsage,
+		approvalMode:       chatMode,
+		originChannel:      "web",
+		turnKind:           "user",
+		approvalHook: func(active *activeStream) ai.ToolApprovalFunc {
+			return s.toolApprovalHook(chatID, active, mcpRefs)
+		},
+	}
+	if ag != nil {
+		params.agentID = ag.ID
+	}
+	params.projectID = chat.ProjectID
+	if chatMode != "ask" {
+		params.approvalHook = nil
+	}
+	if ag != nil {
+		params.temperature = ag.Temperature
+		params.maxSteps = ag.MaxSteps
+		if params.maxSteps <= 0 {
+			params.maxSteps = noStepCap
+		}
+		params.timeout = 30 * time.Minute
+	}
+
+	// Register the stream so clients that navigate away or reload can
+	// reconnect to it via GET /api/chats/{id}/stream. The run goroutine
+	// removes the entry on every exit path. This request becomes an SSE
+	// observer: it subscribes (via onActive) BEFORE the run goroutine starts
+	// so no event can slip between registration and subscription.
+	var events chan streamEvent
+	active := s.startChatRun(params, func(a *activeStream) {
+		events, _ = a.subscribe()
+	})
+	defer active.unsubscribe(events)
+
+	// Forward the run's events to this request's observer until the run
+	// finishes or the client disconnects. All client-facing emission goes
+	// through the activeStream; nothing writes to w directly.
+	followStream(w, flusher, r, active, events)
+}
+
+// parseChatStreamRequest reads and validates the stream request body:
+// pinned-skill count, preset resolution, required model/messages and
+// attachment resolution. It writes the error response itself on failure.
+func (s *Server) parseChatStreamRequest(w http.ResponseWriter, r *http.Request, userID string) (chatStreamRequest, bool) {
+	var req chatStreamRequest
+	if err := readJSONBody(r, &req); err != nil {
+		errorResponse(w, "Invalid request body", http.StatusBadRequest)
+		return req, false
+	}
+
+	if len(req.PinnedSkills) > maxPinnedSkills {
+		errorResponse(w, fmt.Sprintf("Too many pinned skills (max %d)", maxPinnedSkills), http.StatusBadRequest)
+		return req, false
+	}
+
+	// Resolve preset to model ID if provided.
+	if req.Preset != "" {
+		preset, err := s.Store.GetModelPreset(req.Preset)
+		if err != nil {
+			errorResponse(w, "Invalid preset", http.StatusBadRequest)
+			return req, false
+		}
+		req.Model = preset.ModelID
+	}
+
+	if req.Model == "" {
+		errorResponse(w, "Missing model", http.StatusBadRequest)
+		return req, false
+	}
+
+	if len(req.Messages) == 0 {
+		errorResponse(w, "Missing messages", http.StatusBadRequest)
+		return req, false
+	}
+	var filtered []ai.ChatMessage
+	for _, m := range req.Messages {
+		if m.Role != "user" && m.Role != "assistant" {
+			errorResponse(w, fmt.Sprintf("Invalid message role: %q", m.Role), http.StatusBadRequest)
+			return req, false
+		}
+		if strings.TrimSpace(m.Content) == "" && len(m.Attachments) == 0 && len(m.ToolCalls) == 0 {
+			continue
+		}
+		resolved, err := s.resolveAttachments(userID, m)
+		if err != nil {
+			errorResponse(w, "Failed to load attachments", http.StatusBadRequest)
+			return req, false
+		}
+		filtered = append(filtered, resolved)
+	}
+	if len(filtered) == 0 || filtered[len(filtered)-1].Role != "user" {
+		errorResponse(w, "Last message must be a non-empty user message", http.StatusBadRequest)
+		return req, false
+	}
+	req.Messages = filtered
+	return req, true
+}
+
+// resolveStreamAgent resolves the request's agent (if any) and the
+// effective model ID: the agent's pinned model replaces the chat model
+// so allowance, quota, context budget and provider resolution below all
+// see the effective model.
+func (s *Server) resolveStreamAgent(userID, chatID string, req chatStreamRequest) (*store.Agent, string) {
+	// Resolve the agent early: its pinned model (when configured) replaces
+	// the chat model for this run, so allowance, quota, context budget and
+	// provider resolution below all see the effective model.
+	var ag *store.Agent
+	if req.AgentID != "" {
+		if resolved, agErr := s.Store.GetAgentForStream(req.AgentID, userID); agErr == nil {
+			ag = resolved
+			slog.Debug("stream agent", "agent_id", ag.ID, "source", string(ag.Source), "chat", chatID)
+		} else {
+			slog.Warn("agent not found, fallback to base", "agent_id", req.AgentID, "chat", chatID)
+		}
+	}
+	effectiveModelID := req.Model
+	if ag != nil && ag.ModelID != "" {
+		if pub, ok := s.resolveAgentPublicModelID(ag.ModelID); ok {
+			effectiveModelID = pub
+		} else {
+			slog.Warn("agent model_id unresolved, using chat model", "agent_id", ag.ID, "model_id", ag.ModelID, "chat", chatID)
+		}
+	}
+
+	return ag, effectiveModelID
+}
+
+// streamPromptInput carries everything buildStreamSystemPrompt needs.
+type streamPromptInput struct {
+	userID          string
+	chat            *store.ChatRecord
+	ag              *store.Agent
+	project         *store.Project
+	pinnedSkills    []string
+	webSearchActive bool
+	req             chatStreamRequest
+}
+
+// streamPromptParts is the assembled system prompt plus the run flags
+// and catalogs derived while building it.
+type streamPromptParts struct {
+	systemPrompt   string
+	agentKnowledge []knowledgeFile
+	allowedSkills  []store.Skill
+	skills         []store.Skill
+	fetchActive    bool
+	delegateActive bool
+	triggersActive bool
+	chiefActive    bool
+	isGroupChat    bool
+}
+
+// buildStreamSystemPrompt assembles the full system prompt for a chat
+// run: agent/base prompt, bound+pinned skills, knowledge, memory,
+// workspace, skills catalog, group/delegation/trigger/chief sections
+// and the dynamic user context.
+func (s *Server) buildStreamSystemPrompt(in streamPromptInput) streamPromptParts {
+	ag := in.ag
+	chat := in.chat
+	project := in.project
+	pinnedSkills := in.pinnedSkills
+	webSearchActive := in.webSearchActive
+	req := in.req
+	userID := in.userID
 	// System prompt resolution: agent > base. No client-supplied system
 	// prompt is accepted: letting callers inject one would bypass the
 	// admin-configured base prompt.
@@ -1087,130 +1294,17 @@ func (s *Server) handleChatStream(w http.ResponseWriter, r *http.Request) {
 	// request; the backend falls back to the stored profile / server time
 	// when the client sends none.
 	systemPrompt = s.applyUserContext(systemPrompt, req.Username, req.Datetime, req.Language, req.Timezone, userID)
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		errorResponse(w, "Streaming not supported", http.StatusInternalServerError)
-		return
+	return streamPromptParts{
+		systemPrompt:   systemPrompt,
+		agentKnowledge: agentKnowledge,
+		allowedSkills:  allowedSkills,
+		skills:         skills,
+		fetchActive:    fetchActive,
+		delegateActive: delegateActive,
+		triggersActive: triggersActive,
+		chiefActive:    chiefActive,
+		isGroupChat:    isGroupChat,
 	}
-
-	var agentTools []string
-	if ag != nil {
-		agentTools = ag.Tools
-	}
-	var projectExec ai.ToolExecFunc
-	if project != nil {
-		projectExec = projectToolExec(s, project.ID, userID)
-	}
-
-	// The run's parameters: the tool set and dispatcher are finalized inside
-	// startChatRun, where the activeStream exists (citations, artifacts and
-	// the approval hook broadcast through it).
-	// Approval precedence in interactive chats: the composer's current
-	// choice, then the chat's persisted choice, then the agent's mode.
-	// The per-chat choice is the owner's explicit permission for this
-	// conversation, so "full" works in agent chats too.
-	agentApprovalMode := ""
-	if ag != nil {
-		agentApprovalMode = ag.ApprovalMode
-	}
-	chatMode := effectiveApprovalMode(req.ApprovalMode, chat.ApprovalMode, agentApprovalMode)
-	// MCP tools are opt-in per chat: only the servers pinned in the
-	// composer (request or persisted selection) are offered (none
-	// pinned = no MCP tools for the model, no token cost).
-	mcpDefs, mcpRefs := s.mcpToolSet(r.Context(), userID, chatMode != "auto", agentMcpScope(ag, pinnedPlugins))
-	if len(mcpDefs) > 0 {
-		systemPrompt += buildMcpSystemPrompt()
-		systemPrompt += s.mcpServerInstructionsSection(userID, mcpRefs)
-	}
-	extraUsage := &ai.Usage{}
-	params := chatRunParams{
-		chatID:              chatID,
-		userID:              userID,
-		model:               resolvedModel,
-		messages:            req.Messages,
-		fullMessages:        fullMessages,
-		contextBudget:       contextBudgetFor(effectiveModelID),
-		contextWindowTokens: contextWindowTokensFor(effectiveModelID),
-		compactionThreshold: s.compactionThreshold(),
-		systemPrompt:        systemPrompt,
-		tools: chatToolSet(chatToolOptions{
-			webSearchActive: webSearchActive,
-			fetchURL:        fetchActive,
-			delegate:        delegateActive,
-			delegateForced:  isGroupChat,
-			searchKnowledge: knowledgeOverflowsPrompt(agentKnowledge),
-			remember:        true,
-			project:         project != nil,
-			loadSkill:       len(skills) > 0,
-			createBot:       ag != nil && ag.IsPrincipal,
-			triggers:        triggersActive,
-			infoTools:       true,
-			waits:           triggersActive,
-			threadTools:     triggersActive,
-			chiefTools:      chiefActive,
-			inboxTools:      triggersActive,
-			agentTools:      agentTools,
-			mcpDefs:         mcpDefs,
-		}),
-		knowledgeFiles: agentKnowledge,
-		steerDrain: func() []string {
-			return s.drainSteer(chatID)
-		},
-		projectExec:        projectExec,
-		webSearchActive:    webSearchActive,
-		braveAPIKey:        braveAPIKey,
-		provider:           provider,
-		providerID:         providerIDForModel(effectiveModelID),
-		userMessageID:      userMessageID,
-		assistantMessageID: assistantMessageID,
-		titleChat:          chat,
-		language:           req.Language,
-		mcpRefs:            mcpRefs,
-		extraUsage:         extraUsage,
-		approvalMode:       chatMode,
-		originChannel:      "web",
-		turnKind:           "user",
-		approvalHook: func(active *activeStream) ai.ToolApprovalFunc {
-			return s.toolApprovalHook(chatID, active, mcpRefs)
-		},
-	}
-	if ag != nil {
-		params.agentID = ag.ID
-	}
-	params.projectID = chat.ProjectID
-	if chatMode != "ask" {
-		params.approvalHook = nil
-	}
-	if ag != nil {
-		params.temperature = ag.Temperature
-		params.maxSteps = ag.MaxSteps
-		if params.maxSteps <= 0 {
-			params.maxSteps = -1 // agent chats: no step cap (time/quota bound)
-		}
-		params.timeout = 30 * time.Minute
-	}
-
-	// Register the stream so clients that navigate away or reload can
-	// reconnect to it via GET /api/chats/{id}/stream. The run goroutine
-	// removes the entry on every exit path. This request becomes an SSE
-	// observer: it subscribes (via onActive) BEFORE the run goroutine starts
-	// so no event can slip between registration and subscription.
-	var events chan streamEvent
-	active := s.startChatRun(params, func(a *activeStream) {
-		events, _ = a.subscribe()
-	})
-	defer active.unsubscribe(events)
-
-	// Forward the run's events to this request's observer until the run
-	// finishes or the client disconnects. All client-facing emission goes
-	// through the activeStream; nothing writes to w directly.
-	followStream(w, flusher, r, active, events)
 }
 
 // isModelUnavailable reports whether err is an upstream capacity error (the
@@ -1406,7 +1500,7 @@ func generateTitleWithFallback(ctx context.Context, targets []titleGenerationTar
 			err = errors.New("empty title from model")
 		}
 		lastErr = err
-		slog.Warn("title generation attempt failed", "model", target.logModel(), "error", err)
+		slog.Warn("title generation attempt failed", "model", target.logModel(), "err", err)
 	}
 	if lastErr == nil {
 		lastErr = errors.New("no title generation model available")
@@ -1438,7 +1532,7 @@ func (s *Server) generateTitleAsync(chatID, userID, language string, messages []
 		title, err := generateTitleWithFallback(context.Background(), targets, titlePrompt, titleMsg, lang, titleAttemptTimeout, titleTotalBudget)
 		if err != nil || title == "" {
 			if err != nil {
-				slog.Warn("failed to generate title", "chat", chatID, "error", err)
+				slog.Warn("failed to generate title", "chat", chatID, "err", err)
 			}
 			return
 		}
@@ -1451,7 +1545,7 @@ func (s *Server) generateTitleAsync(chatID, userID, language string, messages []
 		}
 		chat.Title = title
 		if _, err := s.Store.SaveChat(chat, userID); err != nil {
-			slog.Warn("failed to persist generated title", "chat", chatID, "error", err)
+			slog.Warn("failed to persist generated title", "chat", chatID, "err", err)
 		}
 	}()
 }
@@ -1695,6 +1789,7 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 
 	chat, err := s.Store.GetChat(chatID, userID)
 	if err != nil {
+		slog.Error("persist user message: failed to load chat", "chat", chatID, "err", err)
 		return ""
 	}
 	chat.WebSearch = webSearch
@@ -1786,6 +1881,7 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 			// Messages live in the chat_messages collection: upsert by
 			// message id (edit/regenerate reuse the id, so no duplicate).
 			if err := s.Store.UpsertChatMessage(chatID, um); err != nil {
+				slog.Error("persist user message: failed to upsert message", "chat", chatID, "err", err)
 				return ""
 			}
 			// Keep branch snapshots in sync with the new tail. On corrupt
@@ -1795,11 +1891,11 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 			if mErr == nil && len(chat.Branches) > 0 {
 				branches, err := decodeBranches(chat.Branches)
 				if err != nil {
-					slog.Error("decode chat branches while persisting user message", "error", err, "chat", chatID)
+					slog.Error("decode chat branches while persisting user message", "err", err, "chat", chatID)
 				} else if err := syncBranchSnapshots(msgs, branches); err != nil {
-					slog.Error("sync chat branches while persisting user message", "error", err, "chat", chatID)
+					slog.Error("sync chat branches while persisting user message", "err", err, "chat", chatID)
 				} else if encoded, err := encodeBranches(branches); err != nil {
-					slog.Error("encode chat branches while persisting user message", "error", err, "chat", chatID)
+					slog.Error("encode chat branches while persisting user message", "err", err, "chat", chatID)
 				} else {
 					chat.Branches = encoded
 				}
@@ -1808,6 +1904,7 @@ func (s *Server) persistUserMessage(chatID, userID string, raw json.RawMessage, 
 	}
 
 	if _, err := s.Store.SaveChat(chat, userID); err != nil {
+		slog.Error("persist user message: failed to save chat", "chat", chatID, "err", err)
 		return ""
 	}
 	return messageID
@@ -1873,11 +1970,13 @@ func (s *Server) persistAssistantMessageParts(chatID, userID, messageID, text st
 	// place. SaveChat below ignores Messages — only branch snapshots and the
 	// optional title override travel with the chat row.
 	if err := s.Store.UpsertChatMessage(chatID, assistantMsg); err != nil {
+		slog.Error("persist assistant message: failed to upsert message", "chat", chatID, "err", err)
 		return ""
 	}
 
 	chat, err := s.Store.GetChat(chatID, userID)
 	if err != nil {
+		slog.Error("persist assistant message: failed to load chat", "chat", chatID, "err", err)
 		return ""
 	}
 
@@ -1889,11 +1988,11 @@ func (s *Server) persistAssistantMessageParts(chatID, userID, messageID, text st
 	if len(chat.Branches) > 0 {
 		branches, err := decodeBranches(chat.Branches)
 		if err != nil {
-			slog.Error("decode chat branches while persisting assistant message", "error", err, "chat", chatID)
+			slog.Error("decode chat branches while persisting assistant message", "err", err, "chat", chatID)
 		} else if err := syncBranchSnapshots(messages, branches); err != nil {
-			slog.Error("sync chat branches while persisting assistant message", "error", err, "chat", chatID)
+			slog.Error("sync chat branches while persisting assistant message", "err", err, "chat", chatID)
 		} else if encoded, err := encodeBranches(branches); err != nil {
-			slog.Error("encode chat branches while persisting assistant message", "error", err, "chat", chatID)
+			slog.Error("encode chat branches while persisting assistant message", "err", err, "chat", chatID)
 		} else {
 			chat.Branches = encoded
 		}
@@ -1905,6 +2004,7 @@ func (s *Server) persistAssistantMessageParts(chatID, userID, messageID, text st
 
 	saved, err := s.Store.SaveChat(chat, userID)
 	if err != nil {
+		slog.Error("persist assistant message: failed to save chat", "chat", chatID, "err", err)
 		return ""
 	}
 	return saved.Title
@@ -2027,8 +2127,10 @@ func (s *Server) handleReconnectStream(w http.ResponseWriter, r *http.Request) {
 		"assistantMessageId": active.AssistantMessageID,
 	})
 	text, reasoning := active.snapshot()
-	if since < len(text) {
-		text = text[since:]
+	// since is a character cursor: slice by runes so a multi-byte
+	// character at the boundary is never split.
+	if runes := []rune(text); since >= 0 && since < len(runes) {
+		text = string(runes[since:])
 	} else {
 		text = ""
 	}
@@ -2134,7 +2236,7 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 				"toolCallId": prologueStringField(part, "toolCallId"),
 				"input":      prologueValueString(part["input"]),
 			}
-			for k, v := range prologueMcpMeta(part) {
+			for k, v := range prologueMCPMeta(part) {
 				extra[k] = v
 			}
 			if part["state"] == "input-streaming" {
@@ -2146,7 +2248,7 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 					"name":       extra["name"],
 					"toolCallId": extra["toolCallId"],
 				}
-				for k, v := range prologueMcpMeta(part) {
+				for k, v := range prologueMCPMeta(part) {
 					startExtra[k] = v
 				}
 				events = append(events, streamEvent{event: "tool_call_start", extra: startExtra})
@@ -2156,7 +2258,7 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 						"toolCallId": extra["toolCallId"],
 						"delta":      extra["input"],
 					}
-					for k, v := range prologueMcpMeta(part) {
+					for k, v := range prologueMCPMeta(part) {
 						deltaExtra[k] = v
 					}
 					events = append(events, streamEvent{event: "tool_call_delta", extra: deltaExtra})
@@ -2170,7 +2272,7 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 					"toolCallId": extra["toolCallId"],
 					"output":     prologueValueString(output),
 				}
-				for k, v := range prologueMcpMeta(part) {
+				for k, v := range prologueMCPMeta(part) {
 					resultExtra[k] = v
 				}
 				pendingResults = append(pendingResults, streamEvent{
@@ -2208,10 +2310,10 @@ func timelinePrologueEvents(parts []map[string]any) []streamEvent {
 	return events
 }
 
-// prologueMcpMeta extracts the MCP display metadata persisted on a tool
+// prologueMCPMeta extracts the MCP display metadata persisted on a tool
 // part (see processTimeline.setToolMeta) so reconnect prologue events carry
 // the same server icon/title the live broadcast sent.
-func prologueMcpMeta(part map[string]any) map[string]string {
+func prologueMCPMeta(part map[string]any) map[string]string {
 	meta := map[string]string{}
 	for _, key := range []string{"mcpServerId", "mcpServerName", "mcpIconUrl", "title"} {
 		if v := prologueStringField(part, key); v != "" {
@@ -2404,10 +2506,10 @@ func (s *Server) clearChatLocked(w http.ResponseWriter, r *http.Request, chatID,
 		return
 	}
 	if err := s.Store.DeleteChatArtifacts(chatID); err != nil {
-		slog.Warn("clear: failed to delete chat artifacts", "chat", chatID, "error", err)
+		slog.Warn("clear: failed to delete chat artifacts", "chat", chatID, "err", err)
 	}
 	if err := s.Store.DeleteChatAttachments(chatID, userID); err != nil {
-		slog.Warn("clear: failed to delete chat attachments", "chat", chatID, "error", err)
+		slog.Warn("clear: failed to delete chat attachments", "chat", chatID, "err", err)
 	}
 	slog.Info("chat cleared", "chat", chatID, "user", userID, "kind", chat.Kind)
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)

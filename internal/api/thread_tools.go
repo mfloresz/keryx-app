@@ -271,9 +271,9 @@ func (s *Server) spawnSelfThread(p *chatRunParams, runAg *store.Agent, item star
 	if prompt == "" {
 		return "", "", "prompt is required"
 	}
-	if len(prompt) > 20000 {
-		prompt = prompt[:20000]
-	}
+	// The store bounds task prompts to 20000 BYTES (validateTaskInput);
+	// a rune cap would let multibyte prompts through here and fail there.
+	prompt = truncateBytes(prompt, 20000)
 	preset := strings.TrimSpace(item.ModelSelection)
 	if preset != "" {
 		if _, err := s.Store.GetModelPreset(preset); err != nil && !strings.Contains(preset, "/") {

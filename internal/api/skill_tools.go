@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"keryx-server/internal/ai"
 	"keryx-server/internal/store"
@@ -109,7 +110,7 @@ func (s *Server) execSkillManageTool(p *chatRunParams, input json.RawMessage) (s
 	case "grant_space", "revoke_space":
 		return s.skillManageGrant(p, runAg, target, &params)
 	case "opt_out", "opt_in":
-		return s.skillManageOptOut(p, runAg, target, &params)
+		return s.skillManageOptOut(p, target, &params)
 	default:
 		return "skill_manage: action must be create, update, delete, enable, disable, grant_space, revoke_space, opt_out or opt_in", nil
 	}
@@ -144,7 +145,7 @@ func (s *Server) skillManageStage(p *chatRunParams, target *store.Agent, params 
 		if strings.TrimSpace(instructions) == "" {
 			return "skill_manage: instructions are required for create/update", nil
 		}
-		if len(name) > 120 {
+		if utf8.RuneCountInString(name) > 120 {
 			return "skill_manage: name must be at most 120 characters", nil
 		}
 		proposal.Name = name
@@ -218,7 +219,7 @@ func (s *Server) skillManageGrant(p *chatRunParams, runAg, target *store.Agent, 
 	return fmt.Sprintf("Skill %q is no longer granted to that space.", sk.Name), nil
 }
 
-func (s *Server) skillManageOptOut(p *chatRunParams, runAg, target *store.Agent, params *skillManageInput) (string, error) {
+func (s *Server) skillManageOptOut(p *chatRunParams, target *store.Agent, params *skillManageInput) (string, error) {
 	skillID := strings.TrimSpace(params.SkillID)
 	if skillID == "" {
 		return "skill_manage: skill_id is required", nil
@@ -228,7 +229,6 @@ func (s *Server) skillManageOptOut(p *chatRunParams, runAg, target *store.Agent,
 		if err := s.Store.OptOutAgentSkill(p.userID, target.ID, skillID); err != nil {
 			return "", fmt.Errorf("skill_manage: %w", err)
 		}
-		_ = runAg
 		return fmt.Sprintf("Agent %q opted out of that space-granted skill. An explicit assignment by ID would still apply.", target.Name), nil
 	}
 	if err := s.Store.OptInAgentSkill(p.userID, target.ID, skillID); err != nil {

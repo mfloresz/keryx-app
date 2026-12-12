@@ -2,12 +2,15 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
+// ListChats returns the owner's open chats for list views (newest first).
 func (s *Store) ListChats(ownerID string) ([]ChatIndexEntry, error) {
 	records, err := s.App.FindRecordsByFilter(
 		ChatsCollection,
@@ -40,6 +43,7 @@ func (s *Store) ListChats(ownerID string) ([]ChatIndexEntry, error) {
 	return out, nil
 }
 
+// GetChat returns a chat with its assembled message history.
 func (s *Store) GetChat(chatID, ownerID string) (*ChatRecord, error) {
 	record, err := s.App.FindFirstRecordByFilter(
 		ChatsCollection,
@@ -176,6 +180,7 @@ func (s *Store) SaveChat(chat *ChatRecord, ownerID string) (*ChatRecord, error) 
 	return chatFromRecord(record), nil
 }
 
+// UpdateChatTitle sets a chat's title.
 func (s *Store) UpdateChatTitle(chatID, ownerID, title string) (*ChatRecord, error) {
 	record, err := s.App.FindFirstRecordByFilter(
 		ChatsCollection,
@@ -212,6 +217,7 @@ func (s *Store) UpdateChatLastUsage(chatID, ownerID string, usage json.RawMessag
 	return chatFromRecord(record), nil
 }
 
+// UpdateChatVisibility sets a chat's visibility (public/private).
 func (s *Store) UpdateChatVisibility(chatID, ownerID, visibility string) (*ChatRecord, error) {
 	record, err := s.App.FindFirstRecordByFilter(
 		ChatsCollection,
@@ -228,6 +234,7 @@ func (s *Store) UpdateChatVisibility(chatID, ownerID, visibility string) (*ChatR
 	return chatFromRecord(record), nil
 }
 
+// DeleteChat deletes a chat and its messages.
 func (s *Store) DeleteChat(chatID, ownerID string) error {
 	record, err := s.App.FindFirstRecordByFilter(
 		ChatsCollection,
@@ -243,6 +250,7 @@ func (s *Store) DeleteChat(chatID, ownerID string) error {
 	return s.App.Delete(record)
 }
 
+// DeleteAllChats deletes every chat of the owner.
 func (s *Store) DeleteAllChats(ownerID string) error {
 	records, err := s.App.FindRecordsByFilter(
 		ChatsCollection,
@@ -265,6 +273,7 @@ func (s *Store) DeleteAllChats(ownerID string) error {
 	return nil
 }
 
+// ListFavorites returns the owner's upvoted messages across chats.
 func (s *Store) ListFavorites(ownerID string) ([]FavoriteMessageEntry, error) {
 	records, err := s.App.FindRecordsByFilter(
 		ChatsCollection,
@@ -277,14 +286,38 @@ func (s *Store) ListFavorites(ownerID string) ([]FavoriteMessageEntry, error) {
 		return nil, err
 	}
 
+	// Batch-fetch every message of these chats in one query (instead of
+	// a ChatMessages round-trip per chat), grouped by chat id.
+	msgsByChat := make(map[string][]map[string]any, len(records))
+	if len(records) > 0 {
+		conds := make([]string, len(records))
+		params := make(dbx.Params, len(records))
+		for i, r := range records {
+			key := fmt.Sprintf("c%d", i)
+			conds[i] = "chat = {:" + key + "}"
+			params[key] = r.Id
+		}
+		filter := strings.Join(conds, " || ")
+		mrecords, err := s.App.FindRecordsByFilter(ChatMessagesCollection, filter, "seq", 0, 0, params)
+		if err != nil {
+			return nil, fmt.Errorf("list favorites messages: %w", err)
+		}
+		for _, mr := range mrecords {
+			var msg map[string]any
+			if err := json.Unmarshal([]byte(mr.GetString("data")), &msg); err != nil {
+				// One corrupt row must not fail the whole favorites list:
+				// skip that message (matching the old per-chat degrade).
+				slog.Warn("list favorites: skipping undecodable message", "message", mr.Id, "err", err)
+				continue
+			}
+			cid := mr.GetString("chat")
+			msgsByChat[cid] = append(msgsByChat[cid], msg)
+		}
+	}
+
 	var favorites []FavoriteMessageEntry
 	for _, r := range records {
-		messages, err := s.ChatMessages(r.Id)
-		if err != nil {
-			continue
-		}
-
-		for _, msg := range messages {
+		for _, msg := range msgsByChat[r.Id] {
 			votes, _ := msg["votes"].([]any)
 			isFavorite := false
 			for _, v := range votes {
@@ -304,8 +337,8 @@ func (s *Store) ListFavorites(ownerID string) ([]FavoriteMessageEntry, error) {
 				if first, ok := parts[0].(map[string]any); ok {
 					if text, ok := first["text"].(string); ok {
 						preview = text
-						if len(preview) > 200 {
-							preview = preview[:200]
+						if runes := []rune(preview); len(runes) > 200 {
+							preview = string(runes[:200])
 						}
 					}
 				}
@@ -313,9 +346,6 @@ func (s *Store) ListFavorites(ownerID string) ([]FavoriteMessageEntry, error) {
 
 			msgID, _ := msg["id"].(string)
 			createdAt, _ := msg["createdAt"].(string)
-			if msgID == "" {
-				msgID, _ = msg["id"].(string)
-			}
 
 			favorites = append(favorites, FavoriteMessageEntry{
 				ChatID:           r.Id,

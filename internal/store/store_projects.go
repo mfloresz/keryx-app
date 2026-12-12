@@ -6,9 +6,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/bmatcuk/doublestar/v4"
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // Workspace limits guard against runaway tool use. They are generous for
@@ -464,13 +464,29 @@ func (s *Store) GrepProjectFiles(projectID, ownerID, pattern, pathPrefix string,
 	if maxResults <= 0 || maxResults > 100 {
 		maxResults = 50
 	}
+	// One query for all file contents (instead of a FindFirst per file),
+	// keyed by path; ListProjectFiles above defines the scan order.
+	records, err := s.App.FindRecordsByFilter(
+		ProjectFilesCollection,
+		"project = {:p} && owner = {:o}",
+		"path",
+		maxFilesPerProject, 0,
+		dbx.Params{"p": projectID, "o": ownerID},
+	)
+	if err != nil {
+		return nil, err
+	}
+	contents := make(map[string]string, len(records))
+	for _, r := range records {
+		contents[r.GetString("path")] = r.GetString("content")
+	}
 	var matches []string
 	for _, f := range files {
 		if pathPrefix != "" && !strings.HasPrefix(f.Path, pathPrefix) {
 			continue
 		}
-		content, err := s.GetProjectFileContent(projectID, ownerID, f.Path)
-		if err != nil {
+		content, ok := contents[f.Path]
+		if !ok {
 			continue
 		}
 		for i, line := range strings.Split(content, "\n") {
@@ -478,8 +494,8 @@ func (s *Store) GrepProjectFiles(projectID, ownerID, pattern, pathPrefix string,
 				continue
 			}
 			text := line
-			if len(text) > 200 {
-				text = text[:200] + "…"
+			if runes := []rune(text); len(runes) > 200 {
+				text = string(runes[:200]) + "…"
 			}
 			matches = append(matches, fmt.Sprintf("%s:%d: %s", f.Path, i+1, text))
 			if len(matches) >= maxResults {

@@ -1,3 +1,6 @@
+// Package ai implements the provider abstraction and the tool-loop
+// engine that streams model responses (text, reasoning, tool calls)
+// for chat runs.
 package ai
 
 import (
@@ -7,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"time"
@@ -371,10 +375,19 @@ func stepsFor(req ChatRequest) int {
 
 // isTransientProviderError reports whether err looks like a temporary
 // provider failure (rate limit, unavailable, gateway, network) worth a
-// retry. Auth and validation errors never match.
+// retry. Auth and validation errors never match. Typed checks run first;
+// the string markers remain as a fallback because the eino/SDK errors
+// for HTTP status failures are untyped.
 func isTransientProviderError(err error) bool {
 	if err == nil {
 		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
 	}
 	msg := err.Error()
 	for _, marker := range []string{
@@ -704,7 +717,7 @@ func compactLoopMessages(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 	}
 	if omitted > 0 {
 		slog.Warn("intra-loop compaction: transcript budget reached; oldest messages beyond the budget are summarized only partially",
-			"dropped", len(dropped), "omittedFromSummary", omitted)
+			"dropped", len(dropped), "omitted_from_summary", omitted)
 	}
 	transcript := strings.Join(parts, "\n\n")
 	hasSummary := false
@@ -730,7 +743,7 @@ func compactLoopMessages(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 		}
 		if sumErr != nil {
 			slog.Warn("intra-loop compaction: summarizer failed; dropping oldest messages without a summary",
-				"error", sumErr, "dropped", len(dropped))
+				"err", sumErr, "dropped", len(dropped))
 		} else {
 			meta = sumResp.ResponseMeta
 			summaryText = TruncateText(strings.TrimSpace(sumResp.Content), maxCompactionSummaryChars)
@@ -804,12 +817,12 @@ func runToolLoopGenerate(ctx context.Context, cm model.BaseChatModel, msgs []*sc
 			}
 			switch finishReason {
 			case "length":
-				return result, fmt.Errorf("%w", ErrOutputLimit)
+				return result, ErrOutputLimit
 			case "content_filter":
-				return result, fmt.Errorf("%w", ErrContentFilter)
+				return result, ErrContentFilter
 			}
 			if result.Text == "" && len(msg.ToolCalls) == 0 && result.Reasoning != "" {
-				return result, fmt.Errorf("%w", ErrEmptyResponse)
+				return result, ErrEmptyResponse
 			}
 			return result, nil
 		}
@@ -867,27 +880,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 	streamRetries := 0
 	stepLimit := stepsFor(req)
 	for step := 0; ; step++ {
-		if req.SteerFunc != nil {
-			for _, text := range req.SteerFunc() {
-				if strings.TrimSpace(text) != "" {
-					msgs = append(msgs, schema.UserMessage(text))
-					stepLimit += 16
-				}
-			}
-		}
-		// Intra-loop compaction between steps (idle watchdog paused while
-		// the summarizer runs, like tool execution). Step 0 is skipped:
-		// the caller already fitted the history, so compacting before
-		// the first chunk would only add latency.
-		idleTimer.Stop()
-		if step > 0 {
-			var sumMeta *schema.ResponseMeta
-			msgs, sumMeta = compactLoopMessages(ctx, cm, msgs, baseOpts, req.summarizeFunc, req.ContextBudgetChars, req.CompactionThreshold, toolChars, result.Usage.LastInputTokens)
-			if sumMeta != nil {
-				result.Usage.add(sumMeta)
-			}
-		}
-		resetIdle()
+		msgs, stepLimit = prepareStreamStep(ctx, cm, req, msgs, step, stepLimit, baseOpts, toolChars, idleTimer, &result)
 		sr, err := cm.Stream(streamCtx, msgs, opts...)
 		if err != nil {
 			if streamRetries < maxTransientRetries && result.Text == "" && !idleFired() && isTransientProviderError(err) {
@@ -913,13 +906,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 		// "running" placeholder. Fragment arguments that arrive before the
 		// call's id/name are known are buffered and flushed as one delta
 		// right after the start event.
-		type partialToolCall struct {
-			id      string
-			name    string
-			started bool
-			buffer  strings.Builder
-		}
-		partialTools := map[string]*partialToolCall{}
+		tracker := &partialToolTracker{calls: map[string]*partialToolCall{}}
 		announceTools := req.ToolExec != nil && step+1 < stepLimit
 		for {
 			m, recvErr := sr.Recv()
@@ -930,7 +917,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 			if recvErr != nil {
 				sr.Close()
 				if idleFired() {
-					return result, fmt.Errorf("%w", ErrIdleTimeout)
+					return result, ErrIdleTimeout
 				}
 				if len(chunks) == 0 && !sawText && result.Text == "" && streamRetries < maxTransientRetries && isTransientProviderError(recvErr) {
 					streamRetries++
@@ -960,40 +947,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 				emit(StreamChunk{Kind: StreamChunkText, Text: m.Content})
 			}
 			if announceTools {
-				for pos, tc := range m.ToolCalls {
-					key := fmt.Sprintf("pos:%d", pos)
-					switch {
-					case tc.Index != nil:
-						key = fmt.Sprintf("idx:%d", *tc.Index)
-					case tc.ID != "":
-						key = "id:" + tc.ID
-					}
-					pt := partialTools[key]
-					if pt == nil {
-						pt = &partialToolCall{}
-						partialTools[key] = pt
-					}
-					if pt.id == "" {
-						pt.id = tc.ID
-					}
-					if pt.name == "" {
-						pt.name = tc.Function.Name
-					}
-					args := tc.Function.Arguments
-					if !pt.started {
-						pt.buffer.WriteString(args)
-						if pt.id != "" && pt.name != "" {
-							emit(StreamChunk{Kind: StreamChunkToolCallStart, ToolCallID: pt.id, ToolName: pt.name})
-							if buffered := pt.buffer.String(); buffered != "" {
-								emit(StreamChunk{Kind: StreamChunkToolCallDelta, ToolCallID: pt.id, ToolName: pt.name, Input: buffered})
-							}
-							pt.buffer.Reset()
-							pt.started = true
-						}
-					} else if args != "" {
-						emit(StreamChunk{Kind: StreamChunkToolCallDelta, ToolCallID: pt.id, ToolName: pt.name, Input: args})
-					}
-				}
+				tracker.announce(m, emit)
 			}
 			chunks = append(chunks, m)
 		}
@@ -1001,7 +955,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 		if idleFired() {
 			// The watchdog canceled the stream and Recv surfaced it as a
 			// clean EOF — do not mistake that for a complete response.
-			return result, fmt.Errorf("%w", ErrIdleTimeout)
+			return result, ErrIdleTimeout
 		}
 
 		if retryStep {
@@ -1038,11 +992,11 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 		case "length":
 			result.Text = strings.TrimSpace(result.Text)
 			result.Reasoning = strings.TrimSpace(result.Reasoning)
-			return result, fmt.Errorf("%w", ErrOutputLimit)
+			return result, ErrOutputLimit
 		case "content_filter":
 			result.Text = strings.TrimSpace(result.Text)
 			result.Reasoning = strings.TrimSpace(result.Reasoning)
-			return result, fmt.Errorf("%w", ErrContentFilter)
+			return result, ErrContentFilter
 		}
 
 		// Thinking-model death: the stream "ended cleanly" after emitting only
@@ -1054,7 +1008,7 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 				retriedThinkingStep = true
 				continue
 			}
-			return result, fmt.Errorf("%w", ErrEmptyResponse)
+			return result, ErrEmptyResponse
 		}
 
 		// Ambiguous ending (some text, empty finish reason): accept it as a
@@ -1062,6 +1016,93 @@ func runToolLoopStream(ctx context.Context, cm model.BaseChatModel, msgs []*sche
 		result.Text = strings.TrimSpace(result.Text)
 		result.Reasoning = strings.TrimSpace(result.Reasoning)
 		return result, nil
+	}
+}
+
+// prepareStreamStep drains steering messages into the conversation and
+// runs intra-loop compaction between steps (the idle watchdog is paused
+// while the summarizer runs, like tool execution). Step 0 is skipped:
+// the caller already fitted the history, so compacting before the first
+// chunk would only add latency.
+func prepareStreamStep(ctx context.Context, cm model.BaseChatModel, req ChatRequest, msgs []*schema.Message, step, stepLimit int, baseOpts []model.Option, toolChars int, idleTimer *time.Timer, result *ChatStreamResult) ([]*schema.Message, int) {
+	if req.SteerFunc != nil {
+		for _, text := range req.SteerFunc() {
+			if strings.TrimSpace(text) != "" {
+				msgs = append(msgs, schema.UserMessage(text))
+				stepLimit += 16
+			}
+		}
+	}
+	// Intra-loop compaction between steps (idle watchdog paused while
+	// the summarizer runs, like tool execution). Step 0 is skipped:
+	// the caller already fitted the history, so compacting before
+	// the first chunk would only add latency.
+	idleTimer.Stop()
+	if step > 0 {
+		var sumMeta *schema.ResponseMeta
+		msgs, sumMeta = compactLoopMessages(ctx, cm, msgs, baseOpts, req.summarizeFunc, req.ContextBudgetChars, req.CompactionThreshold, toolChars, result.Usage.LastInputTokens)
+		if sumMeta != nil {
+			result.Usage.add(sumMeta)
+		}
+	}
+	idleTimer.Reset(idleChunkTimeout)
+	return msgs, stepLimit
+}
+
+// partialToolCall tracks one in-flight streaming tool call: fragments
+// arriving before the id/name are known are buffered and flushed as one
+// delta right after the start event.
+type partialToolCall struct {
+	id      string
+	name    string
+	started bool
+	buffer  strings.Builder
+}
+
+// partialToolTracker announces streaming tool calls per call index so
+// the caller can show the step (and derive its label from the partial
+// arguments, e.g. an artifact title) while the model is still
+// generating them. Only calls that will actually execute announce
+// early — mirroring the execution condition in runToolLoopStream — so
+// an over-limit step never leaves a dangling "running" placeholder.
+type partialToolTracker struct {
+	calls map[string]*partialToolCall
+}
+
+func (t *partialToolTracker) announce(m *schema.Message, emit func(StreamChunk)) {
+	for pos, tc := range m.ToolCalls {
+		key := fmt.Sprintf("pos:%d", pos)
+		switch {
+		case tc.Index != nil:
+			key = fmt.Sprintf("idx:%d", *tc.Index)
+		case tc.ID != "":
+			key = "id:" + tc.ID
+		}
+		pt := t.calls[key]
+		if pt == nil {
+			pt = &partialToolCall{}
+			t.calls[key] = pt
+		}
+		if pt.id == "" {
+			pt.id = tc.ID
+		}
+		if pt.name == "" {
+			pt.name = tc.Function.Name
+		}
+		args := tc.Function.Arguments
+		if !pt.started {
+			pt.buffer.WriteString(args)
+			if pt.id != "" && pt.name != "" {
+				emit(StreamChunk{Kind: StreamChunkToolCallStart, ToolCallID: pt.id, ToolName: pt.name})
+				if buffered := pt.buffer.String(); buffered != "" {
+					emit(StreamChunk{Kind: StreamChunkToolCallDelta, ToolCallID: pt.id, ToolName: pt.name, Input: buffered})
+				}
+				pt.buffer.Reset()
+				pt.started = true
+			}
+		} else if args != "" {
+			emit(StreamChunk{Kind: StreamChunkToolCallDelta, ToolCallID: pt.id, ToolName: pt.name, Input: args})
+		}
 	}
 }
 

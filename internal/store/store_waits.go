@@ -23,6 +23,7 @@ const (
 	WaitStatusCancelled = "cancelled"
 )
 
+// Wait is a pending agent wait (timer, URL content or task completion).
 type Wait struct {
 	ID        string `json:"id"`
 	OwnerID   string `json:"ownerId,omitempty"`
@@ -75,6 +76,7 @@ func waitFromRecord(r *core.Record) *Wait {
 	}
 }
 
+// CreateWait registers a new wait for ownerID.
 func (s *Store) CreateWait(w *Wait, ownerID string) (*Wait, error) {
 	switch w.Kind {
 	case WaitKindTimer, WaitKindURL, WaitKindTask:
@@ -102,6 +104,7 @@ func (s *Store) CreateWait(w *Wait, ownerID string) (*Wait, error) {
 	return waitFromRecord(record), nil
 }
 
+// ListWaits lists waits filtered by agent and status.
 func (s *Store) ListWaits(ownerID, agentID, status string) ([]Wait, error) {
 	filter := "owner = {:o}"
 	params := dbx.Params{"o": ownerID}
@@ -124,6 +127,7 @@ func (s *Store) ListWaits(ownerID, agentID, status string) ([]Wait, error) {
 	return out, nil
 }
 
+// GetWait returns one wait by id for its owner.
 func (s *Store) GetWait(id, ownerID string) (*Wait, error) {
 	record, err := s.App.FindFirstRecordByFilter(WaitsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {
@@ -132,6 +136,7 @@ func (s *Store) GetWait(id, ownerID string) (*Wait, error) {
 	return waitFromRecord(record), nil
 }
 
+// SetWaitStatus updates a wait's status.
 func (s *Store) SetWaitStatus(id, ownerID, status string) error {
 	record, err := s.App.FindFirstRecordByFilter(WaitsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {

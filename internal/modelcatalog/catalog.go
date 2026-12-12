@@ -1,4 +1,8 @@
+// Package modelcatalog holds the static provider/model catalog used
+// to seed the database model catalog.
 package modelcatalog
+
+import "maps"
 
 // ProviderInfo describes a known AI provider and its model catalog.
 // This is the single source of truth for provider and model metadata;
@@ -126,10 +130,23 @@ var knownProviders = []ProviderInfo{
 	},
 }
 
+// cloneProvider deep-copies the mutable fields of a catalog entry so
+// callers can never corrupt the shared static catalog.
+func cloneProvider(info ProviderInfo) ProviderInfo {
+	out := info
+	out.Models = append([]ModelInfo(nil), info.Models...)
+	if info.Options != nil {
+		out.Options = maps.Clone(info.Options)
+	}
+	return out
+}
+
 // Providers returns a copy of the static provider catalog.
 func Providers() []ProviderInfo {
 	out := make([]ProviderInfo, len(knownProviders))
-	copy(out, knownProviders)
+	for i, info := range knownProviders {
+		out[i] = cloneProvider(info)
+	}
 	return out
 }
 
@@ -137,7 +154,7 @@ func Providers() []ProviderInfo {
 func ProviderByID(id string) (ProviderInfo, bool) {
 	for _, info := range knownProviders {
 		if info.ID == id {
-			return info, true
+			return cloneProvider(info), true
 		}
 	}
 	return ProviderInfo{}, false

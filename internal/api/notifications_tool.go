@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -52,9 +53,7 @@ func (s *Server) execMessagePersonTool(p *chatRunParams, input json.RawMessage) 
 	if params.Message == "" {
 		return "message_person: message is required", nil
 	}
-	if len(params.Message) > 2000 {
-		params.Message = params.Message[:2000]
-	}
+	params.Message = truncateRunes(params.Message, 2000)
 	notif, err := s.Store.CreateNotification(&store.Notification{
 		RecipientKind: store.NotificationToUser,
 		AgentID:       runAg.ID,
@@ -84,7 +83,9 @@ func (s *Server) execListUnreadNotificationsTool(p *chatRunParams) (string, erro
 	for _, n := range items {
 		fmt.Fprintf(&b, "- (id %s, chat %s) %s\n", n.ID, n.ChatID, firstLineOf(n.Text, 500))
 	}
-	_ = s.Store.MarkNotificationsRead(p.userID, store.NotificationToAgent, runAg.ID)
+	if err := s.Store.MarkNotificationsRead(p.userID, store.NotificationToAgent, runAg.ID); err != nil {
+		slog.Warn("failed to mark notifications read", "err", err, "user", p.userID)
+	}
 	return strings.TrimSpace(b.String()), nil
 }
 
@@ -145,7 +146,9 @@ func (s *Server) handleReplyNotification(w http.ResponseWriter, r *http.Request)
 		internalError(w, r, "Failed to record reply", err)
 		return
 	}
-	_ = s.Store.MarkNotificationRead(notif.ID, userID)
+	if err := s.Store.MarkNotificationRead(notif.ID, userID); err != nil {
+		slog.Warn("failed to mark notification read after reply", "err", err, "notification", notif.ID)
+	}
 	if notif.ChatID != "" {
 		s.wakeChatWithMessage(userID, notif.ChatID, notif.AgentID, "[User reply via Inbox] "+req.Text)
 	}

@@ -200,3 +200,37 @@ func TestChatLastUsagePersists(t *testing.T) {
 		t.Fatalf("UpdateChatLastUsage for another owner succeeded, want ErrNotFound")
 	}
 }
+
+func TestListFavoritesBatch(t *testing.T) {
+	s := newProjectsTestStore(t)
+	const alice = "alicetestuser01"
+	s.createTestUser(t, alice, "alice@test.local")
+
+	chatA := createTestChat(t, s, alice, "A")
+	chatB := createTestChat(t, s, alice, "B")
+	fav := msgOf("m-fav", "assistant", "favorite text")
+	fav["votes"] = []any{map[string]any{"isUpvoted": true}}
+	plain := msgOf("m-plain", "assistant", "plain text")
+	for chatID, msgs := range map[string][]map[string]any{
+		chatA.ID: {plain, fav},
+		chatB.ID: {msgOf("m-b", "user", "other chat")},
+	} {
+		for _, m := range msgs {
+			if err := s.UpsertChatMessage(chatID, m); err != nil {
+				t.Fatalf("upsert %s: %v", chatID, err)
+			}
+		}
+	}
+
+	favorites, err := s.ListFavorites(alice)
+	if err != nil {
+		t.Fatalf("ListFavorites: %v", err)
+	}
+	if len(favorites) != 1 {
+		t.Fatalf("favorites = %v, want exactly the upvoted message", favorites)
+	}
+	got := favorites[0]
+	if got.ChatID != chatA.ID || got.MessageID != "m-fav" || got.MessagePreview != "favorite text" {
+		t.Fatalf("favorite = %+v, want chat A / m-fav / preview", got)
+	}
+}

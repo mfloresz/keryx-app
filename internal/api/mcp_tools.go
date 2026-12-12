@@ -13,7 +13,7 @@ import (
 	"keryx-server/internal/store"
 )
 
-// MCP integration: per-user servers (store.McpServers) are discovered per
+// MCP integration: per-user servers (store.MCPServers) are discovered per
 // run and their tools are exposed to the model under sanitized names
 // (mcp_<server>_<tool>). Discovery is cached per user for a few minutes;
 // cache invalidation happens on every CRUD/OAuth change of that user.
@@ -57,21 +57,22 @@ func mcpMetaMap(refs map[string]mcpToolRef, toolName string) map[string]string {
 	return meta
 }
 
-// mergeMcpMeta adds the MCP display metadata for toolName to a broadcast
+// mergeMCPMeta adds the MCP display metadata for toolName to a broadcast
 // extra map, in place. Non-MCP tools pass through untouched.
-func mergeMcpMeta(extra map[string]string, refs map[string]mcpToolRef, toolName string) map[string]string {
+func mergeMCPMeta(extra map[string]string, refs map[string]mcpToolRef, toolName string) map[string]string {
 	for k, v := range mcpMetaMap(refs, toolName) {
 		extra[k] = v
 	}
 	return extra
 }
 
-// sanitizeMcpToolName builds a provider-safe tool name from a server name
+var mcpToolNameUnsafeChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
+
+// sanitizeMCPToolName builds a provider-safe tool name from a server name
 // and a remote tool name: [A-Za-z0-9_-], at most 64 chars (OpenAI limit).
-func sanitizeMcpToolName(server, tool string) string {
+func sanitizeMCPToolName(server, tool string) string {
 	raw := "mcp_" + server + "_" + tool
-	re := regexp.MustCompile(`[^A-Za-z0-9_-]`)
-	name := re.ReplaceAllString(raw, "_")
+	name := mcpToolNameUnsafeChars.ReplaceAllString(raw, "_")
 	if len(name) > 64 {
 		name = name[:64]
 	}
@@ -81,19 +82,19 @@ func sanitizeMcpToolName(server, tool string) string {
 // mcpClientConfig builds the transport config for a registered server:
 // streamable HTTP (URL + headers, plus the OAuth handler when the server
 // uses OAuth auth) or a local stdio command.
-func (s *Server) mcpClientConfig(srv store.McpServer) mcp.Config {
-	if store.McpTransportOf(srv.Transport) == store.McpTransportStdio {
+func (s *Server) mcpClientConfig(srv store.MCPServer) mcp.Config {
+	if store.MCPTransportOf(srv.Transport) == store.MCPTransportStdio {
 		return mcp.Config{Command: srv.Command, Args: srv.Args, Env: srv.Env}
 	}
 	cfg := mcp.Config{URL: srv.URL, Headers: srv.Headers}
-	if store.McpAuthOf(srv.Auth) == store.McpAuthOAuth {
+	if store.MCPAuthOf(srv.Auth) == store.MCPAuthOAuth {
 		cfg.OAuthHandler = s.mcpOAuthHandler(srv, s.mcpOAuthRedirectURLFor(srv))
 	}
 	return cfg
 }
 
 // mcpClientFor returns the cached client for a server (created on miss).
-func (s *Server) mcpClientFor(srv store.McpServer) *mcp.Client {
+func (s *Server) mcpClientFor(srv store.MCPServer) *mcp.Client {
 	s.mcpMu.Lock()
 	defer s.mcpMu.Unlock()
 	if s.mcpClients == nil {
@@ -114,10 +115,10 @@ type mcpUserCache struct {
 	expiry time.Time
 }
 
-// invalidateMcpCacheForUser drops one user's discovery cache and, when a
+// invalidateMCPCacheForUser drops one user's discovery cache and, when a
 // server is given, its cached client (closed so stdio child processes do
 // not outlive their configuration). Other users are untouched.
-func (s *Server) invalidateMcpCacheForUser(ownerID, serverID string) {
+func (s *Server) invalidateMCPCacheForUser(ownerID, serverID string) {
 	s.mcpMu.Lock()
 	if s.mcpCaches != nil {
 		delete(s.mcpCaches, ownerID)
@@ -131,20 +132,20 @@ func (s *Server) invalidateMcpCacheForUser(ownerID, serverID string) {
 	}
 	s.mcpMu.Unlock()
 	if client != nil {
-		_ = client.Close()
+		_ = client.Close() // best-effort eviction close
 	}
 }
 
-// invalidateMcpCache drops every user's clients and discovery caches
+// invalidateMCPCache drops every user's clients and discovery caches
 // (tests and shutdown-style resets).
-func (s *Server) invalidateMcpCache() {
+func (s *Server) invalidateMCPCache() {
 	s.mcpMu.Lock()
 	clients := s.mcpClients
 	s.mcpClients = nil
 	s.mcpCaches = nil
 	s.mcpMu.Unlock()
 	for _, c := range clients {
-		_ = c.Close()
+		_ = c.Close() // best-effort eviction close
 	}
 }
 
@@ -168,11 +169,11 @@ func (s *Server) mcpToolSet(ctx context.Context, ownerID string, includeDestruct
 	if cached := s.mcpCaches[ownerID]; cached != nil && now.Before(cached.expiry) {
 		defs, refs := cached.defs, cached.refs
 		s.mcpMu.Unlock()
-		return filterMcpDefs(defs, refs, includeDestructive, onlyServerIDs)
+		return filterMCPDefs(defs, refs, includeDestructive, onlyServerIDs)
 	}
 	s.mcpMu.Unlock()
 
-	servers, err := s.Store.ListEnabledMcpServersForUser(ownerID)
+	servers, err := s.Store.ListEnabledMCPServersForUser(ownerID)
 	if err != nil {
 		return nil, nil
 	}
@@ -195,7 +196,7 @@ func (s *Server) mcpToolSet(ctx context.Context, ownerID string, includeDestruct
 			if disabled[t.Name] {
 				continue // admin opted this tool out: the model never sees it
 			}
-			name := sanitizeMcpToolName(srv.Name, t.Name)
+			name := sanitizeMCPToolName(srv.Name, t.Name)
 			base := name
 			for i := 2; used[name]; i++ {
 				suffix := fmt.Sprintf("_%d", i)
@@ -230,14 +231,14 @@ func (s *Server) mcpToolSet(ctx context.Context, ownerID string, includeDestruct
 	}
 	s.mcpCaches[ownerID] = &mcpUserCache{defs: defs, refs: refs, expiry: now.Add(mcpDiscoveryTTL)}
 	s.mcpMu.Unlock()
-	return filterMcpDefs(defs, refs, includeDestructive, onlyServerIDs)
+	return filterMCPDefs(defs, refs, includeDestructive, onlyServerIDs)
 }
 
-// filterMcpDefs applies the per-run scoping to a full discovery snapshot:
+// filterMCPDefs applies the per-run scoping to a full discovery snapshot:
 // first the server allowlist (onlyServerIDs; nil = all servers), then the
 // destructive-tool opt-out. The returned refs are narrowed to the allowed
 // servers so dispatch/approval can never reach an unrequested server.
-func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, includeDestructive bool, onlyServerIDs []string) ([]ai.ToolDefinition, map[string]mcpToolRef) {
+func filterMCPDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, includeDestructive bool, onlyServerIDs []string) ([]ai.ToolDefinition, map[string]mcpToolRef) {
 	if onlyServerIDs != nil {
 		allowed := make(map[string]bool, len(onlyServerIDs))
 		for _, id := range onlyServerIDs {
@@ -260,31 +261,39 @@ func filterMcpDefs(defs []ai.ToolDefinition, refs map[string]mcpToolRef, include
 	if includeDestructive {
 		return defs, refs
 	}
+	// Exclude destructive tools from BOTH the definitions offered to the
+	// model and the refs dispatch resolves against: filtering only the
+	// visible list would leave a guessed tool name dispatchable.
 	out := make([]ai.ToolDefinition, 0, len(defs))
+	keptRefs := make(map[string]mcpToolRef, len(refs))
 	for _, d := range defs {
-		if ref, ok := refs[d.Name]; ok && ref.destructive {
+		ref, ok := refs[d.Name]
+		if ok && ref.destructive {
 			continue
 		}
 		out = append(out, d)
+		if ok {
+			keptRefs[d.Name] = ref
+		}
 	}
-	return out, refs
+	return out, keptRefs
 }
 
-// agentMcpScope computes the onlyServerIDs for a run: without an agent
+// agentMCPScope computes the onlyServerIDs for a run: without an agent
 // MCP restriction the incoming scope is kept (chat pins, or nil=all in
 // work runs); with a restriction, work runs (pins==nil) get the agent's
 // allowlist and chats get pin ∩ allowlist.
-func agentMcpScope(ag *store.Agent, pins []string) []string {
-	if ag == nil || !ag.McpRestricted {
+func agentMCPScope(ag *store.Agent, pins []string) []string {
+	if ag == nil || !ag.MCPRestricted {
 		return pins
 	}
 	if pins == nil {
-		out := make([]string, len(ag.McpServerIDs))
-		copy(out, ag.McpServerIDs)
+		out := make([]string, len(ag.MCPServerIDs))
+		copy(out, ag.MCPServerIDs)
 		return out
 	}
-	allowed := make(map[string]bool, len(ag.McpServerIDs))
-	for _, id := range ag.McpServerIDs {
+	allowed := make(map[string]bool, len(ag.MCPServerIDs))
+	for _, id := range ag.MCPServerIDs {
 		allowed[id] = true
 	}
 	out := []string{}
@@ -296,11 +305,11 @@ func agentMcpScope(ag *store.Agent, pins []string) []string {
 	return out
 }
 
-// isDestructiveMcpTool reports whether an exposed MCP tool is destructive
+// isDestructiveMCPTool reports whether an exposed MCP tool is destructive
 // (requires approval), resolved against the refs of one specific run —
 // never against a shared registry, so one user's tools can neither dispatch
 // nor demand approval inside another user's run.
-func isDestructiveMcpTool(refs map[string]mcpToolRef, name string) bool {
+func isDestructiveMCPTool(refs map[string]mcpToolRef, name string) bool {
 	ref, ok := refs[name]
 	return ok && ref.destructive
 }
@@ -350,14 +359,14 @@ func stripTimelineLabel(input json.RawMessage) json.RawMessage {
 	return out
 }
 
-// buildMcpSystemPrompt returns the prompt section advertising the
+// buildMCPSystemPrompt returns the prompt section advertising the
 // conventions for MCP tools in this run. The critical case is asynchronous
 // generation/editing tools (image/video generation services): they return a
 // job handle in a queued/scheduled/running state and only produce the final
 // asset later. Without this instruction models tend to end their turn
 // announcing "generation started", forcing the user to prod again; the
 // section makes waiting-for-completion part of the same turn.
-func buildMcpSystemPrompt() string {
+func buildMCPSystemPrompt() string {
 	return "\n\n### MCP tools\n" +
 		"Some MCP tools start asynchronous jobs (image/video generation and editing): calling one may return a job id with a status such as scheduled, queued, pending or running instead of the finished result. That is an intermediate state, never a final answer:\n" +
 		"- Poll the server's status/result tool with that job id, a few seconds apart, within this same turn until the job reaches a terminal state (completed/succeeded or failed). Generation can take a couple of minutes; keep polling for dozens of checks if needed instead of ending your turn.\n" +
@@ -379,7 +388,7 @@ func (s *Server) mcpServerInstructionsSection(ownerID string, refs map[string]mc
 	for _, ref := range refs {
 		used[ref.serverName] = true
 	}
-	servers, err := s.Store.ListEnabledMcpServersForUser(ownerID)
+	servers, err := s.Store.ListEnabledMCPServersForUser(ownerID)
 	if err != nil {
 		return ""
 	}
@@ -399,10 +408,10 @@ func (s *Server) mcpServerInstructionsSection(ownerID string, refs map[string]mc
 	return b.String()
 }
 
-// execMcpTool calls the remote MCP tool behind an exposed name. Image URLs
+// execMCPTool calls the remote MCP tool behind an exposed name. Image URLs
 // in the result are persisted as chat attachments first (see mcp_images.go)
 // so the model embeds durable internal URLs instead of expiring remote ones.
-func (s *Server) execMcpTool(ctx context.Context, p *chatRunParams, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
+func (s *Server) execMCPTool(ctx context.Context, p *chatRunParams, refs map[string]mcpToolRef, toolName string, input json.RawMessage) (string, error) {
 	// Only the run's own refs dispatch: a tool from another user's server
 	// (same exposed name) must never execute here.
 	ref, ok := refs[toolName]
@@ -413,6 +422,6 @@ func (s *Server) execMcpTool(ctx context.Context, p *chatRunParams, refs map[str
 	if err != nil {
 		return fmt.Sprintf("MCP tool %s failed: %v", toolName, err), nil
 	}
-	text = s.persistMcpImages(ctx, p.chatID, p.userID, text)
+	text = s.persistMCPImages(ctx, p.chatID, p.userID, text)
 	return ai.TruncateText(text, 60_000), nil
 }

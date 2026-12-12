@@ -227,7 +227,7 @@ func filterConsultTools(defs []ai.ToolDefinition) []ai.ToolDefinition {
 		"wait_until": true, "cancel_wait": true, "memory_log": true,
 		"propose_team_memory": true,
 	}
-	out := defs[:0]
+	out := make([]ai.ToolDefinition, 0, len(defs))
 	for _, d := range defs {
 		if !blocked[d.Name] {
 			out = append(out, d)
@@ -253,9 +253,7 @@ func (s *Server) execDelegateTool(ctx context.Context, p *chatRunParams, input j
 	if params.AgentID == "" || params.Task == "" {
 		return "delegate: agent_id and task are required", nil
 	}
-	if len(params.Task) > 8000 {
-		params.Task = params.Task[:8000]
-	}
+	params.Task = truncateRunes(params.Task, 8000)
 	child, err := s.Store.GetAgentForStream(params.AgentID, p.userID)
 	if err != nil {
 		return fmt.Sprintf("delegate: agent %q is not available to you", params.AgentID), nil
@@ -306,11 +304,19 @@ func (s *Server) execDelegateTool(ctx context.Context, p *chatRunParams, input j
 // instead of being lost. Returns false when no wake was possible —
 // callers that need a visible trace persist their own notice line.
 func (s *Server) wakeChatWithTaskPrompt(ownerID, chatID, agentID, prompt string) bool {
-	s.wakeMu.Lock()
-	defer s.wakeMu.Unlock()
+	// Per-chat lock (not a global wake mutex): the steer-vs-follow-up
+	// decision only needs serialization within this chat, so wakes for
+	// different chats no longer block each other behind DB I/O.
+	unlock := s.lockChat(chatID)
+	defer unlock()
 	if active := s.activeStreams.get(chatID); active != nil && !active.isDone() {
-		s.queueSteer(chatID, prompt)
-		return true
+		if s.queueSteer(chatID, prompt) {
+			return true
+		}
+		// Queue full: do NOT fall through to a follow-up task — starting
+		// one registers a new stream that supersedes/cancels this run.
+		slog.Warn("wake: steering queue full, prompt not delivered", "chat", chatID)
+		return false
 	}
 	if agentID == "" {
 		return false
@@ -345,7 +351,7 @@ func (s *Server) wakeChatWithTaskPrompt(ownerID, chatID, agentID, prompt string)
 		OriginChannel: "system",
 	}, ownerID)
 	if tErr != nil {
-		slog.Warn("failed to enqueue wake follow-up", "chat", chatID, "error", tErr)
+		slog.Warn("failed to enqueue wake follow-up", "chat", chatID, "err", tErr)
 		return false
 	}
 	s.enqueueTask(follow.ID)
@@ -359,15 +365,20 @@ func (s *Server) wakeChatWithTaskPrompt(ownerID, chatID, agentID, prompt string)
 // Reserved for messages that ARE the user's own words (Inbox replies);
 // system-generated wakes use wakeChatWithTaskPrompt instead.
 func (s *Server) wakeChatWithMessage(ownerID, chatID, agentID, msg string) bool {
-	s.wakeMu.Lock()
-	defer s.wakeMu.Unlock()
+	unlock := s.lockChat(chatID)
+	defer unlock()
 	if _, pErr := s.persistTaskUserMessage(chatID, msg); pErr != nil {
-		slog.Warn("failed to post message to chat", "chat", chatID, "error", pErr)
+		slog.Warn("failed to post message to chat", "chat", chatID, "err", pErr)
 		return false
 	}
 	if active := s.activeStreams.get(chatID); active != nil && !active.isDone() {
-		s.queueSteer(chatID, msg)
-		return true
+		if s.queueSteer(chatID, msg) {
+			return true
+		}
+		// Queue full: the message is already persisted and rides the next
+		// turn; a follow-up task would cancel the active run instead.
+		slog.Warn("wake: steering queue full, message saved for next turn", "chat", chatID)
+		return false
 	}
 	if agentID == "" {
 		return false
@@ -396,7 +407,7 @@ func (s *Server) wakeChatWithMessage(ownerID, chatID, agentID, msg string) bool 
 		ProjectID:  projectID,
 	}, ownerID)
 	if tErr != nil {
-		slog.Warn("failed to enqueue wake follow-up", "chat", chatID, "error", tErr)
+		slog.Warn("failed to enqueue wake follow-up", "chat", chatID, "err", tErr)
 		return false
 	}
 	s.enqueueTask(follow.ID)
@@ -428,20 +439,26 @@ func (s *Server) wakeParentAfterDelegated(task store.AgentTask, childName, statu
 	// Serialize the steer-vs-follow-up decision with follow-up creation so
 	// two settlements finishing together cannot both spawn a follow-up, and
 	// a settlement cannot slip between the active-stream check and enqueue.
-	s.wakeMu.Lock()
-	defer s.wakeMu.Unlock()
+	// Per-chat lock: settlements for different parents proceed in parallel.
+	unlock := s.lockChat(parentChatID)
+	defer unlock()
 
 	visibleFallback := func() bool {
 		if _, pErr := s.persistAssistantTextMessage(parentChatID, msg); pErr != nil {
-			slog.Warn("failed to post delegated result to parent chat", "task", task.ID, "error", pErr)
+			slog.Warn("failed to post delegated result to parent chat", "task", task.ID, "err", pErr)
 		}
 		return false
 	}
 
 	if active := s.activeStreams.get(parentChatID); active != nil && !active.isDone() {
-		s.queueSteer(parentChatID, msg)
-		slog.Info("delegated result steered into active parent run", "task", task.ID, "parentChat", parentChatID)
-		return true
+		if s.queueSteer(parentChatID, msg) {
+			slog.Info("delegated result steered into active parent run", "task", task.ID, "parent_chat", parentChatID)
+			return true
+		}
+		// Queue full: a follow-up task would cancel the active parent run.
+		// Persist the settlement visibly instead of losing it.
+		slog.Warn("delegated settlement: steering queue full, persisting visibly", "task", task.ID, "parent_chat", parentChatID)
+		return visibleFallback()
 	}
 
 	parentChat, err := s.Store.GetChat(parentChatID, task.OwnerID)
@@ -450,7 +467,7 @@ func (s *Server) wakeParentAfterDelegated(task store.AgentTask, childName, statu
 	}
 	parentAg, err := s.Store.GetAgentForStream(parentChat.AgentID, task.OwnerID)
 	if err != nil {
-		slog.Warn("delegated settlement: parent agent unavailable, no wake-up", "task", task.ID, "error", err)
+		slog.Warn("delegated settlement: parent agent unavailable, no wake-up", "task", task.ID, "err", err)
 		return visibleFallback()
 	}
 	if s.dailyQuotaExceeded(task.OwnerID) {
@@ -458,7 +475,7 @@ func (s *Server) wakeParentAfterDelegated(task store.AgentTask, childName, statu
 	}
 	if pending, pErr := s.Store.FindPendingFollowupTask(task.OwnerID, parentChatID); pErr == nil && pending != nil {
 		if aErr := s.Store.AppendTaskPrompt(pending.ID, msg); aErr == nil {
-			slog.Info("delegated result coalesced into pending follow-up", "task", task.ID, "parentChat", parentChatID)
+			slog.Info("delegated result coalesced into pending follow-up", "task", task.ID, "parent_chat", parentChatID)
 			return true
 		}
 		// Follow-up started between find and append: fall through and
@@ -479,12 +496,12 @@ func (s *Server) wakeParentAfterDelegated(task store.AgentTask, childName, statu
 		OriginChannel: task.OriginChannel,
 	}, task.OwnerID)
 	if tErr != nil {
-		slog.Warn("delegated settlement: failed to create follow-up task", "task", task.ID, "error", tErr)
+		slog.Warn("delegated settlement: failed to create follow-up task", "task", task.ID, "err", tErr)
 		return visibleFallback()
 	}
 	// Deliberately no linkChatTask: the follow-up lives in the parent chat,
 	// whose task_id (if any) belongs to the parent's own task.
 	s.enqueueTask(follow.ID)
-	slog.Info("delegated result follow-up enqueued", "task", task.ID, "followup", follow.ID, "parentChat", parentChatID)
+	slog.Info("delegated result follow-up enqueued", "task", task.ID, "followup", follow.ID, "parent_chat", parentChatID)
 	return true
 }

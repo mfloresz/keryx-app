@@ -133,9 +133,7 @@ func buildSummarizePrompt(prevSummary string, msgs []map[string]any) string {
 		if strings.TrimSpace(text) == "" {
 			continue
 		}
-		if len(text) > maxSummarizedMessageChars {
-			text = text[:maxSummarizedMessageChars]
-		}
+		text = truncateRunes(text, maxSummarizedMessageChars)
 		fmt.Fprintf(&b, "\n[%s]: %s\n", role, text)
 	}
 	return b.String()
@@ -155,20 +153,21 @@ func (s *Server) maybeSummarizeAsync(chatID, userID string, provider ai.Provider
 		contextBudget = ai.DefaultContextBudgetChars
 	}
 	summaryBudget := contextBudget / 2
+	if ai.EstimateChars(fullMessages) <= summaryBudget {
+		return
+	}
 	go func() {
-		if ai.EstimateChars(fullMessages) <= summaryBudget {
-			return
-		}
-
 		unlock := s.lockChat(chatID)
 		chat, err := s.Store.GetChat(chatID, userID)
 		unlock()
 		if err != nil {
+			slog.Warn("summarization: failed to load chat", "err", err, "chat", chatID)
 			return
 		}
 
 		msgs, err := s.Store.ChatMessages(chatID)
 		if err != nil {
+			slog.Warn("summarization: failed to load messages", "err", err, "chat", chatID)
 			return
 		}
 		toSummarize, _ := summarizeWindow(msgs, chat.SummaryThrough, summaryBudget)
@@ -188,11 +187,12 @@ func (s *Server) maybeSummarizeAsync(chatID, userID string, provider ai.Provider
 			Messages: []ai.ChatMessage{{Role: "user", Content: buildSummarizePrompt(chat.Summary, toSummarize)}},
 		})
 		if err != nil {
-			slog.Warn("conversation summarization failed", "error", err, "chat", chatID)
+			slog.Warn("conversation summarization failed", "err", err, "chat", chatID)
 			return
 		}
 		summary = strings.TrimSpace(summary)
 		if summary == "" {
+			slog.Warn("summarization: provider returned an empty summary", "chat", chatID)
 			return
 		}
 
@@ -200,12 +200,13 @@ func (s *Server) maybeSummarizeAsync(chatID, userID string, provider ai.Provider
 		defer unlock()
 		chat, err = s.Store.GetChat(chatID, userID)
 		if err != nil {
+			slog.Warn("summarization: failed to reload chat", "err", err, "chat", chatID)
 			return
 		}
 		chat.Summary = summary
 		chat.SummaryThrough, _ = toSummarize[len(toSummarize)-1]["id"].(string)
 		if _, err := s.Store.SaveChat(chat, userID); err != nil {
-			slog.Warn("failed to persist conversation summary", "error", err, "chat", chatID)
+			slog.Warn("failed to persist conversation summary", "err", err, "chat", chatID)
 		}
 	}()
 }
@@ -273,12 +274,12 @@ func (s *Server) maybeConsolidateAsync(chatID, userID string, provider ai.Provid
 			Messages: []ai.ChatMessage{{Role: "user", Content: strings.Join(parts, "\n")}},
 		})
 		if err != nil {
-			slog.Warn("memory consolidation failed", "error", err, "chat", chatID)
+			slog.Warn("memory consolidation failed", "err", err, "chat", chatID)
 			return
 		}
 		for _, content := range parseConsolidatedFacts(out) {
 			if _, _, cerr := s.Store.CreateMemoryProposal(userID, content, chatID, agentID); cerr != nil {
-				slog.Warn("failed to record memory proposal", "error", cerr, "chat", chatID)
+				slog.Warn("failed to record memory proposal", "err", cerr, "chat", chatID)
 			}
 		}
 	}()

@@ -1,3 +1,5 @@
+// Package secure provides AES-256-GCM encryption for secrets
+// persisted in the store (provider API keys, MCP OAuth state).
 package secure
 
 import (
@@ -7,13 +9,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 const cipherVersion = "v1"
 
+// Encryptor encrypts and decrypts secrets with AES-256-GCM.
 type Encryptor struct {
 	key []byte
 }
@@ -105,8 +110,26 @@ func resolveKey(envValue, keyPath string) ([]byte, error) {
 	if err := os.MkdirAll(filepath.Dir(keyPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create key dir: %w", err)
 	}
-	if content, err := os.ReadFile(keyPath); err == nil {
-		key, err := decodeKey(strings.TrimSpace(string(content)))
+	// Open (creating if needed) and hold an exclusive flock for the whole
+	// read-or-generate sequence: concurrent first boots serialize here, so
+	// nobody reads the file half-written and nobody generates a competing
+	// key. This replaces the create-then-write O_EXCL pattern, whose crash
+	// window left a permanently empty key file.
+	f, err := os.OpenFile(keyPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open app key: %w", err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("lock app key: %w", err)
+	}
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+	content, err := io.ReadAll(f)
+	if err != nil {
+		return nil, fmt.Errorf("read app key: %w", err)
+	}
+	if trimmed := strings.TrimSpace(string(content)); trimmed != "" {
+		key, err := decodeKey(trimmed)
 		if err != nil {
 			return nil, fmt.Errorf("decode local app key: %w", err)
 		}
@@ -115,13 +138,18 @@ func resolveKey(envValue, keyPath string) ([]byte, error) {
 		}
 		return key, nil
 	}
+	// Empty (fresh file, or one left by a crash before any write): generate.
+	// Nothing can have been encrypted with a key that was never persisted,
+	// so generating now cannot orphan existing data.
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("generate app key: %w", err)
 	}
-	encoded := base64.StdEncoding.EncodeToString(key)
-	if err := os.WriteFile(keyPath, []byte(encoded), 0o600); err != nil {
+	if _, err := f.WriteString(base64.StdEncoding.EncodeToString(key)); err != nil {
 		return nil, fmt.Errorf("write app key: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return nil, fmt.Errorf("sync app key: %w", err)
 	}
 	return key, nil
 }

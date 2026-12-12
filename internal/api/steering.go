@@ -10,13 +10,24 @@ import (
 // (rakazo-style steering), instead of cancelling the run. The message is
 // also persisted immediately, so it is part of the transcript on reload.
 
-func (s *Server) queueSteer(chatID, text string) {
+// maxSteerQueuePerChat bounds queued steering messages per chat so a
+// runaway client cannot grow process memory with messages nobody drains.
+const maxSteerQueuePerChat = 20
+
+// queueSteer appends text to the chat's steering queue, reporting false
+// when the queue is already full (the caller should fall back to a
+// durable follow-up instead of claiming the wake landed).
+func (s *Server) queueSteer(chatID, text string) bool {
 	s.steerMu.Lock()
 	defer s.steerMu.Unlock()
 	if s.steerQueues == nil {
 		s.steerQueues = make(map[string][]string)
 	}
+	if len(s.steerQueues[chatID]) >= maxSteerQueuePerChat {
+		return false
+	}
 	s.steerQueues[chatID] = append(s.steerQueues[chatID], text)
+	return true
 }
 
 func (s *Server) drainSteer(chatID string) []string {
@@ -51,7 +62,16 @@ func (s *Server) handleSteerChat(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, "Failed to persist steering message", err)
 		return
 	}
-	s.queueSteer(chatID, req.Text)
-	active := s.activeStreams.get(chatID) != nil
-	jsonResponse(w, map[string]any{"ok": true, "active": active}, http.StatusOK)
+	// Only queue when a run is actually streaming (not done) to drain it;
+	// without one the persisted message simply rides the next turn's
+	// history. A full queue is NOT an error after the persist above: the
+	// message is saved either way, so report success (queued=false) rather
+	// than training the user to re-send and duplicate the message.
+	stream := s.activeStreams.get(chatID)
+	active := stream != nil && !stream.isDone()
+	queued := false
+	if active {
+		queued = s.queueSteer(chatID, req.Text)
+	}
+	jsonResponse(w, map[string]any{"ok": true, "active": active, "queued": queued}, http.StatusOK)
 }

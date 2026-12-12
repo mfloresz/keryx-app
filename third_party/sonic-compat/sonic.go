@@ -22,23 +22,23 @@ import (
 )
 
 // Marshal returns the JSON encoding of val.
-func Marshal(val interface{}) ([]byte, error) {
+func Marshal(val any) ([]byte, error) {
 	return json.Marshal(val)
 }
 
 // MarshalIndent is like Marshal but indents the output.
-func MarshalIndent(val interface{}, prefix, indent string) ([]byte, error) {
+func MarshalIndent(val any, prefix, indent string) ([]byte, error) {
 	return json.MarshalIndent(val, prefix, indent)
 }
 
 // Unmarshal parses the JSON-encoded data and stores the result in the value
 // pointed to by val.
-func Unmarshal(data []byte, val interface{}) error {
+func Unmarshal(data []byte, val any) error {
 	return json.Unmarshal(data, val)
 }
 
 // MarshalString returns the JSON encoding of val as a string.
-func MarshalString(val interface{}) (string, error) {
+func MarshalString(val any) (string, error) {
 	b, err := json.Marshal(val)
 	if err != nil {
 		return "", err
@@ -48,7 +48,7 @@ func MarshalString(val interface{}) (string, error) {
 
 // UnmarshalString parses the JSON-encoded data and stores the result in the
 // value pointed to by val.
-func UnmarshalString(data string, val interface{}) error {
+func UnmarshalString(data string, val any) error {
 	return json.Unmarshal([]byte(data), val)
 }
 
@@ -74,17 +74,17 @@ func (n *Node) MarshalJSON() ([]byte, error) {
 // key order is not preserved); numbers are kept exact via json.Number. Good
 // enough for extracting fields from LLM JSON output; upgrade path is a
 // token-based raw-slice extractor if exact bytes are ever needed.
-func GetFromString(data string, path ...interface{}) (*Node, error) {
+func GetFromString(data string, path ...any) (*Node, error) {
 	dec := json.NewDecoder(strings.NewReader(data))
 	dec.UseNumber()
-	var cur interface{}
+	var cur any
 	if err := dec.Decode(&cur); err != nil {
 		return nil, err
 	}
 	for _, p := range path {
 		switch k := p.(type) {
 		case string:
-			m, ok := cur.(map[string]interface{})
+			m, ok := cur.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("GetFromString: cannot get key %q of a non-object", k)
 			}
@@ -92,7 +92,7 @@ func GetFromString(data string, path ...interface{}) (*Node, error) {
 				return nil, fmt.Errorf("GetFromString: key %q not found", k)
 			}
 		case int:
-			arr, ok := cur.([]interface{})
+			arr, ok := cur.([]any)
 			if !ok {
 				return nil, fmt.Errorf("GetFromString: cannot index a non-array with %d", k)
 			}

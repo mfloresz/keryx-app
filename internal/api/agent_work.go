@@ -141,9 +141,9 @@ func (s *Server) executeWorkRun(ctx context.Context, w workRun) (ai.ChatStreamRe
 	includeDestructive := w.interactive && mode != "auto"
 	// Agent/automation work has no composer selection: nil keeps every
 	// enabled server (the agent's own configuration is its opt-in).
-	mcpDefs, mcpRefs := s.mcpToolSet(ctx, w.ownerID, includeDestructive, agentMcpScope(ag, nil))
+	mcpDefs, mcpRefs := s.mcpToolSet(ctx, w.ownerID, includeDestructive, agentMCPScope(ag, nil))
 	if len(mcpDefs) > 0 {
-		systemPrompt += buildMcpSystemPrompt()
+		systemPrompt += buildMCPSystemPrompt()
 		systemPrompt += s.mcpServerInstructionsSection(w.ownerID, mcpRefs)
 	}
 	budget := contextBudgetFor(modelID)
@@ -316,12 +316,12 @@ func (s *Server) persistAssistantTextMessage(chatID, text string) (string, error
 func (s *Server) linkChatTask(chatID, ownerID, taskID string) {
 	chat, err := s.Store.GetChat(chatID, ownerID)
 	if err != nil {
-		slog.Warn("link chat task: failed to load chat", "error", err, "chat", chatID, "task", taskID)
+		slog.Warn("link chat task: failed to load chat", "err", err, "chat", chatID, "task", taskID)
 		return
 	}
 	chat.TaskID = taskID
 	if _, err := s.Store.SaveChat(chat, ownerID); err != nil {
-		slog.Warn("link chat task: failed to save chat", "error", err, "chat", chatID, "task", taskID)
+		slog.Warn("link chat task: failed to save chat", "err", err, "chat", chatID, "task", taskID)
 	}
 }
 

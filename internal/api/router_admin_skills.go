@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -170,7 +170,7 @@ func (s *Server) handleListSkillsCatalog(w http.ResponseWriter, r *http.Request)
 				ci.AgentName = ag.Name
 			}
 		}
-		if item.Mine || s.isRequestAdmin(r) {
+		if item.Mine || (s.isRequestAdmin(r) && item.Shared) {
 			ci.Instructions = item.Instructions
 		}
 		out = append(out, ci)
@@ -629,9 +629,13 @@ func (s *Server) handleImportSkillURL(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, fmt.Sprintf("Fetch failed with HTTP %d", resp.StatusCode), http.StatusBadGateway)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 512_000))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512_001))
 	if err != nil {
 		internalError(w, r, "Failed to read fetched skill", err)
+		return
+	}
+	if len(body) > 512_000 {
+		errorResponse(w, "SKILL.md too large (max 512000 bytes)", http.StatusRequestEntityTooLarge)
 		return
 	}
 	fm, instructions, perr := parseSkillMarkdown(string(body))
@@ -751,7 +755,7 @@ func normalizeSkillBundle(entries []skillBundleFile) (skillFrontmatter, string, 
 	if len(files) > skillBundleMaxFiles {
 		return skillFrontmatter{}, "", nil, fmt.Errorf("bundle has too many files (max %d)", skillBundleMaxFiles)
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	slices.SortFunc(files, func(a, b skillBundleFile) int { return strings.Compare(a.Path, b.Path) })
 
 	fm, instructions, err := parseSkillMarkdown(skillContent)
 	if err != nil {
@@ -913,7 +917,9 @@ func (s *Server) handleImportSkillBundle(w http.ResponseWriter, r *http.Request)
 	for _, f := range files {
 		if _, err := s.Store.UpsertSkillFile(skill.ID, f.Path, f.Content); err != nil {
 			// Roll back so a rejected bundle leaves no half-imported skill.
-			_ = s.Store.DeleteSkill(skill.ID)
+			if derr := s.Store.DeleteSkill(skill.ID); derr != nil {
+				slog.Warn("skill bundle import: rollback delete failed", "skill", skill.ID, "err", derr)
+			}
 			if errors.Is(err, store.ErrInvalid) {
 				errorResponse(w, fmt.Sprintf("Invalid bundled file %q", f.Path), http.StatusBadRequest)
 				return

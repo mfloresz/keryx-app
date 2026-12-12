@@ -84,7 +84,7 @@ const approvalTimeout = 5 * time.Minute
 // POST /api/chats/{id}/tool-approval.
 func (s *Server) toolApprovalHook(chatID string, active *activeStream, mcpRefs map[string]mcpToolRef) ai.ToolApprovalFunc {
 	return func(ctx context.Context, toolCallID, toolName, input string) (bool, string) {
-		if !toolsRequiringApproval[toolName] && !isDestructiveMcpTool(mcpRefs, toolName) {
+		if !toolsRequiringApproval[toolName] && !isDestructiveMCPTool(mcpRefs, toolName) {
 			return true, ""
 		}
 
@@ -98,7 +98,7 @@ func (s *Server) toolApprovalHook(chatID string, active *activeStream, mcpRefs m
 		// a late answer cannot revive a finished stream.
 		defer s.toolApprovals.remove(approvalID)
 
-		extra := mergeMcpMeta(map[string]string{
+		extra := mergeMCPMeta(map[string]string{
 			"approvalId": approvalID,
 			"toolCallId": toolCallID,
 			"name":       toolName,
@@ -137,6 +137,7 @@ func approvalReason(toolName, input string) string {
 		OldString string `json:"old_string"`
 		NewString string `json:"new_string"`
 	}
+	// Best-effort: unparseable input falls back to the generic reason.
 	_ = json.Unmarshal([]byte(input), &args)
 
 	switch toolName {
@@ -193,10 +194,15 @@ func (s *Server) handleToolApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.toolApprovals.resolve(req.ApprovalID, approvalDecision{
+	if !s.toolApprovals.resolve(req.ApprovalID, approvalDecision{
 		Approved: req.Approved,
 		Reason:   strings.TrimSpace(req.Reason),
-	})
+	}) {
+		// Lost the race with a concurrent answer (get above succeeded,
+		// but the pending entry is gone or already delivered).
+		errorResponse(w, "Approval already answered", http.StatusConflict)
+		return
+	}
 
 	jsonResponse(w, map[string]any{
 		"approvalId": req.ApprovalID,

@@ -1,3 +1,6 @@
+// Package config loads server configuration from flags and the
+// environment: listen address, data dir, provider keys, prompts and
+// the app encryption key.
 package config
 
 import (
@@ -8,10 +11,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"keryx-server/internal/secure"
 )
 
+// Config holds the server's runtime configuration (flags + environment).
 type Config struct {
 	Addr      string
 	Port      string
@@ -60,15 +65,34 @@ type Config struct {
 	TitleGenerationSystemPrompt string
 }
 
+// Command-line values are registered and parsed exactly once: registering
+// flags on the global CommandLine a second time would panic, which made
+// Load uncallable more than once per process (e.g. in tests).
+var (
+	loadFlagsOnce                   sync.Once
+	flagAddr, flagPort, flagDataDir string
+	flagStaticDir, flagAppBaseURL   string
+	flagBootstrapSecret             string
+)
+
+// Load reads configuration from command-line flags and environment variables. Flags are registered and parsed exactly once per process, so Load may be called repeatedly.
 func Load() (*Config, error) {
 	cfg := &Config{}
-	flag.StringVar(&cfg.Addr, "addr", "", "listen address")
-	flag.StringVar(&cfg.Port, "port", "", "listen port")
-	flag.StringVar(&cfg.DataDir, "data-dir", "", "data directory")
-	flag.StringVar(&cfg.StaticDir, "static-dir", "", "dev static dir")
-	flag.StringVar(&cfg.AppBaseURL, "app-base-url", "", "public base URL for invitation links (fallback: APP_BASE_URL env)")
-	flag.StringVar(&cfg.BootstrapSecret, "bootstrap-secret", "", "setup token required for the first registration on a fresh install (falls back to BOOTSTRAP_SECRET or <data-dir>/setup.key)")
-	flag.Parse()
+	loadFlagsOnce.Do(func() {
+		flag.StringVar(&flagAddr, "addr", "", "listen address")
+		flag.StringVar(&flagPort, "port", "", "listen port")
+		flag.StringVar(&flagDataDir, "data-dir", "", "data directory")
+		flag.StringVar(&flagStaticDir, "static-dir", "", "dev static dir")
+		flag.StringVar(&flagAppBaseURL, "app-base-url", "", "public base URL for invitation links (fallback: APP_BASE_URL env)")
+		flag.StringVar(&flagBootstrapSecret, "bootstrap-secret", "", "setup token required for the first registration on a fresh install (falls back to BOOTSTRAP_SECRET or <data-dir>/setup.key)")
+		flag.Parse()
+	})
+	cfg.Addr = flagAddr
+	cfg.Port = flagPort
+	cfg.DataDir = flagDataDir
+	cfg.StaticDir = flagStaticDir
+	cfg.AppBaseURL = flagAppBaseURL
+	cfg.BootstrapSecret = flagBootstrapSecret
 
 	if cfg.Addr == "" {
 		cfg.Addr = strings.TrimSpace(os.Getenv("ADDR"))
@@ -154,7 +178,7 @@ func loadPrompt(envName, defaultPrompt string) string {
 	if path := strings.TrimSpace(os.Getenv(envName + "_PATH")); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			slog.Warn("failed to read prompt file; using default prompt", "path", path, "error", err)
+			slog.Warn("failed to read prompt file; using default prompt", "path", path, "err", err)
 		} else if len(data) > 0 {
 			return string(data)
 		}

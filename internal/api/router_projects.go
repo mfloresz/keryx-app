@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
 	"keryx-server/internal/store"
@@ -34,11 +35,11 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project, err := s.Store.CreateProject(&store.Project{Name: req.Name, Description: req.Description}, userID)
-	if err == store.ErrInvalid {
+	if errors.Is(err, store.ErrInvalid) {
 		errorResponse(w, "Invalid project name or description", http.StatusBadRequest)
 		return
 	}
-	if err == store.ErrLimitReached {
+	if errors.Is(err, store.ErrLimitReached) {
 		errorResponse(w, "Project limit reached", http.StatusBadRequest)
 		return
 	}
@@ -61,11 +62,11 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project, err := s.Store.UpdateProject(id, userID, req.Name, req.Description)
-	if err == store.ErrNotFound {
+	if errors.Is(err, store.ErrNotFound) {
 		errorResponse(w, "Project not found", http.StatusNotFound)
 		return
 	}
-	if err == store.ErrInvalid {
+	if errors.Is(err, store.ErrInvalid) {
 		errorResponse(w, "Invalid project name or description", http.StatusBadRequest)
 		return
 	}
@@ -80,7 +81,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	id := r.PathValue("id")
 	if err := s.Store.DeleteProject(id, userID); err != nil {
-		if err == store.ErrNotFound {
+		if errors.Is(err, store.ErrNotFound) {
 			errorResponse(w, "Project not found", http.StatusNotFound)
 			return
 		}
@@ -123,7 +124,7 @@ func (s *Server) handleGetProjectFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content, err := s.Store.GetProjectFileContent(id, userID, path)
-	if err == store.ErrNotFound {
+	if errors.Is(err, store.ErrNotFound) {
 		errorResponse(w, "File not found", http.StatusNotFound)
 		return
 	}
@@ -150,11 +151,11 @@ func (s *Server) handlePutProjectFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	file, err := s.Store.WriteProjectFile(id, userID, req.Path, req.Content)
-	if err == store.ErrInvalid {
+	if errors.Is(err, store.ErrInvalid) {
 		errorResponse(w, "Invalid path or content", http.StatusBadRequest)
 		return
 	}
-	if err == store.ErrLimitReached {
+	if errors.Is(err, store.ErrLimitReached) {
 		errorResponse(w, "File or project limit reached", http.StatusBadRequest)
 		return
 	}
@@ -174,7 +175,7 @@ func (s *Server) handleDeleteProjectFile(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := s.Store.DeleteProjectFile(id, userID, path); err != nil {
-		if err == store.ErrNotFound {
+		if errors.Is(err, store.ErrNotFound) {
 			errorResponse(w, "File not found", http.StatusNotFound)
 			return
 		}

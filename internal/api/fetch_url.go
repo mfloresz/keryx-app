@@ -145,13 +145,22 @@ func fetchDialTLSContext(ctx context.Context, network, addr string) (net.Conn, e
 	return nil, lastErr
 }
 
+// sharedFetchHTTPClient is built once: a fresh Transport per call would
+// abandon idle connections (and their goroutines) without expiry.
+var sharedFetchHTTPClient = newFetchHTTPClient()
+
 func fetchHTTPClient() *http.Client {
+	return sharedFetchHTTPClient
+}
+
+func newFetchHTTPClient() *http.Client {
 	tr := &http.Transport{
 		DialContext:           fetchDialContext,
 		DialTLSContext:        fetchDialTLSContext,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
-		MaxIdleConnsPerHost:   1,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConnsPerHost:   4,
 	}
 	return &http.Client{
 		Transport: tr,
@@ -202,7 +211,10 @@ type fetchURLInput struct {
 // execFetchURLTool runs one fetch_url call. Like web_search, failures are
 // soft tool outputs so the model can course-correct instead of dying. The
 // page title/URL are reported through onSource for the citation list.
-func execFetchURLTool(input json.RawMessage, onSource func(title, url string)) (string, error) {
+func execFetchURLTool(ctx context.Context, input json.RawMessage, onSource func(title, url string)) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var params fetchURLInput
 	if err := json.Unmarshal(input, &params); err != nil {
 		return "", fmt.Errorf("invalid fetch_url params: %w", err)
@@ -219,7 +231,7 @@ func execFetchURLTool(input json.RawMessage, onSource func(title, url string)) (
 		maxChars = fetchURLMaxCharsLimit
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), fetchURLTimeout)
+	ctx, cancel := context.WithTimeout(ctx, fetchURLTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {

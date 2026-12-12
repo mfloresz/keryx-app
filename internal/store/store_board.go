@@ -21,6 +21,7 @@ const (
 	BoardStateCancelled   = "cancelled"
 )
 
+// BoardItem is one shared work item on a team board.
 type BoardItem struct {
 	ID            string   `json:"id"`
 	OwnerID       string   `json:"ownerId,omitempty"`
@@ -133,6 +134,7 @@ func (s *Store) RefreshBoardStates(ownerID, groupID string) ([]BoardItem, error)
 	return items, nil
 }
 
+// CreateBoardItems inserts board items into a group board.
 func (s *Store) CreateBoardItems(ownerID, groupID string, items []BoardItem) ([]BoardItem, error) {
 	if ownerID == "" || groupID == "" || len(items) == 0 || len(items) > 15 {
 		return nil, ErrInvalid
@@ -165,6 +167,7 @@ func (s *Store) CreateBoardItems(ownerID, groupID string, items []BoardItem) ([]
 	return out, nil
 }
 
+// ListBoardItems lists board items of a group, optionally filtered by state.
 func (s *Store) ListBoardItems(ownerID, groupID, state string) ([]BoardItem, error) {
 	filter := "owner = {:o} && group_id = {:g}"
 	params := dbx.Params{"o": ownerID, "g": groupID}
@@ -183,6 +186,7 @@ func (s *Store) ListBoardItems(ownerID, groupID, state string) ([]BoardItem, err
 	return out, nil
 }
 
+// GetBoardItem returns one board item owned by ownerID.
 func (s *Store) GetBoardItem(id, ownerID string) (*BoardItem, error) {
 	record, err := s.App.FindFirstRecordByFilter(BoardItemsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {
@@ -191,6 +195,7 @@ func (s *Store) GetBoardItem(id, ownerID string) (*BoardItem, error) {
 	return boardItemFromRecord(record), nil
 }
 
+// UpdateBoardItemState sets a board item's state and holder agent.
 func (s *Store) UpdateBoardItemState(id, ownerID, state, holderAgentID string) error {
 	if !validBoardState(state) {
 		return ErrInvalid
@@ -206,6 +211,7 @@ func (s *Store) UpdateBoardItemState(id, ownerID, state, holderAgentID string) e
 	return s.App.Save(record)
 }
 
+// SetBoardItemTask links a board item to its executing task and state.
 func (s *Store) SetBoardItemTask(id, ownerID, taskID, state string) error {
 	record, err := s.App.FindFirstRecordByFilter(BoardItemsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {
@@ -220,6 +226,7 @@ func (s *Store) SetBoardItemTask(id, ownerID, taskID, state string) error {
 	return s.App.Save(record)
 }
 
+// DeleteBoardItem removes a board item.
 func (s *Store) DeleteBoardItem(id, ownerID string) error {
 	record, err := s.App.FindFirstRecordByFilter(BoardItemsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {

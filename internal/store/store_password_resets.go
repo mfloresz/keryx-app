@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -92,9 +93,14 @@ func (s *Store) RedeemPasswordReset(tokenHash, password string) (*User, error) {
 		return nil, fmt.Errorf("mark reset used: %w", err)
 	}
 	reopen := func() {
-		if rec, recErr := s.App.FindRecordById(PasswordResetsCollection, reset.ID); recErr == nil {
-			rec.Set("used_at", "")
-			_ = s.App.Save(rec)
+		rec, recErr := s.App.FindRecordById(PasswordResetsCollection, reset.ID)
+		if recErr != nil {
+			slog.Warn("password reset: failed to reload reset for reopen", "err", recErr)
+			return
+		}
+		rec.Set("used_at", "")
+		if saveErr := s.App.Save(rec); saveErr != nil {
+			slog.Warn("password reset: failed to reopen reset after failed consume", "err", saveErr)
 		}
 	}
 	user, err := s.App.FindRecordById(UsersCollection, reset.UserID)

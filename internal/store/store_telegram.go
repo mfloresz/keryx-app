@@ -14,6 +14,7 @@ import (
 // user ids permitted to talk to it (empty = nobody, except /id replies for
 // bootstrapping).
 
+// TelegramConfig is a user's Telegram bot configuration (the bot token is stored encrypted).
 type TelegramConfig struct {
 	Enabled      bool
 	BotToken     string // decrypted, internal use only

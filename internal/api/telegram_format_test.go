@@ -5,6 +5,22 @@ import (
 	"testing"
 )
 
+// TestSplitForTelegramEscapeDense guards against the greedy cut
+// collapsing to 1-rune chunks when escapes expand the converted form
+// ("<" -> "&lt;"): 4096 '<' must fit in a handful of 4096-chunks.
+func TestSplitForTelegramEscapeDense(t *testing.T) {
+	text := strings.Repeat("<", 4096)
+	chunks := splitForTelegram(text, false, 4096)
+	if len(chunks) > 6 {
+		t.Fatalf("too many chunks for 4096 '<': %d (want <=6)", len(chunks))
+	}
+	for i, c := range chunks {
+		if n := telegramTextLen(convertForTelegram(c, false)); n > 4096 {
+			t.Fatalf("chunk %d converted length %d > 4096", i, n)
+		}
+	}
+}
+
 func TestMarkdownToTelegramMarkdownV2(t *testing.T) {
 	cases := []struct{ name, in, want string }{
 		{"heading to bold", "## Costo", "*Costo*"},
@@ -74,7 +90,7 @@ func TestFinalAnswerText(t *testing.T) {
 		{"type": "text", "text": "Sí, sigue en alza."},
 	}
 	if got := finalAnswerText(parts); got != "Sí, sigue en alza." {
-		t.Fatalf("finalAnswerText = %q", got)
+		t.Errorf("finalAnswerText = %q, want %q", got, "Sí, sigue en alza.")
 	}
 	// Ends on a tool call: no final segment (never fall back to narration).
 	parts = parts[:2]

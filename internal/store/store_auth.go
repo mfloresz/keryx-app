@@ -7,6 +7,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
+// CreateUser registers a new user and returns its auth result (with token).
 func (s *Store) CreateUser(email, password, name string) (*AuthResult, error) {
 	users, err := s.App.FindCollectionByNameOrId(UsersCollection)
 	if err != nil {
@@ -29,6 +30,7 @@ func (s *Store) CreateUser(email, password, name string) (*AuthResult, error) {
 	return &AuthResult{Token: token, User: userFromRecord(record)}, nil
 }
 
+// AuthenticateUser verifies email+password and returns an auth result.
 func (s *Store) AuthenticateUser(email, password string) (*AuthResult, error) {
 	record, err := s.App.FindAuthRecordByEmail(UsersCollection, strings.TrimSpace(email))
 	if err != nil || record == nil || !record.ValidatePassword(password) {
@@ -41,6 +43,7 @@ func (s *Store) AuthenticateUser(email, password string) (*AuthResult, error) {
 	return &AuthResult{Token: token, User: userFromRecord(record)}, nil
 }
 
+// RefreshAuth exchanges a valid token for a fresh auth result.
 func (s *Store) RefreshAuth(token string) (*AuthResult, error) {
 	record, err := s.App.FindAuthRecordByToken(token, core.TokenTypeAuth)
 	if err != nil {
@@ -53,6 +56,7 @@ func (s *Store) RefreshAuth(token string) (*AuthResult, error) {
 	return &AuthResult{Token: newToken, User: userFromRecord(record)}, nil
 }
 
+// FindAuthRecord resolves a session token to its auth record.
 func (s *Store) FindAuthRecord(token string) (*core.Record, error) {
 	return s.App.FindAuthRecordByToken(token, core.TokenTypeAuth)
 }

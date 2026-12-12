@@ -9,6 +9,7 @@ import (
 // member bots in one shared conversation. The group chat's agent_id is
 // the master's effective id; members are reached via the delegate tool.
 
+// BotGroup is a team room: a master agent plus member agents sharing a board.
 type BotGroup struct {
 	ID            string   `json:"id"`
 	OwnerID       string   `json:"ownerId,omitempty"`
@@ -55,6 +56,7 @@ func groupFromRecord(r *core.Record) *BotGroup {
 	}
 }
 
+// CreateBotGroup creates a bot group owned by ownerID.
 func (s *Store) CreateBotGroup(g *BotGroup, ownerID string) (*BotGroup, error) {
 	if ownerID == "" || g.Name == "" || g.MasterAgentID == "" || len(g.MemberIDs) == 0 {
 		return nil, ErrInvalid
@@ -75,6 +77,7 @@ func (s *Store) CreateBotGroup(g *BotGroup, ownerID string) (*BotGroup, error) {
 	return groupFromRecord(record), nil
 }
 
+// GetBotGroup returns a bot group by id for its owner.
 func (s *Store) GetBotGroup(id, ownerID string) (*BotGroup, error) {
 	rec, err := s.App.FindFirstRecordByFilter(
 		BotGroupsCollection,
@@ -87,6 +90,7 @@ func (s *Store) GetBotGroup(id, ownerID string) (*BotGroup, error) {
 	return groupFromRecord(rec), nil
 }
 
+// ListBotGroups lists the owner's bot groups.
 func (s *Store) ListBotGroups(ownerID string) ([]BotGroup, error) {
 	records, err := s.App.FindRecordsByFilter(BotGroupsCollection, "owner = {:o}", "-created", 100, 0, dbx.Params{"o": ownerID})
 	if err != nil {
@@ -99,6 +103,7 @@ func (s *Store) ListBotGroups(ownerID string) ([]BotGroup, error) {
 	return out, nil
 }
 
+// DeleteBotGroup deletes a bot group.
 func (s *Store) DeleteBotGroup(id, ownerID string) error {
 	rec, err := s.App.FindFirstRecordByFilter(
 		BotGroupsCollection,

@@ -315,7 +315,7 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 		case "board_update":
 			return s.execBoardUpdateTool(p, input)
 		case "fetch_url":
-			return execFetchURLTool(input, func(title, rawURL string) {
+			return execFetchURLTool(ctx, input, func(title, rawURL string) {
 				active.broadcast("source", map[string]string{
 					"title": title,
 					"url":   rawURL,
@@ -333,7 +333,7 @@ func (s *Server) chatToolExec(p *chatRunParams, active *activeStream) ai.ToolExe
 			return s.execRecallMemoryTool(p, input)
 		}
 		if _, isMcp := p.mcpRefs[toolName]; isMcp {
-			return s.execMcpTool(ctx, p, p.mcpRefs, toolName, input)
+			return s.execMCPTool(ctx, p, p.mcpRefs, toolName, input)
 		}
 		if p.projectExec != nil {
 			return p.projectExec(ctx, toolName, input)
@@ -401,48 +401,9 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	// were persisted grouped by type and lost their interleaving.
 	timeline := &processTimeline{}
 	p.timeline = timeline
-	var (
-		partialText   strings.Builder
-		streamStarted bool
-	)
+	state := &streamRunState{lastPersist: time.Now()}
 
-	// Persist the partial assistant message periodically while streaming,
-	// so a client that (re)loads the chat mid-generation sees the text
-	// generated so far instead of nothing. The final append after the
-	// stream ends remains authoritative.
-	lastPersist := time.Now()
-	persistPartial := func() {
-		if time.Since(lastPersist) < 1500*time.Millisecond {
-			return
-		}
-		lastPersist = time.Now()
-		text, _ := active.snapshot()
-		if strings.TrimSpace(text) != "" || timeline.hasParts() {
-			s.appendAssistantMessageOrdered(p.chatID, p.userID, p.assistantMessageID, text, timeline.partsSnapshot())
-		}
-	}
-
-	// Title generation: the admin-configured title model may live on a
-	// different provider than the chat model. When it does, both requests
-	// can run at the same time (there is no prompt cache to share); with the
-	// same provider the title keeps running after the finish event, as before.
-	var (
-		titleTargets  []titleGenerationTarget
-		titleParallel bool
-	)
-	if p.titleChat != nil && p.titleChat.Title == "" {
-		primary := s.titleTargetFor(p.chatID, p.provider)
-		if primary.providerID == "" && p.providerID != "" && p.model != "" {
-			// Chat's own provider: key it by provider/model so a preset
-			// pointing at the same model is not tried twice.
-			primary.modelKey = p.providerID + "/" + p.model
-		}
-		titleTargets = s.titleTargetsFor(p.chatID, primary)
-		titleParallel = primary.providerID != "" && primary.providerID != p.providerID
-		if titleParallel {
-			s.generateTitleAsync(p.chatID, p.userID, p.language, p.messages, titleTargets)
-		}
-	}
+	titleTargets, titleParallel := s.titleTargetsForRun(p)
 
 	toolExec := s.chatToolExec(&p, active)
 	var approval ai.ToolApprovalFunc
@@ -475,78 +436,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		// (nil for unattended runs).
 		ToolApproval: approval,
 	}, func(chunk ai.StreamChunk) {
-		// Send the start event only when the first chunk actually arrives
-		// from the provider, so the frontend doesn't create an empty
-		// assistant message before the model starts generating.
-		if !streamStarted {
-			active.broadcast("start", map[string]string{
-				"userMessageId":      p.userMessageID,
-				"assistantMessageId": p.assistantMessageID,
-			})
-			streamStarted = true
-		}
-
-		switch chunk.Kind {
-		case ai.StreamChunkReasoning:
-			timeline.appendReasoning(chunk.Text)
-			active.append("reasoning", chunk.Text)
-		case ai.StreamChunkToolCallStart:
-			// The model started generating this call's arguments (for
-			// update_artifact, the whole document): open its timeline
-			// slot now so the chain of thought shows the running step
-			// instead of popping in only once the call completes.
-			timeline.startTool(chunk.ToolCallID, chunk.ToolName)
-			timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
-			active.broadcast("tool_call_start", mergeMcpMeta(map[string]string{
-				"name":       chunk.ToolName,
-				"toolCallId": chunk.ToolCallID,
-			}, p.mcpRefs, chunk.ToolName))
-		case ai.StreamChunkToolCallDelta:
-			// Argument fragments are relayed live (the client derives
-			// the step label from the partial input, e.g. an artifact
-			// title) but not accumulated in the timeline: the completed
-			// arguments land via openTool, and the placeholder stays
-			// light in the persisted partial message.
-			active.broadcast("tool_call_delta", mergeMcpMeta(map[string]string{
-				"name":       chunk.ToolName,
-				"toolCallId": chunk.ToolCallID,
-				"delta":      chunk.Input,
-			}, p.mcpRefs, chunk.ToolName))
-		case ai.StreamChunkToolCall:
-			// Surface live tool activity: the execution stays server-side,
-			// the client only learns that a tool was invoked and with what
-			// arguments. The placeholder opens the tool's timeline slot;
-			// sources/artifacts produced while it runs land right after it.
-			timeline.openTool(chunk.ToolCallID, chunk.ToolName, chunk.Input)
-			timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
-			active.broadcast("tool_call", mergeMcpMeta(map[string]string{
-				"name":       chunk.ToolName,
-				"toolCallId": chunk.ToolCallID,
-				"input":      chunk.Input,
-			}, p.mcpRefs, chunk.ToolName))
-		case ai.StreamChunkToolResult:
-			timeline.completeTool(chunk.ToolCallID, chunk.ToolName, chunk.Input, chunk.Output)
-			timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
-			active.broadcast("tool_result", mergeMcpMeta(map[string]string{
-				"name":       chunk.ToolName,
-				"toolCallId": chunk.ToolCallID,
-				"output":     chunk.Output,
-			}, p.mcpRefs, chunk.ToolName))
-		default:
-			partialText.WriteString(chunk.Text)
-			// Record the text as its own timeline segment: a chunk
-			// landing after a tool result opens the candidate final
-			// answer, while narration emitted before a tool call
-			// stays an intermediate segment in place — never glued
-			// onto whatever text comes after the tool.
-			timeline.appendText(chunk.Text)
-			active.append("text", chunk.Text)
-		}
-		// Refresh the registry's timeline snapshot on every chunk (before
-		// persistPartial's throttle) so a client reconnecting mid-run can
-		// rebuild the steps even if the seq ring has trimmed them.
-		active.setProcessParts(timeline.partsSnapshot())
-		persistPartial()
+		state.onChunk(s, p, active, timeline, chunk)
 	})
 
 	totalUsage := func() ai.Usage {
@@ -560,7 +450,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	fullText := streamResult.Text
 	fullReasoning := streamResult.Reasoning
 	if fullText == "" {
-		fullText = partialText.String()
+		fullText = state.partialText.String()
 	}
 	if fullReasoning == "" {
 		fullReasoning = timeline.reasoningText()
@@ -598,17 +488,8 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		code := streamErrorCode(err)
 		message := streamErrorMessage(err)
 		s.appendAssistantMessageOrderedWithError(p.chatID, p.userID, p.assistantMessageID, fullText, timeline.partsSnapshot(), code, message)
-		if !streamStarted {
-			// The provider failed before emitting its first chunk, so the
-			// run never announced its id. Send it now: the client adopts
-			// the persisted message id, which is what regeneration targets.
-			active.broadcast("start", map[string]string{
-				"userMessageId":      p.userMessageID,
-				"assistantMessageId": p.assistantMessageID,
-			})
-			streamStarted = true
-		}
-		slog.Error("chat stream failed", "error", err, "chat", p.chatID, "user", p.userID, "model", p.model)
+		state.broadcastStart(p, active)
+		slog.Error("chat stream failed", "err", err, "chat", p.chatID, "user", p.userID, "model", p.model)
 		active.broadcastFinish("error", map[string]string{
 			"error":              message,
 			"code":               code,
@@ -626,12 +507,7 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 		code := "empty_response"
 		message := streamErrorMessage(ai.ErrEmptyResponse)
 		s.appendAssistantMessageOrderedWithError(p.chatID, p.userID, p.assistantMessageID, fullText, timeline.partsSnapshot(), code, message)
-		if !streamStarted {
-			active.broadcast("start", map[string]string{
-				"userMessageId":      p.userMessageID,
-				"assistantMessageId": p.assistantMessageID,
-			})
-		}
+		state.broadcastStart(p, active)
 		active.broadcastFinish("error", map[string]string{
 			"error":              message,
 			"code":               code,
@@ -662,4 +538,142 @@ func (s *Server) streamChatRun(ctx context.Context, p chatRunParams, active *act
 	streamResult.Usage = totalUsage()
 	s.recordRunUsage(p.chatID, p.userID, streamResult.Usage, p.contextLimitTokens())
 	return streamResult, nil
+}
+
+// streamRunState tracks the mutable state of one streaming run: whether
+// the start event was announced, the accumulated text fallback and the
+// partial-persist throttle.
+type streamRunState struct {
+	started     bool
+	partialText strings.Builder
+	lastPersist time.Time
+}
+
+// broadcastStart announces the assistant message id exactly once (the
+// client adopts it as the persisted message id regeneration targets).
+func (st *streamRunState) broadcastStart(p chatRunParams, active *activeStream) {
+	if st.started {
+		return
+	}
+	active.broadcast("start", map[string]string{
+		"userMessageId":      p.userMessageID,
+		"assistantMessageId": p.assistantMessageID,
+	})
+	st.started = true
+}
+
+// persistPartial periodically persists the partial assistant message
+// while streaming, so a client that (re)loads the chat mid-generation
+// sees the text generated so far instead of nothing. The final append
+// after the stream ends remains authoritative.
+func (st *streamRunState) persistPartial(s *Server, p chatRunParams, active *activeStream, timeline *processTimeline) {
+	if time.Since(st.lastPersist) < 1500*time.Millisecond {
+		return
+	}
+	st.lastPersist = time.Now()
+	text, _ := active.snapshot()
+	if strings.TrimSpace(text) != "" || timeline.hasParts() {
+		s.appendAssistantMessageOrdered(p.chatID, p.userID, p.assistantMessageID, text, timeline.partsSnapshot())
+	}
+}
+
+// onChunk folds one provider chunk into the timeline and broadcasts it
+// to subscribers.
+func (st *streamRunState) onChunk(s *Server, p chatRunParams, active *activeStream, timeline *processTimeline, chunk ai.StreamChunk) {
+	// Send the start event only when the first chunk actually arrives
+	// from the provider, so the frontend doesn't create an empty
+	// assistant message before the model starts generating.
+	if !st.started {
+		active.broadcast("start", map[string]string{
+			"userMessageId":      p.userMessageID,
+			"assistantMessageId": p.assistantMessageID,
+		})
+		st.started = true
+	}
+
+	switch chunk.Kind {
+	case ai.StreamChunkReasoning:
+		timeline.appendReasoning(chunk.Text)
+		active.append("reasoning", chunk.Text)
+	case ai.StreamChunkToolCallStart:
+		// The model started generating this call's arguments (for
+		// update_artifact, the whole document): open its timeline
+		// slot now so the chain of thought shows the running step
+		// instead of popping in only once the call completes.
+		timeline.startTool(chunk.ToolCallID, chunk.ToolName)
+		timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
+		active.broadcast("tool_call_start", mergeMCPMeta(map[string]string{
+			"name":       chunk.ToolName,
+			"toolCallId": chunk.ToolCallID,
+		}, p.mcpRefs, chunk.ToolName))
+	case ai.StreamChunkToolCallDelta:
+		// Argument fragments are relayed live (the client derives
+		// the step label from the partial input, e.g. an artifact
+		// title) but not accumulated in the timeline: the completed
+		// arguments land via openTool, and the placeholder stays
+		// light in the persisted partial message.
+		active.broadcast("tool_call_delta", mergeMCPMeta(map[string]string{
+			"name":       chunk.ToolName,
+			"toolCallId": chunk.ToolCallID,
+			"delta":      chunk.Input,
+		}, p.mcpRefs, chunk.ToolName))
+	case ai.StreamChunkToolCall:
+		// Surface live tool activity: the execution stays server-side,
+		// the client only learns that a tool was invoked and with what
+		// arguments. The placeholder opens the tool's timeline slot;
+		// sources/artifacts produced while it runs land right after it.
+		timeline.openTool(chunk.ToolCallID, chunk.ToolName, chunk.Input)
+		timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
+		active.broadcast("tool_call", mergeMCPMeta(map[string]string{
+			"name":       chunk.ToolName,
+			"toolCallId": chunk.ToolCallID,
+			"input":      chunk.Input,
+		}, p.mcpRefs, chunk.ToolName))
+	case ai.StreamChunkToolResult:
+		timeline.completeTool(chunk.ToolCallID, chunk.ToolName, chunk.Input, chunk.Output)
+		timeline.setToolMeta(chunk.ToolCallID, mcpMetaMap(p.mcpRefs, chunk.ToolName))
+		active.broadcast("tool_result", mergeMCPMeta(map[string]string{
+			"name":       chunk.ToolName,
+			"toolCallId": chunk.ToolCallID,
+			"output":     chunk.Output,
+		}, p.mcpRefs, chunk.ToolName))
+	default:
+		st.partialText.WriteString(chunk.Text)
+		// Record the text as its own timeline segment: a chunk
+		// landing after a tool result opens the candidate final
+		// answer, while narration emitted before a tool call
+		// stays an intermediate segment in place — never glued
+		// onto whatever text comes after the tool.
+		timeline.appendText(chunk.Text)
+		active.append("text", chunk.Text)
+	}
+	// Refresh the registry's timeline snapshot on every chunk (before
+	// persistPartial's throttle) so a client reconnecting mid-run can
+	// rebuild the steps even if the seq ring has trimmed them.
+	active.setProcessParts(timeline.partsSnapshot())
+	st.persistPartial(s, p, active, timeline)
+}
+
+// titleTargetsForRun resolves the title-generation targets for a run
+// whose chat has no title yet. The admin-configured title model may
+// live on a different provider than the chat model: when it does, both
+// requests can run at the same time (there is no prompt cache to share)
+// and the title generation starts immediately (parallel=true); with the
+// same provider the title keeps running after the finish event.
+func (s *Server) titleTargetsForRun(p chatRunParams) ([]titleGenerationTarget, bool) {
+	if p.titleChat == nil || p.titleChat.Title != "" {
+		return nil, false
+	}
+	primary := s.titleTargetFor(p.chatID, p.provider)
+	if primary.providerID == "" && p.providerID != "" && p.model != "" {
+		// Chat's own provider: key it by provider/model so a preset
+		// pointing at the same model is not tried twice.
+		primary.modelKey = p.providerID + "/" + p.model
+	}
+	targets := s.titleTargetsFor(p.chatID, primary)
+	parallel := primary.providerID != "" && primary.providerID != p.providerID
+	if parallel {
+		s.generateTitleAsync(p.chatID, p.userID, p.language, p.messages, targets)
+	}
+	return targets, parallel
 }

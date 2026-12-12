@@ -38,16 +38,16 @@ func TestAgentBundleRoundtripAndValidation(t *testing.T) {
 		t.Fatalf("get agent: %v", err)
 	}
 	if !reflect.DeepEqual(got.Tools, []string{"web_search", "update_artifact"}) {
-		t.Errorf("tools roundtrip = %v", got.Tools)
+		t.Errorf("tools roundtrip = %v, want [web_search update_artifact]", got.Tools)
 	}
 	if !reflect.DeepEqual(got.Skills, []string{"writing", "editing"}) {
-		t.Errorf("skills roundtrip = %v", got.Skills)
+		t.Errorf("skills roundtrip = %v, want [writing editing]", got.Skills)
 	}
 	if !reflect.DeepEqual(got.Knowledge, []string{"att1", "att2"}) {
-		t.Errorf("knowledge roundtrip = %v", got.Knowledge)
+		t.Errorf("knowledge roundtrip = %v, want [att1 att2]", got.Knowledge)
 	}
 	if !reflect.DeepEqual(got.StarterPrompts, []string{"Hola", "Dame ideas"}) {
-		t.Errorf("starter prompts roundtrip = %v", got.StarterPrompts)
+		t.Errorf("starter prompts roundtrip = %v, want [Hola Dame ideas]", got.StarterPrompts)
 	}
 
 	// The seeded principal carries empty bundles and is unique per user.
@@ -89,7 +89,7 @@ func TestAgentBundleRoundtripAndValidation(t *testing.T) {
 		{"starter too long", func(a *Agent) { a.StarterPrompts = []string{string(make([]byte, 201))} }},
 	}
 	for _, tc := range cases {
-		t.Run("create/"+tc.name, func(t *testing.T) {
+		t.Run("create_"+tc.name, func(t *testing.T) {
 			a := &Agent{Name: "V", SystemPrompt: "sys"}
 			tc.mut(a)
 			if _, err := s.CreateAgent(a, alice); !errors.Is(err, ErrInvalid) {

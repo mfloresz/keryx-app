@@ -9,8 +9,8 @@ import (
 // generation jobs (scheduled/queued/running) instead of ending the turn
 // announcing the job started — the failure mode seen with image generation
 // services, where the user had to prod again to see the finished image.
-func TestBuildMcpSystemPromptAsyncJobs(t *testing.T) {
-	prompt := buildMcpSystemPrompt()
+func TestBuildMCPSystemPromptAsyncJobs(t *testing.T) {
+	prompt := buildMCPSystemPrompt()
 	for _, want := range []string{
 		"scheduled",
 		"same turn",

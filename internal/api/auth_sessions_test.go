@@ -73,7 +73,7 @@ func doJSONRequest(t *testing.T, h http.Handler, method, path, token string, bod
 func assertStatus(t *testing.T, rec *httptest.ResponseRecorder, want int) {
 	t.Helper()
 	if rec.Code != want {
-		t.Fatalf("expected status %d, got %d: %s", want, rec.Code, rec.Body.String())
+		t.Fatalf("status = %d, want %d: %s", rec.Code, want, rec.Body.String())
 	}
 }
 

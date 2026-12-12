@@ -39,20 +39,56 @@ func (tl *processTimeline) hasParts() bool {
 	return len(tl.parts) > 0
 }
 
-// partsSnapshot returns a copy of the ordered parts slice (the maps are
-// shared; callers marshal them immediately).
+// cloneParts deep-copies timeline parts so snapshots never share maps
+// with the live run (which mutates parts in place when tool results
+// land). Sharing them would race readers (reconnect, persistence)
+// against the run's writes.
+func cloneParts(parts []map[string]any) []map[string]any {
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, len(parts))
+	for i, part := range parts {
+		cloned := make(map[string]any, len(part))
+		for k, v := range part {
+			cloned[k] = clonePartValue(v)
+		}
+		out[i] = cloned
+	}
+	return out
+}
+
+func clonePartValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(t))
+		for k, val := range t {
+			out[k] = clonePartValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = clonePartValue(val)
+		}
+		return out
+	case []string:
+		return append([]string(nil), t...)
+	case []map[string]any:
+		return cloneParts(t)
+	default:
+		return v
+	}
+}
+
+// partsSnapshot returns a deep copy of the ordered parts.
 func (tl *processTimeline) partsSnapshot() []map[string]any {
 	if tl == nil {
 		return nil
 	}
 	tl.mu.Lock()
 	defer tl.mu.Unlock()
-	if len(tl.parts) == 0 {
-		return nil
-	}
-	out := make([]map[string]any, len(tl.parts))
-	copy(out, tl.parts)
-	return out
+	return cloneParts(tl.parts)
 }
 
 // reasoningText joins every reasoning segment, for the non-streaming
@@ -196,7 +232,7 @@ func (tl *processTimeline) startTool(toolCallID, toolName string) {
 
 // setToolMeta stamps MCP display metadata (server id/name, icon URL, human
 // title) onto the placeholder for a tool call, under the same wire names
-// mergeMcpMeta uses in broadcasts. Called right after startTool/openTool/
+// mergeMCPMeta uses in broadcasts. Called right after startTool/openTool/
 // completeTool for MCP tools so the persisted part keeps the server's brand
 // icon and readable name after a reload; a missing placeholder is ignored
 // (the meta lands on the next openTool via the caller's repeat call).

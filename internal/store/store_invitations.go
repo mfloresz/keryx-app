@@ -7,6 +7,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
+// ListInvitations returns all pending invitations.
 func (s *Store) ListInvitations() ([]InvitationRecord, error) {
 	records, err := s.App.FindRecordsByFilter(
 		InvitationsCollection,
@@ -24,6 +25,7 @@ func (s *Store) ListInvitations() ([]InvitationRecord, error) {
 	return out, nil
 }
 
+// CreateInvitation stores a new invitation record.
 func (s *Store) CreateInvitation(inv *InvitationRecord) error {
 	collection, err := s.App.FindCollectionByNameOrId(InvitationsCollection)
 	if err != nil {
@@ -45,6 +47,7 @@ func (s *Store) CreateInvitation(inv *InvitationRecord) error {
 	return nil
 }
 
+// GetInvitationByTokenHash looks up an invitation by its token hash.
 func (s *Store) GetInvitationByTokenHash(tokenHash string) (*InvitationRecord, error) {
 	record, err := s.App.FindFirstRecordByFilter(
 		InvitationsCollection,
@@ -58,6 +61,7 @@ func (s *Store) GetInvitationByTokenHash(tokenHash string) (*InvitationRecord, e
 	return &inv, nil
 }
 
+// MarkInvitationUsed stamps an invitation as accepted at usedAt.
 func (s *Store) MarkInvitationUsed(invitationID string, usedAt string) error {
 	record, err := s.App.FindRecordById(InvitationsCollection, invitationID)
 	if err != nil {
@@ -67,6 +71,7 @@ func (s *Store) MarkInvitationUsed(invitationID string, usedAt string) error {
 	return s.App.Save(record)
 }
 
+// DeleteInvitation removes an invitation.
 func (s *Store) DeleteInvitation(invitationID string) error {
 	record, err := s.App.FindRecordById(InvitationsCollection, invitationID)
 	if err != nil {

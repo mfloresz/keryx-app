@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"keryx-server/internal/ai"
@@ -299,7 +301,10 @@ func (s *Server) execWaitUntilTool(p *chatRunParams, input json.RawMessage) (str
 	default:
 		return "wait_until: kind must be timer, url or task", nil
 	}
-	raw, _ := json.Marshal(wp)
+	raw, merr := json.Marshal(wp)
+	if merr != nil {
+		return "", fmt.Errorf("wait_until: %w", merr)
+	}
 	wait, err := s.Store.CreateWait(&store.Wait{
 		AgentID: p.agentID,
 		ChatID:  p.chatID,
@@ -362,30 +367,60 @@ func (s *Server) execCancelWaitTool(p *chatRunParams, input json.RawMessage) (st
 }
 
 // evaluateWaits runs one scheduler pass over pending waits: satisfied
-// waits are resolved and wake their agent in the wait's chat.
+// waits are resolved and wake their agent in the wait's chat. URL waits
+// block up to 10s each, so evaluation runs with bounded parallelism;
+// resolution (status change, notice, wake) stays sequential in list
+// order to preserve the existing at-most-once semantics.
 func (s *Server) evaluateWaits() {
 	waits, err := s.Store.ListPendingWaits()
 	if err != nil {
 		return
 	}
-	for _, w := range waits {
-		satisfied, detail := s.evalWait(&w)
+	type waitResult struct {
+		satisfied bool
+		detail    string
+	}
+	results := make([]waitResult, len(waits))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for i := range waits {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			satisfied, detail := s.evalWait(&waits[i])
+			results[i] = waitResult{satisfied: satisfied, detail: detail}
+		}(i)
+	}
+	wg.Wait()
+	for i, w := range waits {
+		satisfied, detail := results[i].satisfied, results[i].detail
 		if !satisfied {
 			continue
 		}
-		_ = s.Store.SetWaitStatus(w.ID, w.OwnerID, store.WaitStatusDone)
+		if err := s.Store.SetWaitStatus(w.ID, w.OwnerID, store.WaitStatusDone); err != nil {
+			// Skip the notice/wake: without the status change the next
+			// pass would repeat them, duplicating notifications.
+			slog.Warn("waits: failed to mark wait done", "wait", w.ID, "err", err)
+			continue
+		}
 		// Visible notice line (OpenMausBot bot/text wait line), not a
 		// fake user message. The follow-up instruction, when present,
 		// wakes the agent ephemerally (no persisted user prompt).
 		notice := fmt.Sprintf("⏰ Wait (%s) done: %s", w.Kind, detail)
-		_, _ = s.persistAssistantTextMessage(w.ChatID, notice)
-		_, _ = s.Store.CreateNotification(&store.Notification{
+		if _, perr := s.persistAssistantTextMessage(w.ChatID, notice); perr != nil {
+			slog.Warn("waits: failed to persist notice", "wait", w.ID, "err", perr)
+		}
+		if _, nerr := s.Store.CreateNotification(&store.Notification{
 			RecipientKind: store.NotificationToUser,
 			AgentID:       w.AgentID,
 			ChatID:        w.ChatID,
 			Kind:          "wait",
 			Text:          truncateRunes(notice, 2000),
-		}, w.OwnerID)
+		}, w.OwnerID); nerr != nil {
+			slog.Warn("waits: failed to create notification", "wait", w.ID, "err", nerr)
+		}
 		if w.Note != "" {
 			prompt := fmt.Sprintf("[Wait finished: %s] %s (%s)", w.Kind, w.Note, detail)
 			s.wakeChatWithTaskPrompt(w.OwnerID, w.ChatID, w.AgentID, prompt)

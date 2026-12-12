@@ -73,44 +73,28 @@ func splitForTelegram(text string, useMarkdownV2 bool, maxRunes int) []string {
 	if telegramTextLen(convert(text)) <= maxRunes {
 		return []string{text}
 	}
+	// Binary search the largest prefix whose CONVERTED form fits. (The
+	// previous greedy "shrink by the excess" collapsed to 1-rune chunks
+	// on escape-dense text: excess is in converted units, not runes.)
 	var out []string
-	rest := text
-	for telegramTextLen(convert(rest)) > maxRunes {
-		runes := []rune(rest)
-		// Largest prefix whose converted form fits (binary search;
-		// converted length is near-monotonic in prefix length).
-		lo, hi, best := 1, len(runes), 1
-		for lo <= hi {
-			mid := (lo + hi) / 2
+	runes := []rune(text)
+	for len(runes) > 0 {
+		lo, hi := 1, min(len(runes), maxRunes)
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
 			if telegramTextLen(convert(string(runes[:mid]))) <= maxRunes {
-				best = mid
-				lo = mid + 1
+				lo = mid
 			} else {
 				hi = mid - 1
 			}
 		}
-		// Shrink until the candidate really fits (entities can make
-		// converted length non-monotonic around closing markers).
-		for best > 1 && telegramTextLen(convert(string(runes[:best]))) > maxRunes {
-			best = best*9/10 + 1
-		}
+		cut := lo
 		// Prefer a natural break (newline/space) in the latter half.
-		cut := best
-		prefix := runes[:best]
-		if idx := lastRuneIndexAny(prefix, "\n "); idx >= best/2 && idx > 0 {
+		if idx := lastRuneIndexAny(runes[:cut], "\n "); idx >= cut/2 && idx > 0 {
 			cut = idx + 1
 		}
-		if cut <= 0 {
-			cut = 1
-		}
 		out = append(out, string(runes[:cut]))
-		rest = string(runes[cut:])
-		if rest == "" {
-			break
-		}
-	}
-	if rest != "" {
-		out = append(out, rest)
+		runes = runes[cut:]
 	}
 	return out
 }

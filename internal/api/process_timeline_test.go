@@ -80,10 +80,10 @@ func TestStartToolUpgradesInPlace(t *testing.T) {
 	}
 }
 
-// TestSetToolMetaStampsMcpFields: MCP display metadata lands on the tool
+// TestSetToolMetaStampsMCPFields: MCP display metadata lands on the tool
 // placeholder (and survives open/complete upgrades) so a reload keeps the
 // server icon and human title; unknown calls and empty values are ignored.
-func TestSetToolMetaStampsMcpFields(t *testing.T) {
+func TestSetToolMetaStampsMCPFields(t *testing.T) {
 	tl := &processTimeline{}
 	tl.startTool("c1", "mcp_erank_get_bulk_keyword_stats")
 	tl.setToolMeta("c1", map[string]string{

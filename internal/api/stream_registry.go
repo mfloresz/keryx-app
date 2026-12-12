@@ -90,37 +90,31 @@ func (as *activeStream) snapshot() (text, reasoning string) {
 	return as.fullText, as.fullReasoning
 }
 
-// setProcessParts stores the run's latest ordered process timeline. The
-// slice is copied; the part maps are shared with the run's timeline and
-// must be treated as read-only once stored (the run only mutates a part
-// when its tool result lands, before the next snapshot replaces it).
+// setProcessParts stores a deep copy of the run's latest ordered
+// process timeline, so later in-place mutations by the run cannot race
+// readers of the stored snapshot.
 func (as *activeStream) setProcessParts(parts []map[string]any) {
 	if as == nil {
 		return
 	}
+	cloned := cloneParts(parts)
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	if len(parts) == 0 {
+	if len(cloned) == 0 {
 		return
 	}
-	out := make([]map[string]any, len(parts))
-	copy(out, parts)
-	as.processParts = out
+	as.processParts = cloned
 }
 
-// processPartsSnapshot returns the latest stored process timeline.
+// processPartsSnapshot returns a deep copy of the latest stored process
+// timeline.
 func (as *activeStream) processPartsSnapshot() []map[string]any {
 	if as == nil {
 		return nil
 	}
 	as.mu.Lock()
 	defer as.mu.Unlock()
-	if len(as.processParts) == 0 {
-		return nil
-	}
-	out := make([]map[string]any, len(as.processParts))
-	copy(out, as.processParts)
-	return out
+	return cloneParts(as.processParts)
 }
 
 func (as *activeStream) append(kind, text string) {

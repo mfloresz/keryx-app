@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"sync"
@@ -70,7 +71,8 @@ func (a *artifactStore) put(html []byte) (string, error) {
 			delete(a.items, key)
 		}
 	}
-	a.items[token] = artifactEntry{html: html, expiresAt: now.Add(artifactTTL)}
+	// Copy on store: the caller may reuse/mutate its buffer.
+	a.items[token] = artifactEntry{html: append([]byte(nil), html...), expiresAt: now.Add(artifactTTL)}
 	return token, nil
 }
 
@@ -82,7 +84,8 @@ func (a *artifactStore) get(token string) ([]byte, bool) {
 		delete(a.items, token)
 		return nil, false
 	}
-	return entry.html, true
+	// Copy on read: callers must not share the stored bytes.
+	return append([]byte(nil), entry.html...), true
 }
 
 type publishArtifactRequest struct {
@@ -145,5 +148,7 @@ func (s *Server) handleGetArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write(html)
+	if _, err := w.Write(html); err != nil {
+		slog.Warn("artifact preview: failed to write response", "err", err)
+	}
 }

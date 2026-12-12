@@ -59,17 +59,23 @@ func (s *Server) handleDecideSkillProposal(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var req struct {
-		Accept bool `json:"accept"`
+		Accept *bool `json:"accept"`
 	}
 	if err := readJSONBody(r, &req); err != nil {
 		errorResponse(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
-	if !req.Accept {
+	if req.Accept == nil {
+		// An absent accept must not silently mean "reject".
+		errorResponse(w, "Missing accept field", http.StatusBadRequest)
+		return
+	}
+	if !*req.Accept {
 		if err := s.Store.DecideSkillProposal(proposalID, userID, store.SkillProposalRejected); err != nil {
 			internalError(w, r, "Failed to reject proposal", err)
 			return
 		}
+		auditLog(r, "skill.proposal.reject", proposalID, "agent", agentID, "action", proposal.Action)
 		jsonResponse(w, map[string]any{"success": true, "status": store.SkillProposalRejected}, http.StatusOK)
 		return
 	}

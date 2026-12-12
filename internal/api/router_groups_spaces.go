@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -73,10 +74,13 @@ func (s *Server) handleCreateBotGroup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) linkGroupChat(chatID, ownerID, groupID string) {
 	chat, err := s.Store.GetChat(chatID, ownerID)
 	if err != nil {
+		slog.Warn("link group chat: failed to load chat", "chat", chatID, "err", err)
 		return
 	}
 	chat.GroupID = groupID
-	_, _ = s.Store.SaveChat(chat, ownerID)
+	if _, err := s.Store.SaveChat(chat, ownerID); err != nil {
+		slog.Warn("link group chat: failed to save chat", "chat", chatID, "err", err)
+	}
 }
 
 func (s *Server) handleListBotGroups(w http.ResponseWriter, r *http.Request) {
@@ -127,8 +131,8 @@ func (s *Server) buildGroupPromptSection(group *store.BotGroup, userID string) s
 			role = "master (you)"
 		}
 		desc := strings.TrimSpace(member.Description)
-		if len(desc) > 120 {
-			desc = desc[:120] + "…"
+		if len([]rune(desc)) > 120 {
+			desc = truncateRunes(desc, 120) + "…"
 		}
 		b.WriteString("- " + id + " (" + member.Name + ", " + role + "): " + desc + "\n")
 	}

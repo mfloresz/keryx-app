@@ -85,13 +85,17 @@ func (s *Server) execUpdateArtifactTool(chatID string, input json.RawMessage, on
 
 	artifactID := ""
 	version := 1
-	if latest, err := s.Store.LatestChatArtifacts(chatID); err == nil {
-		for _, a := range latest {
-			if strings.EqualFold(a.Title, title) {
-				artifactID = a.ArtifactID
-				version = a.Version + 1
-				break
-			}
+	latest, err := s.Store.LatestChatArtifacts(chatID)
+	if err != nil {
+		// Abort instead of minting a duplicate v1: a failed lookup
+		// must not silently fork the artifact's version history.
+		return "", fmt.Errorf("update_artifact: failed to list artifacts: %w", err)
+	}
+	for _, a := range latest {
+		if strings.EqualFold(a.Title, title) {
+			artifactID = a.ArtifactID
+			version = a.Version + 1
+			break
 		}
 	}
 	if artifactID == "" {

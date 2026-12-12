@@ -12,6 +12,7 @@ import (
 // chats, agents and tasks. Membership/sharing is out of scope — spaces
 // belong to their owner only, like rakazo's personal spaces.
 
+// Space is a shared skill space whose granted skills are available to member agents.
 type Space struct {
 	ID        string `json:"id"`
 	OwnerID   string `json:"ownerId,omitempty"`
@@ -45,6 +46,7 @@ func spaceFromRecord(r *core.Record) *Space {
 	return &Space{ID: r.Id, OwnerID: r.GetString("owner"), Name: r.GetString("name"), CreatedAt: r.GetString("created")}
 }
 
+// CreateSpace creates a space for ownerID.
 func (s *Store) CreateSpace(ownerID, name string) (*Space, error) {
 	name = strings.TrimSpace(name)
 	if ownerID == "" || name == "" || len(name) > 80 {
@@ -66,6 +68,7 @@ func (s *Store) CreateSpace(ownerID, name string) (*Space, error) {
 	return spaceFromRecord(record), nil
 }
 
+// ListSpaces lists the owner's spaces.
 func (s *Store) ListSpaces(ownerID string) ([]Space, error) {
 	records, err := s.App.FindRecordsByFilter(SpacesCollection, "owner = {:o}", "created", 100, 0, dbx.Params{"o": ownerID})
 	if err != nil {
@@ -87,23 +90,23 @@ func (s *Store) DeleteSpace(id, ownerID string) error {
 	}
 	chats, err := s.App.FindRecordsByFilter(ChatsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id})
 	if err != nil {
-		slog.Warn("delete space: failed to list chats to unassign", "error", err, "space", id, "owner", ownerID)
+		slog.Warn("delete space: failed to list chats to unassign", "err", err, "space", id, "owner", ownerID)
 	} else {
 		for _, chat := range chats {
 			chat.Set("space_id", "")
 			if err := s.App.Save(chat); err != nil {
-				slog.Warn("delete space: failed to unassign chat", "error", err, "space", id, "chat", chat.Id)
+				slog.Warn("delete space: failed to unassign chat", "err", err, "space", id, "chat", chat.Id)
 			}
 		}
 	}
 	agents, err := s.App.FindRecordsByFilter(AgentsCollection, "owner = {:o} && space_id = {:s}", "", 0, 0, dbx.Params{"o": ownerID, "s": id})
 	if err != nil {
-		slog.Warn("delete space: failed to list agents to unassign", "error", err, "space", id, "owner", ownerID)
+		slog.Warn("delete space: failed to list agents to unassign", "err", err, "space", id, "owner", ownerID)
 	} else {
 		for _, agent := range agents {
 			agent.Set("space_id", "")
 			if err := s.App.Save(agent); err != nil {
-				slog.Warn("delete space: failed to unassign agent", "error", err, "space", id, "agent", agent.Id)
+				slog.Warn("delete space: failed to unassign agent", "err", err, "space", id, "agent", agent.Id)
 			}
 		}
 	}

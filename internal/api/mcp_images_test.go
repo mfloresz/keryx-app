@@ -17,7 +17,7 @@ var testPNG, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAA
 // MCP tool results that reference remote images (e.g. generated images) must
 // be persisted as chat attachments and rewritten to internal URLs, so the
 // chat no longer depends on the remote host's CORS/expiry.
-func TestPersistMcpImagesRewritesToAttachments(t *testing.T) {
+func TestPersistMCPImagesRewritesToAttachments(t *testing.T) {
 	previous := fetchURLAllowPrivate
 	fetchURLAllowPrivate = true
 	t.Cleanup(func() { fetchURLAllowPrivate = previous })
@@ -44,7 +44,7 @@ func TestPersistMcpImagesRewritesToAttachments(t *testing.T) {
 	defer imgSrv.Close()
 
 	text := "![desk](" + imgSrv.URL + "/img.png) again " + imgSrv.URL + "/img.png and a page " + imgSrv.URL + "/page"
-	rewritten := env.server.persistMcpImages(context.Background(), chat.ID, u.User.ID, text)
+	rewritten := env.server.persistMCPImages(context.Background(), chat.ID, u.User.ID, text)
 
 	if strings.Contains(rewritten, imgSrv.URL+"/img.png") {
 		t.Fatalf("image URL was not rewritten: %s", rewritten)
@@ -72,7 +72,7 @@ func TestPersistMcpImagesRewritesToAttachments(t *testing.T) {
 	deadURL := dead.URL
 	dead.Close()
 	text = "![gone](" + deadURL + "/gone.png)"
-	if got := env.server.persistMcpImages(context.Background(), chat.ID, u.User.ID, text); got != text {
+	if got := env.server.persistMCPImages(context.Background(), chat.ID, u.User.ID, text); got != text {
 		t.Fatalf("unreachable image must be left as-is, got %s", got)
 	}
 }

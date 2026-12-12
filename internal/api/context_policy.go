@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 
 	"keryx-server/internal/ai"
@@ -12,6 +13,7 @@ import (
 func (s *Server) compactionThreshold() float64 {
 	pct, err := s.Store.GetCompactionThresholdPct()
 	if err != nil {
+		slog.Warn("context policy: failed to read compaction threshold; using default", "err", err)
 		return ai.DefaultCompactionThreshold
 	}
 	return float64(pct) / 100
@@ -44,6 +46,6 @@ func (s *Server) handleAdminSetContextPolicy(w http.ResponseWriter, r *http.Requ
 		internalError(w, r, "Failed to save context policy", err)
 		return
 	}
-	auditLog(r, "context_policy.set", "", "thresholdPct", *req.ThresholdPct)
+	auditLog(r, "context_policy.set", "", "threshold_pct", *req.ThresholdPct)
 	s.handleAdminGetContextPolicy(w, r)
 }

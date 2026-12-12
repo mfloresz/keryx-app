@@ -154,6 +154,10 @@ func (s *Server) handleAdminCreateInvitation(w http.ResponseWriter, r *http.Requ
 		errorResponse(w, "Missing invitation email", http.StatusBadRequest)
 		return
 	}
+	if !validEmail(email) {
+		errorResponse(w, "Invalid invitation email", http.StatusBadRequest)
+		return
+	}
 
 	// Check if user already exists
 	if _, err := s.Store.GetUserByEmail(email); err == nil {
@@ -162,8 +166,11 @@ func (s *Server) handleAdminCreateInvitation(w http.ResponseWriter, r *http.Requ
 	}
 
 	role := req.Role
-	if role != store.RoleAdmin && role != store.RoleUser {
+	if role == "" {
 		role = store.RoleUser
+	} else if role != store.RoleAdmin && role != store.RoleUser {
+		errorResponse(w, "Invalid role", http.StatusBadRequest)
+		return
 	}
 
 	rawToken := uuid.New().String() + uuid.New().String()
@@ -183,11 +190,7 @@ func (s *Server) handleAdminCreateInvitation(w http.ResponseWriter, r *http.Requ
 	}
 	auditLog(r, "invitation.create", inv.ID, "email", email, "role", role)
 
-	baseURL := strings.TrimSuffix(s.Cfg.AppBaseURL, "/")
-	if baseURL == "" {
-		baseURL = fmt.Sprintf("http://%s", r.Host)
-	}
-	invitationURL := fmt.Sprintf("%s/invite/%s", baseURL, rawToken)
+	invitationURL := fmt.Sprintf("%s/invite/%s", s.publicBaseURL(r), rawToken)
 
 	jsonResponse(w, map[string]any{
 		"invitation": map[string]any{
@@ -356,6 +359,13 @@ func (s *Server) handleAdminSetTitleGenerationPolicy(w http.ResponseWriter, r *h
 		return
 	}
 
+	if req.ModelID != "" {
+		if _, _, err := ai.ResolveModel(req.ModelID); err != nil {
+			errorResponse(w, "Invalid model ID", http.StatusBadRequest)
+			return
+		}
+	}
+
 	if req.FallbackModelID != "" {
 		if _, _, err := ai.ResolveModel(req.FallbackModelID); err != nil {
 			errorResponse(w, "Invalid fallback model ID", http.StatusBadRequest)
@@ -372,7 +382,7 @@ func (s *Server) handleAdminSetTitleGenerationPolicy(w http.ResponseWriter, r *h
 		internalError(w, r, "Failed to save title generation policy", err)
 		return
 	}
-	auditLog(r, "title_policy.set", req.Mode, "modelId", req.ModelID, "fallbackModelId", req.FallbackModelID)
+	auditLog(r, "title_policy.set", req.Mode, "model_id", req.ModelID, "fallback_model_id", req.FallbackModelID)
 
 	jsonResponse(w, policy, http.StatusOK)
 }
@@ -427,7 +437,7 @@ func (s *Server) handleAdminUpdateModelPreset(w http.ResponseWriter, r *http.Req
 		errorResponse(w, "Failed to update model preset", http.StatusInternalServerError)
 		return
 	}
-	auditLog(r, "model_preset.update", presetID, "modelId", req.ModelID)
+	auditLog(r, "model_preset.update", presetID, "model_id", req.ModelID)
 
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }

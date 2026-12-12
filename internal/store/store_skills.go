@@ -1,7 +1,8 @@
 package store
 
 import (
-	"sort"
+	"fmt"
+	"slices"
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -79,7 +80,10 @@ func (s *Store) migrateSkillsCollection(c *core.Collection, users, agents *core.
 	// Legacy skills predate ownership: they were global, so they become
 	// shared skills of the oldest admin. Ownerless rows are the marker —
 	// new skills always carry an owner (enforced in Go validation).
-	adminID, _ := s.oldestAdminID()
+	adminID, aerr := s.oldestAdminID()
+	if aerr != nil {
+		return nil, fmt.Errorf("find oldest admin for legacy skills migration: %w", aerr)
+	}
 	records, err := s.App.FindRecordsByFilter(SkillsCollection, "", "", 0, 0)
 	if err != nil {
 		return nil, err
@@ -239,7 +243,7 @@ func (s *Store) ListEnabledSkillsForUser(userID string) ([]Skill, error) {
 	for _, sk := range byName {
 		out = append(out, sk)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b Skill) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
@@ -294,7 +298,7 @@ func (s *Store) ListSkillsCatalogForUser(userID string) ([]SkillCatalogItem, err
 	for _, item := range byName {
 		out = append(out, item)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	slices.SortFunc(out, func(a, b SkillCatalogItem) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 

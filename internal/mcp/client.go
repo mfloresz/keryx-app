@@ -10,10 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,10 +24,6 @@ import (
 	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-// protocolVersion is kept for the public Tool shape documentation; the SDK
-// negotiates the actual protocol version during Connect.
-const protocolVersion = "2025-03-26"
 
 // Tool is one entry of a server's tools/list result.
 type Tool struct {
@@ -67,12 +66,10 @@ type Config struct {
 // established lazily on first use and reused until Close or a transport
 // error invalidates it.
 type Client struct {
-	// URL and Headers mirror the HTTP Config fields (kept for callers that
-	// constructed the client from a URL); HTTP, when set, is the base client
-	// for the streamable transport before Headers are applied.
-	URL     string
-	Headers map[string]string
-	HTTP    *http.Client
+	// HTTP, when set before first use, is the base client for the
+	// streamable transport before Headers are applied. It must not be
+	// mutated concurrently with calls.
+	HTTP *http.Client
 
 	cfg Config
 
@@ -80,25 +77,31 @@ type Client struct {
 	session *sdkmcp.ClientSession
 }
 
+// NewClient creates a client for the MCP server at url with the given request headers.
 func NewClient(url string, headers map[string]string) *Client {
 	return NewClientFromConfig(Config{URL: url, Headers: headers})
 }
 
+// NewClientFromConfig creates a client from cfg, copying its mutable fields so later caller changes cannot affect it.
 func NewClientFromConfig(cfg Config) *Client {
-	return &Client{
-		URL:     cfg.URL,
-		Headers: cfg.Headers,
-		cfg:     cfg,
-	}
+	// Copy mutable config fields so later caller mutations cannot race
+	// the client (or silently change where it connects).
+	cfg.Headers = maps.Clone(cfg.Headers)
+	cfg.Env = maps.Clone(cfg.Env)
+	cfg.Args = slices.Clone(cfg.Args)
+	return &Client{cfg: cfg}
 }
 
 // cappedBuffer keeps only the last max bytes written (stderr of a stdio
 // server is diagnostic noise for Keryx; bounding it avoids unbounded memory
-// if a server logs forever).
+// if a server logs forever). It is written by the single exec stderr
+// goroutine and never read back, so it needs no synchronization.
 type cappedBuffer struct {
 	buf []byte
 	max int
 }
+
+var _ io.Writer = (*cappedBuffer)(nil)
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	b.buf = append(b.buf, p...)
@@ -112,6 +115,8 @@ type headerTransport struct {
 	base    http.RoundTripper
 	headers map[string]string
 }
+
+var _ http.RoundTripper = headerTransport{}
 
 func (t headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	base := t.base
@@ -139,7 +144,10 @@ func (c *Client) httpClient() *http.Client {
 }
 
 // ensureSession returns the live session, connecting (initialize handshake)
-// on first use. Caller need not hold c.mu.
+// on first use. Caller need not hold c.mu. The mutex IS held across Connect:
+// releasing it would let Close/resetSession miss a session that is still
+// being established (leaking the stdio child process) and would let two
+// concurrent first uses race two connects against each other.
 func (c *Client) ensureSession(ctx context.Context) (*sdkmcp.ClientSession, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -185,7 +193,7 @@ func (c *Client) resetSession() {
 	c.session = nil
 	c.mu.Unlock()
 	if sess != nil {
-		_ = sess.Close()
+		_ = sess.Close() // best-effort: the session is already dropped
 	}
 }
 
@@ -202,15 +210,17 @@ func (c *Client) Close() error {
 	return sess.Close()
 }
 
-func convertTool(t *sdkmcp.Tool) Tool {
+func convertTool(t *sdkmcp.Tool) (Tool, error) {
 	out := Tool{Name: t.Name, Description: t.Description, Title: t.Title}
 	if out.Title == "" && t.Annotations != nil {
 		out.Title = t.Annotations.Title
 	}
 	if t.InputSchema != nil {
-		if raw, err := json.Marshal(t.InputSchema); err == nil {
-			out.InputSchema = raw
+		raw, err := json.Marshal(t.InputSchema)
+		if err != nil {
+			return Tool{}, fmt.Errorf("mcp: marshal input schema for tool %q: %w", t.Name, err)
 		}
+		out.InputSchema = raw
 	}
 	if t.Annotations != nil {
 		out.Annotations = &Annotations{
@@ -218,7 +228,7 @@ func convertTool(t *sdkmcp.Tool) Tool {
 			DestructiveHint: t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint,
 		}
 	}
-	return out
+	return out, nil
 }
 
 // ListTools returns all of the server's tools, following nextCursor
@@ -250,7 +260,11 @@ func (c *Client) ListTools(ctx context.Context) ([]Tool, error) {
 			return nil, err
 		}
 		for _, t := range res.Tools {
-			all = append(all, convertTool(t))
+			converted, err := convertTool(t)
+			if err != nil {
+				return nil, err
+			}
+			all = append(all, converted)
 		}
 		if res.NextCursor == "" {
 			return all, nil
@@ -314,9 +328,11 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments json.RawMe
 		}
 		text := strings.Join(parts, "\n")
 		if text == "" && res.StructuredContent != nil {
-			if raw, mErr := json.Marshal(res.StructuredContent); mErr == nil {
-				text = string(raw)
+			raw, mErr := json.Marshal(res.StructuredContent)
+			if mErr != nil {
+				return "", fmt.Errorf("mcp: marshal structured content for tool %q: %w", name, mErr)
 			}
+			text = string(raw)
 		}
 		if res.IsError {
 			return fmt.Sprintf("MCP tool %s failed: %s", name, text), nil

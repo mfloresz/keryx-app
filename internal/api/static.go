@@ -2,6 +2,7 @@ package api
 
 import (
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path"
@@ -18,7 +19,10 @@ func StaticHandler(staticDir string) http.HandlerFunc {
 	} else {
 		sub, err := fs.Sub(keryxserver.FrontendFS, "frontend/dist")
 		if err != nil {
-			panic(err)
+			slog.Error("static assets unavailable", "err", err)
+			return func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "static assets unavailable", http.StatusInternalServerError)
+			}
 		}
 		fsys = sub
 	}

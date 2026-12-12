@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -40,9 +41,9 @@ var mcpIconExtensions = map[string]string{
 	"image/avif":               ".avif",
 }
 
-// fetchMcpIcon GETs raw through the hardened client and, when the response
+// fetchMCPIcon GETs raw through the hardened client and, when the response
 // is a reasonably sized image, returns its bytes plus a storage filename.
-func fetchMcpIcon(ctx context.Context, raw string) ([]byte, string, bool) {
+func fetchMCPIcon(ctx context.Context, raw string) ([]byte, string, bool) {
 	target, err := validateFetchURL(raw)
 	if err != nil {
 		return nil, "", false
@@ -113,16 +114,16 @@ func faviconHrefFromHTML(body []byte) string {
 	return href
 }
 
-// fetchMcpFavicon discovers an MCP server's favicon: {origin}/favicon.ico
+// fetchMCPFavicon discovers an MCP server's favicon: {origin}/favicon.ico
 // first, then the homepage's <link rel="icon">. Both go through the
 // SSRF-hardened client; redirects are re-validated by it too.
-func fetchMcpFavicon(ctx context.Context, serverURL string) ([]byte, string, bool) {
+func fetchMCPFavicon(ctx context.Context, serverURL string) ([]byte, string, bool) {
 	base, err := url.Parse(strings.TrimSpace(serverURL))
 	if err != nil || base.Host == "" {
 		return nil, "", false
 	}
 	origin := base.Scheme + "://" + base.Host
-	if data, name, ok := fetchMcpIcon(ctx, origin+"/favicon.ico"); ok {
+	if data, name, ok := fetchMCPIcon(ctx, origin+"/favicon.ico"); ok {
 		return data, name, true
 	}
 	// Homepage fallback: many sites only advertise the icon via <link>.
@@ -155,19 +156,21 @@ func fetchMcpFavicon(ctx context.Context, serverURL string) ([]byte, string, boo
 	if err != nil {
 		return nil, "", false
 	}
-	return fetchMcpIcon(ctx, resp.Request.URL.ResolveReference(ref).String())
+	return fetchMCPIcon(ctx, resp.Request.URL.ResolveReference(ref).String())
 }
 
-// syncMcpIcon reconciles the stored favicon after a create (previousURL
+// syncMCPIcon reconciles the stored favicon after a create (previousURL
 // empty) or an update. An unchanged URL with an icon already stored keeps
 // it; a changed URL refetches and clears the stale icon on failure;
 // servers created before icons existed (no icon stored, URL unchanged)
 // retry on the next update so they heal without a backfill job. Stdio or
 // URL-less servers never keep one. Best-effort: errors are swallowed.
-func (s *Server) syncMcpIcon(ctx context.Context, userID string, srv *store.McpServer, previousURL string) {
-	if store.McpTransportOf(srv.Transport) != store.McpTransportHTTP || strings.TrimSpace(srv.URL) == "" {
+func (s *Server) syncMCPIcon(ctx context.Context, userID string, srv *store.MCPServer, previousURL string) {
+	if store.MCPTransportOf(srv.Transport) != store.MCPTransportHTTP || strings.TrimSpace(srv.URL) == "" {
 		if srv.Icon != "" {
-			_ = s.Store.ClearMcpIcon(userID, srv.ID)
+			if err := s.Store.ClearMCPIcon(userID, srv.ID); err != nil {
+				slog.Warn("mcp icon: failed to clear icon", "server", srv.ID, "err", err)
+			}
 			srv.Icon = ""
 		}
 		return
@@ -177,10 +180,12 @@ func (s *Server) syncMcpIcon(ctx context.Context, userID string, srv *store.McpS
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpIconFetchTimeout)
 	defer cancel()
-	data, name, ok := fetchMcpFavicon(ctx, srv.URL)
+	data, name, ok := fetchMCPFavicon(ctx, srv.URL)
 	if !ok {
 		if srv.Icon != "" {
-			_ = s.Store.ClearMcpIcon(userID, srv.ID)
+			if err := s.Store.ClearMCPIcon(userID, srv.ID); err != nil {
+				slog.Warn("mcp icon: failed to clear stale icon", "server", srv.ID, "err", err)
+			}
 			srv.Icon = ""
 		}
 		return
@@ -189,21 +194,21 @@ func (s *Server) syncMcpIcon(ctx context.Context, userID string, srv *store.McpS
 	if err != nil {
 		return
 	}
-	if err := s.Store.SetMcpIcon(userID, srv.ID, file); err != nil {
+	if err := s.Store.SetMCPIcon(userID, srv.ID, file); err != nil {
 		return
 	}
 	srv.Icon = name
 }
 
-// handleGetMcpIcon serves a server's stored favicon to its owner (mirrors
+// handleGetMCPIcon serves a server's stored favicon to its owner (mirrors
 // the avatar endpoint: 204 when there is none).
-func (s *Server) handleGetMcpIcon(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleGetMCPIcon(w http.ResponseWriter, r *http.Request) {
 	srv, ok := s.mcpServerForRequest(w, r)
 	if !ok {
 		return
 	}
 	userID, _ := userIDFromContext(r)
-	data, mediaType, err := s.Store.GetMcpIconData(userID, srv.ID)
+	data, mediaType, err := s.Store.GetMCPIconData(userID, srv.ID)
 	if err != nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

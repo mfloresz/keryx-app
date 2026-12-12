@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"keryx-server/internal/store"
@@ -25,7 +26,8 @@ func agentErrorResponse(w http.ResponseWriter, err error, fallback string) {
 	case errors.Is(err, store.ErrForbidden):
 		errorResponse(w, "Not allowed", http.StatusForbidden)
 	default:
-		errorResponse(w, fallback, http.StatusInternalServerError)
+		slog.Error(fallback, "err", err)
+		writeError(w, fallback, http.StatusInternalServerError)
 	}
 }
 
@@ -67,8 +69,8 @@ func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {
 // Store.CreateAgent/UpdateAgent validate the values (allowed tools, sizes,
 // caps) and reject violations with store.ErrInvalid.
 type agentBundleFields struct {
-	McpRestricted  bool     `json:"mcpRestricted"`
-	McpServerIDs   []string `json:"mcpServerIds"`
+	MCPRestricted  bool     `json:"mcpRestricted"`
+	MCPServerIDs   []string `json:"mcpServerIds"`
 	Tools          []string `json:"tools"`
 	Skills         []string `json:"skills"`
 	Knowledge      []string `json:"knowledge"`
@@ -98,8 +100,8 @@ func (s *Server) handleCreateAgent(w http.ResponseWriter, r *http.Request) {
 		Description:    req.Description,
 		Icon:           req.Icon,
 		SystemPrompt:   req.SystemPrompt,
-		McpRestricted:  req.McpRestricted,
-		McpServerIDs:   req.McpServerIDs,
+		MCPRestricted:  req.MCPRestricted,
+		MCPServerIDs:   req.MCPServerIDs,
 		Tools:          req.Tools,
 		Skills:         req.Skills,
 		Knowledge:      req.Knowledge,
@@ -139,14 +141,16 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name         string `json:"name"`
-		Description  string `json:"description"`
-		SystemPrompt string `json:"systemPrompt"`
-		Icon         string `json:"icon"`
+		Name string `json:"name"`
+		// Description/Icon are pointers so an explicit empty value
+		// clears the field while an omitted field keeps the stored one.
+		Description  *string `json:"description"`
+		SystemPrompt string  `json:"systemPrompt"`
+		Icon         *string `json:"icon"`
 		// Bundle fields are pointers so an omitted field keeps the stored
 		// value while an explicit list (even empty) replaces it.
-		McpRestricted  *bool     `json:"mcpRestricted"`
-		McpServerIDs   *[]string `json:"mcpServerIds"`
+		MCPRestricted  *bool     `json:"mcpRestricted"`
+		MCPServerIDs   *[]string `json:"mcpServerIds"`
 		Tools          *[]string `json:"tools"`
 		Skills         *[]string `json:"skills"`
 		Knowledge      *[]string `json:"knowledge"`
@@ -168,22 +172,22 @@ func (s *Server) handleUpdateAgent(w http.ResponseWriter, r *http.Request) {
 		if req.Name != "" {
 			next.Name = req.Name
 		}
-		if req.Description != "" || req.SystemPrompt != "" || req.Name != "" {
-			next.Description = req.Description
+		if req.Description != nil {
+			next.Description = *req.Description
 		}
-		if req.Icon != "" || req.Name != "" {
-			next.Icon = req.Icon
+		if req.Icon != nil {
+			next.Icon = *req.Icon
 		}
 		if req.SystemPrompt != "" {
 			next.SystemPrompt = req.SystemPrompt
 		}
-		if req.McpRestricted != nil {
-			next.McpRestricted = *req.McpRestricted
+		if req.MCPRestricted != nil {
+			next.MCPRestricted = *req.MCPRestricted
 		}
-		if req.McpServerIDs != nil {
-			next.McpServerIDs = *req.McpServerIDs
-			if req.McpRestricted == nil {
-				next.McpRestricted = true
+		if req.MCPServerIDs != nil {
+			next.MCPServerIDs = *req.MCPServerIDs
+			if req.MCPRestricted == nil {
+				next.MCPRestricted = true
 			}
 		}
 		if req.Tools != nil {
@@ -267,7 +271,7 @@ func (s *Server) handleDuplicateAgent(w http.ResponseWriter, r *http.Request) {
 		agentErrorResponse(w, err, "Failed to duplicate agent")
 		return
 	}
-	auditLog(r, "agent.duplicate", id, "newId", ag.ID, "owner", userID)
+	auditLog(r, "agent.duplicate", id, "new_id", ag.ID, "owner", userID)
 	jsonResponse(w, ag, http.StatusCreated)
 }
 
@@ -348,7 +352,7 @@ func (s *Server) handleArchiveAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.Store.SetAgentArchived(id, userID, req.Archived); err != nil {
-		if err == store.ErrForbidden {
+		if errors.Is(err, store.ErrForbidden) {
 			errorResponse(w, "The principal agent cannot be archived", http.StatusConflict)
 			return
 		}
@@ -357,13 +361,20 @@ func (s *Server) handleArchiveAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	ag, _ := s.Store.GetAgentForStream(id, userID)
 	if ag == nil {
-		// Archived just now: echo the record view with the flag set.
+		// Archived just now (or otherwise unresolvable for streaming):
+		// echo the record with the flag set instead of dereferencing nil.
 		all, _ := s.Store.ListAllAgents(userID)
 		for i := range all {
 			if all[i].ID == id {
 				jsonResponse(w, s.agentResponse(&all[i], userID), http.StatusOK)
 				return
 			}
+		}
+		ag = &store.Agent{
+			ID:       id,
+			OwnerID:  record.GetString("owner"),
+			Name:     record.GetString("name"),
+			Archived: req.Archived,
 		}
 	}
 	jsonResponse(w, s.agentResponse(ag, userID), http.StatusOK)

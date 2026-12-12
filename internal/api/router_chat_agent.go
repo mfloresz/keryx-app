@@ -56,6 +56,13 @@ func (s *Server) handleUpdateChatPreset(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if req.Preset != "" {
+		if _, err := s.Store.GetModelPreset(req.Preset); err != nil {
+			errorResponse(w, "Invalid preset", http.StatusBadRequest)
+			return
+		}
+	}
+
 	unlock := s.lockChat(chatID)
 	defer unlock()
 

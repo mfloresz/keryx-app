@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -27,22 +29,23 @@ type mcpServerRequest struct {
 }
 
 func mcpErrorResponse(w http.ResponseWriter, err error, fallback string) {
-	if err == store.ErrNotFound {
+	if errors.Is(err, store.ErrNotFound) {
 		errorResponse(w, "MCP server not found", http.StatusNotFound)
 		return
 	}
-	if err == store.ErrInvalid {
+	if errors.Is(err, store.ErrInvalid) {
 		errorResponse(w, "Invalid MCP server (name unique per user; http needs an http(s) URL, stdio needs a command)", http.StatusBadRequest)
 		return
 	}
-	errorResponse(w, fallback, http.StatusInternalServerError)
+	slog.Error(fallback, "err", err)
+	writeError(w, fallback, http.StatusInternalServerError)
 }
 
 // mcpServerForRequest resolves the {id} path value against the caller's own
 // servers. Another user's server answers 404, indistinguishable from missing.
-func (s *Server) mcpServerForRequest(w http.ResponseWriter, r *http.Request) (*store.McpServer, bool) {
+func (s *Server) mcpServerForRequest(w http.ResponseWriter, r *http.Request) (*store.MCPServer, bool) {
 	userID, _ := userIDFromContext(r)
-	srv, err := s.Store.GetMcpServerForUser(userID, r.PathValue("id"))
+	srv, err := s.Store.GetMCPServerForUser(userID, r.PathValue("id"))
 	if err != nil {
 		errorResponse(w, "MCP server not found", http.StatusNotFound)
 		return nil, false
@@ -54,7 +57,7 @@ func (s *Server) mcpServerForRequest(w http.ResponseWriter, r *http.Request) (*s
 // local command on this host, so only admins may register it; remote HTTP
 // URLs from non-admins must pass the same SSRF guard as fetch_url.
 func (s *Server) mcpTransportAllowed(w http.ResponseWriter, r *http.Request, transport, url string) bool {
-	if store.McpTransportOf(transport) == store.McpTransportStdio {
+	if store.MCPTransportOf(transport) == store.MCPTransportStdio {
 		if !s.isRequestAdmin(r) {
 			errorResponse(w, "stdio MCP servers require an administrator", http.StatusForbidden)
 			return false
@@ -70,14 +73,14 @@ func (s *Server) mcpTransportAllowed(w http.ResponseWriter, r *http.Request, tra
 	return true
 }
 
-func (s *Server) handleListMcpServers(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListMCPServers(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
-	servers, err := s.Store.ListMcpServersForUser(userID)
+	servers, err := s.Store.ListMCPServersForUser(userID)
 	if err != nil {
 		internalError(w, r, "Failed to list MCP servers", err)
 		return
 	}
-	out := make([]store.McpServerInfo, 0, len(servers))
+	out := make([]store.MCPServerInfo, 0, len(servers))
 	for i := range servers {
 		out = append(out, servers[i].Info())
 	}
@@ -87,8 +90,8 @@ func (s *Server) handleListMcpServers(w http.ResponseWriter, r *http.Request) {
 // mcpServerFromRequest maps the wire shape onto the store shape. A present
 // instructions field (even empty) marks InstructionsSet so updates can
 // distinguish "clear instructions" from "leave them alone".
-func mcpServerFromRequest(req *mcpServerRequest) *store.McpServer {
-	srv := &store.McpServer{
+func mcpServerFromRequest(req *mcpServerRequest) *store.MCPServer {
+	srv := &store.MCPServer{
 		Name: req.Name, Transport: req.Transport, Auth: req.Auth, URL: req.URL,
 		Command: req.Command, Args: req.Args, Env: req.Env,
 		Enabled: req.Enabled, Headers: req.Headers, DisabledTools: req.DisabledTools,
@@ -100,7 +103,7 @@ func mcpServerFromRequest(req *mcpServerRequest) *store.McpServer {
 	return srv
 }
 
-func (s *Server) handleCreateMcpServer(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateMCPServer(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	var req mcpServerRequest
 	if err := readJSONBody(r, &req); err != nil {
@@ -112,18 +115,18 @@ func (s *Server) handleCreateMcpServer(w http.ResponseWriter, r *http.Request) {
 	}
 	srv := mcpServerFromRequest(&req)
 	srv.OwnerID = userID
-	created, err := s.Store.CreateMcpServer(srv)
+	created, err := s.Store.CreateMCPServer(srv)
 	if err != nil {
 		mcpErrorResponse(w, err, "Failed to create MCP server")
 		return
 	}
-	s.invalidateMcpCacheForUser(userID, created.ID)
+	s.invalidateMCPCacheForUser(userID, created.ID)
 	auditLog(r, "mcp_server.create", created.ID, "name", created.Name)
-	s.syncMcpIcon(r.Context(), userID, created, "")
+	s.syncMCPIcon(r.Context(), userID, created, "")
 	jsonResponse(w, created.Info(), http.StatusCreated)
 }
 
-func (s *Server) handleUpdateMcpServer(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleUpdateMCPServer(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	existing, ok := s.mcpServerForRequest(w, r)
 	if !ok {
@@ -146,34 +149,34 @@ func (s *Server) handleUpdateMcpServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	srv := mcpServerFromRequest(&req)
-	updated, err := s.Store.UpdateMcpServer(userID, existing.ID, srv)
+	updated, err := s.Store.UpdateMCPServer(userID, existing.ID, srv)
 	if err != nil {
 		mcpErrorResponse(w, err, "Failed to update MCP server")
 		return
 	}
-	s.invalidateMcpCacheForUser(userID, updated.ID)
+	s.invalidateMCPCacheForUser(userID, updated.ID)
 	auditLog(r, "mcp_server.update", updated.ID, "name", updated.Name)
-	s.syncMcpIcon(r.Context(), userID, updated, existing.URL)
+	s.syncMCPIcon(r.Context(), userID, updated, existing.URL)
 	jsonResponse(w, updated.Info(), http.StatusOK)
 }
 
-func (s *Server) handleDeleteMcpServer(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleDeleteMCPServer(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	existing, ok := s.mcpServerForRequest(w, r)
 	if !ok {
 		return
 	}
-	if err := s.Store.DeleteMcpServer(userID, existing.ID); err != nil {
+	if err := s.Store.DeleteMCPServer(userID, existing.ID); err != nil {
 		mcpErrorResponse(w, err, "Failed to delete MCP server")
 		return
 	}
-	s.invalidateMcpCacheForUser(userID, existing.ID)
+	s.invalidateMCPCacheForUser(userID, existing.ID)
 	auditLog(r, "mcp_server.delete", existing.ID)
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
 
-// handleTestMcpServer connects to the server and lists its tools.
-func (s *Server) handleTestMcpServer(w http.ResponseWriter, r *http.Request) {
+// handleTestMCPServer connects to the server and lists its tools.
+func (s *Server) handleTestMCPServer(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.mcpServerForRequest(w, r)
 	if !ok {
 		return

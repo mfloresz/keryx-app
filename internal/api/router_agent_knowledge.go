@@ -54,6 +54,9 @@ func (s *Server) agentKnowledgeMeta(ids []string, ownerID string) []store.Attach
 // resolved against the agent's owner: agents are strictly per-user, so the
 // owner is the requester for every agent they can see.
 func (s *Server) agentResponse(ag *store.Agent, requesterID string) agentJSON {
+	if ag == nil {
+		return agentJSON{Agent: store.Agent{}}
+	}
 	owner := ag.OwnerID
 	if owner == "" {
 		owner = requesterID
@@ -168,7 +171,7 @@ func (s *Server) handleDeleteAgentKnowledge(w http.ResponseWriter, r *http.Reque
 		internalError(w, r, "Failed to update agent knowledge", err)
 		return
 	}
-	auditLog(r, "agent.knowledge.delete", agentID, "attachmentId", attachmentID, "owner", view.OwnerID)
+	auditLog(r, "agent.knowledge.delete", agentID, "attachment_id", attachmentID, "owner", view.OwnerID)
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
 

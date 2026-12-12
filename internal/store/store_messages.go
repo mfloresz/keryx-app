@@ -290,6 +290,8 @@ func extractSnippet(data string, query string) (role string, snippet string) {
 		} `json:"parts"`
 		Content string `json:"content"`
 	}
+	// Best-effort decode: corrupt payloads fall back to the raw data
+	// as the searchable text below.
 	_ = json.Unmarshal([]byte(data), &m)
 	role = m.Role
 	fullText := m.Content

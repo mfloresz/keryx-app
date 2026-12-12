@@ -15,7 +15,10 @@ import (
 // store_usage.go).
 
 func (s *Server) dailyQuotaLimit() int64 {
-	if tokens, configured, err := s.Store.GetDailyQuota(); err == nil && configured {
+	tokens, configured, err := s.Store.GetDailyQuota()
+	if err != nil {
+		slog.Warn("daily quota: failed to read configured quota; falling back to env", "err", err)
+	} else if configured {
 		return tokens
 	}
 	if s.Cfg != nil {
@@ -33,7 +36,7 @@ func (s *Server) dailyQuotaExceeded(userID string) bool {
 	if err != nil {
 		// Fail-open by design (see header), but observable: a broken usage
 		// store must not silently disable the quota.
-		slog.Warn("daily quota: failed to read today's usage; treating as not exceeded", "error", err, "user", userID)
+		slog.Warn("daily quota: failed to read today's usage; treating as not exceeded", "err", err, "user", userID)
 		return false
 	}
 	return used >= limit
@@ -51,7 +54,7 @@ func (s *Server) recordRunUsage(chatID, userID string, usage ai.Usage, contextLi
 		return
 	}
 	if err := s.Store.AddUserUsage(userID, total); err != nil {
-		slog.Error("daily quota: failed to record run usage", "error", err, "user", userID, "tokens", total)
+		slog.Error("daily quota: failed to record run usage", "err", err, "user", userID, "tokens", total)
 	}
 	if chatID == "" {
 		return
@@ -61,11 +64,11 @@ func (s *Server) recordRunUsage(chatID, userID string, usage ai.Usage, contextLi
 		ContextLimitTokens int `json:"contextLimitTokens,omitempty"`
 	}{Usage: usage, ContextLimitTokens: contextLimitTokens})
 	if err != nil {
-		slog.Error("daily quota: failed to encode run usage for chat", "error", err, "chat", chatID)
+		slog.Error("daily quota: failed to encode run usage for chat", "err", err, "chat", chatID)
 		return
 	}
 	if _, err := s.Store.UpdateChatLastUsage(chatID, userID, raw); err != nil {
-		slog.Error("daily quota: failed to store last usage on chat", "error", err, "chat", chatID, "user", userID)
+		slog.Error("daily quota: failed to store last usage on chat", "err", err, "chat", chatID, "user", userID)
 	}
 }
 
@@ -75,7 +78,7 @@ func (s *Server) handleGetUsageToday(w http.ResponseWriter, r *http.Request) {
 	userID, _ := userIDFromContext(r)
 	used, err := s.Store.GetUserTokensToday(userID)
 	if err != nil {
-		slog.Warn("daily quota: failed to read today's usage for display", "error", err, "user", userID)
+		slog.Warn("daily quota: failed to read today's usage for display", "err", err, "user", userID)
 	}
 	jsonResponse(w, map[string]any{"tokens": used, "quota": s.dailyQuotaLimit()}, http.StatusOK)
 }
@@ -83,7 +86,10 @@ func (s *Server) handleGetUsageToday(w http.ResponseWriter, r *http.Request) {
 // handleAdminGetDailyQuota reports the effective daily quota and where it
 // comes from (database setting or environment fallback).
 func (s *Server) handleAdminGetDailyQuota(w http.ResponseWriter, r *http.Request) {
-	_, configured, _ := s.Store.GetDailyQuota()
+	_, configured, qerr := s.Store.GetDailyQuota()
+	if qerr != nil {
+		slog.Warn("daily quota: failed to read configured quota", "err", qerr)
+	}
 	source := "environment"
 	if configured {
 		source = "database"

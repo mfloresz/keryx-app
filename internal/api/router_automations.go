@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -41,7 +42,7 @@ func (s *Server) StartScheduler() {
 func (s *Server) schedulerTick() {
 	due, err := s.Store.ListDueAutomations(time.Now())
 	if err != nil {
-		slog.Error("scheduler: list due automations failed", "error", err)
+		slog.Error("scheduler: list due automations failed", "err", err)
 		return
 	}
 	for _, auto := range due {
@@ -70,7 +71,7 @@ func (s *Server) seedAutomationNextRun(auto store.Automation) {
 		return // one-shot already due/past: nothing to seed
 	}
 	if mErr := s.Store.MarkAutomationRan(auto.ID, true, next); mErr != nil {
-		slog.Warn("failed to seed automation next_run", "automation", auto.ID, "error", mErr)
+		slog.Warn("failed to seed automation next_run", "automation", auto.ID, "err", mErr)
 	}
 }
 
@@ -130,7 +131,8 @@ func automationErrorResponse(w http.ResponseWriter, err error, fallback string) 
 	case errors.Is(err, store.ErrLimitReached):
 		errorResponse(w, "Automation limit reached (20)", http.StatusBadRequest)
 	default:
-		errorResponse(w, fallback, http.StatusInternalServerError)
+		slog.Error(fallback, "err", err)
+		writeError(w, fallback, http.StatusInternalServerError)
 	}
 }
 
@@ -170,6 +172,10 @@ func (s *Server) handleCreateAutomation(w http.ResponseWriter, r *http.Request) 
 	}
 	if strings.Contains(req.Delivery, "telegram") && !s.telegramDeliveryAvailable(userID) {
 		errorResponse(w, "Telegram is not linked for this account", http.StatusBadRequest)
+		return
+	}
+	if err := validateWebhookOutURL(req.WebhookOutURL); err != nil {
+		errorResponse(w, "Invalid webhookOutUrl", http.StatusBadRequest)
 		return
 	}
 	// The agent must be visible to the owner (same rule as chat streams).
@@ -265,6 +271,10 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		next.Schedule = *req.Schedule
 	}
 	if req.WebhookOutURL != nil {
+		if err := validateWebhookOutURL(*req.WebhookOutURL); err != nil {
+			errorResponse(w, "Invalid webhookOutUrl", http.StatusBadRequest)
+			return
+		}
 		next.WebhookOutURL = *req.WebhookOutURL
 	}
 	if req.OutputSchema != nil {
@@ -413,6 +423,23 @@ func truncateRunes(s string, max int) string {
 	return string(runes[:max])
 }
 
+// truncateBytes cuts s to at most max BYTES without splitting a rune.
+// Store validators bound prompt sizes in bytes (e.g. task prompts), so a
+// rune-count cap is not sufficient for multibyte text.
+func truncateBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > max {
+			break
+		}
+		cut = i
+	}
+	return s[:cut]
+}
+
 // runAutomationOnce executes one scheduled/manual automation run as a
 // durable task: each run gets a fresh chat (its isolated execution
 // thread) and a task row, then runs synchronously through the shared
@@ -429,7 +456,9 @@ func (s *Server) automationChecksTriggered(auto store.Automation) bool {
 	}
 	var since time.Time
 	if auto.LastRun != "" {
-		since, _ = time.Parse(time.RFC3339, auto.LastRun)
+		// Stored timestamps may use PocketBase's space-separated
+		// format; an unparseable value leaves since zero (trigger).
+		since, _ = parseStoredTime(auto.LastRun)
 	}
 	if since.IsZero() {
 		return true
@@ -487,7 +516,9 @@ func (s *Server) runAutomationOnce(auto store.Automation, trigger string, outcom
 		s.autoMu.Unlock()
 		next := nextRunAfter(auto.Schedule, time.Now())
 		if err := s.Store.RecordAutomationRun(auto.ID, store.AutomationRunStatusSkipped, "overlap skipped", "", 0); err == nil {
-			_ = s.Store.MarkAutomationRan(auto.ID, true, next)
+			if err := s.Store.MarkAutomationRan(auto.ID, true, next); err != nil {
+				slog.Warn("automation: failed to mark overlap-skipped run", "automation", auto.ID, "err", err)
+			}
 		}
 		return
 	}
@@ -555,17 +586,17 @@ func (s *Server) runAutomationOnceInner(auto store.Automation, trigger string, o
 			Kind:      store.ChatKindTask,
 		}, auto.OwnerID)
 		if cErr != nil {
-			slog.Error("automation: failed to create chat", "automation", auto.ID, "error", cErr)
+			slog.Error("automation: failed to create chat", "automation", auto.ID, "err", cErr)
 			s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to create chat", "", 0, next)
 			return
 		}
 		chatID = saved.ID
 		if sErr := s.Store.SetAutomationChat(auto.ID, chatID); sErr != nil {
-			slog.Warn("automation: failed to link chat", "automation", auto.ID, "error", sErr)
+			slog.Warn("automation: failed to link chat", "automation", auto.ID, "err", sErr)
 		}
 	}
 	if _, pErr := s.persistTaskUserMessage(chatID, rendered); pErr != nil {
-		slog.Error("automation: failed to persist task prompt", "automation", auto.ID, "error", pErr)
+		slog.Error("automation: failed to persist task prompt", "automation", auto.ID, "err", pErr)
 		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to persist task prompt", "", 0, next)
 		return
 	}
@@ -584,7 +615,7 @@ func (s *Server) runAutomationOnceInner(auto store.Automation, trigger string, o
 		Delivery:        auto.Delivery,
 	}, auto.OwnerID)
 	if tErr != nil {
-		slog.Error("automation: failed to create task", "automation", auto.ID, "error", tErr)
+		slog.Error("automation: failed to create task", "automation", auto.ID, "err", tErr)
 		s.recordAutomationOutcomeOnce(outcomeRecorded, auto, false, "failed to create task", "", 0, next)
 		return
 	}
@@ -625,10 +656,10 @@ func (s *Server) recordAutomationOutcome(auto store.Automation, success bool, su
 		status = store.AutomationRunStatusError
 	}
 	if err := s.Store.RecordAutomationRun(auto.ID, status, summary, outputMessageID, tokens); err != nil {
-		slog.Error("automation: failed to record run", "automation", auto.ID, "error", err)
+		slog.Error("automation: failed to record run", "automation", auto.ID, "err", err)
 	}
 	if err := s.Store.MarkAutomationRan(auto.ID, success, next); err != nil {
-		slog.Error("automation: failed to mark run", "automation", auto.ID, "error", err)
+		slog.Error("automation: failed to mark run", "automation", auto.ID, "err", err)
 	}
 }
 
@@ -638,10 +669,44 @@ func (s *Server) postAutomationWebhook(auto store.Automation, status, summary, c
 	s.postWebhookOut(auto.ID, auto.AgentID, auto.WebhookOutURL, status, summary, chatID)
 }
 
+// parseWebhookOutURL parses an outbound webhook URL (empty means unset).
+// Unlike fetch_url (model-driven, prompt-injection exposed), webhook URLs
+// are explicit operator configuration: LAN/localhost receivers (n8n, Home
+// Assistant) are a first-class use case, so no public-IP/SSRF filtering or
+// DNS resolution is applied — only scheme/host syntax is checked. Embedded
+// credentials are allowed for the same reason; they are never logged.
+func parseWebhookOutURL(raw string) (*url.URL, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, errors.New("only http and https URLs are allowed")
+	}
+	if u.Host == "" {
+		return nil, errors.New("missing host")
+	}
+	return u, nil
+}
+
+func validateWebhookOutURL(raw string) error {
+	_, err := parseWebhookOutURL(raw)
+	return err
+}
+
 // postWebhookOut is the shared outbound-webhook poster for automations and
 // manual tasks.
-func (s *Server) postWebhookOut(id, agentID, url, status, summary, chatID string) {
-	if url == "" {
+func (s *Server) postWebhookOut(id, agentID, rawURL, status, summary, chatID string) {
+	if strings.TrimSpace(rawURL) == "" {
+		return
+	}
+	target, err := parseWebhookOutURL(rawURL)
+	if err != nil {
+		// Log only the id: the URL may carry a secret query token.
+		slog.Warn("webhook: invalid URL", "id", id)
 		return
 	}
 	payload, err := json.Marshal(map[string]string{
@@ -652,22 +717,33 @@ func (s *Server) postWebhookOut(id, agentID, url, status, summary, chatID string
 		"chatId":       chatID,
 	})
 	if err != nil {
+		slog.Warn("webhook: failed to marshal payload", "id", id, "err", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target.String(), bytes.NewReader(payload))
 	if err != nil {
-		slog.Warn("webhook: invalid URL", "id", id, "error", err)
+		slog.Warn("webhook: invalid URL", "id", id)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		slog.Warn("webhook failed", "id", id, "error", err)
+		slog.Warn("webhook failed", "id", id, "err", sanitizeURLError(err))
 		return
 	}
 	resp.Body.Close()
+}
+
+// sanitizeURLError unwraps *url.Error to its inner error so logs never
+// carry a full URL (which may embed credentials or tokens).
+func sanitizeURLError(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return urlErr.Err
+	}
+	return err
 }
 
 // isValidJSONOutput reports whether text is a JSON value, tolerating a

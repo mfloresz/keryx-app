@@ -1,3 +1,5 @@
+// Package keryxserver embeds the built frontend assets served by
+// the API package.
 package keryxserver
 
 import "embed"

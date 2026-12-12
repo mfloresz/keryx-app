@@ -194,6 +194,8 @@ func injectFileParts(_ context.Context, msgs []*schema.Message, rawBody []byte) 
 	for i, msg := range msgs {
 		var files []wireFilePart
 		if msg.Extra != nil {
+			// Internal producer (buildSchemaMessages) always stores
+			// []wireFilePart under this key; a miss means no files.
 			files, _ = msg.Extra[extraFilePartsKey].([]wireFilePart)
 		}
 		if len(files) == 0 {

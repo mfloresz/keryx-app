@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"keryx-server/internal/store"
@@ -129,6 +130,7 @@ func (s *Server) deliverTaskToInbox(task store.AgentTask, text string) (string, 
 		Text:          truncateRunes(text, 2000),
 	}, task.OwnerID)
 	if err != nil {
+		slog.Warn("task delivery: failed to create notification", "task", task.ID, "err", err)
 		return "", false
 	}
 	return notif.ID, true

@@ -15,6 +15,7 @@ const (
 	MemoryProposalRejected = "rejected"
 )
 
+// MemoryProposal is a staged user-memory change awaiting user review.
 type MemoryProposal struct {
 	ID        string `json:"id"`
 	Content   string `json:"content"`

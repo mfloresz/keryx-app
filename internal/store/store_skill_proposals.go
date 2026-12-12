@@ -22,6 +22,7 @@ const (
 	SkillProposalDelete = "delete"
 )
 
+// SkillProposal is a staged skill change awaiting user approval.
 type SkillProposal struct {
 	ID           string   `json:"id"`
 	OwnerID      string   `json:"ownerId,omitempty"`
@@ -83,6 +84,7 @@ func skillProposalFromRecord(r *core.Record) *SkillProposal {
 	}
 }
 
+// CreateSkillProposal stages a skill change for ownerID.
 func (s *Store) CreateSkillProposal(p *SkillProposal, ownerID string) (*SkillProposal, error) {
 	p.Name = strings.TrimSpace(p.Name)
 	if ownerID == "" || p.AgentID == "" {
@@ -117,6 +119,7 @@ func (s *Store) CreateSkillProposal(p *SkillProposal, ownerID string) (*SkillPro
 	return skillProposalFromRecord(record), nil
 }
 
+// ListSkillProposals lists proposals filtered by agent and status.
 func (s *Store) ListSkillProposals(ownerID, agentID, status string) ([]SkillProposal, error) {
 	filter := "owner = {:o} && agent_id = {:a}"
 	params := dbx.Params{"o": ownerID, "a": agentID}
@@ -135,6 +138,7 @@ func (s *Store) ListSkillProposals(ownerID, agentID, status string) ([]SkillProp
 	return out, nil
 }
 
+// GetSkillProposal returns one proposal by id for its owner.
 func (s *Store) GetSkillProposal(id, ownerID string) (*SkillProposal, error) {
 	record, err := s.App.FindFirstRecordByFilter(SkillProposalsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {
@@ -143,6 +147,7 @@ func (s *Store) GetSkillProposal(id, ownerID string) (*SkillProposal, error) {
 	return skillProposalFromRecord(record), nil
 }
 
+// DecideSkillProposal records a proposal's decision (applied or rejected).
 func (s *Store) DecideSkillProposal(id, ownerID, status string) error {
 	if status != SkillProposalApplied && status != SkillProposalRejected {
 		return ErrInvalid
@@ -155,6 +160,7 @@ func (s *Store) DecideSkillProposal(id, ownerID, status string) error {
 	return s.App.Save(record)
 }
 
+// DeleteSkillProposal removes a proposal.
 func (s *Store) DeleteSkillProposal(id, ownerID string) error {
 	record, err := s.App.FindFirstRecordByFilter(SkillProposalsCollection, "id = {:id} && owner = {:o}", dbx.Params{"id": id, "o": ownerID})
 	if err != nil {

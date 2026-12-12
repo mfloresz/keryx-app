@@ -1,6 +1,8 @@
 package store
 
 import (
+	"fmt"
+
 	"ganigeorgiev.com/pocketbase/dbx"
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
@@ -137,7 +139,10 @@ func (s *Store) GetChatArtifact(chatID, artifactID string, version int) (*ChatAr
 			1, 0,
 			dbx.Params{"chat": chatID, "aid": artifactID},
 		)
-		if err != nil || len(records) == 0 {
+		if err != nil {
+			return nil, fmt.Errorf("get chat artifact: %w", err)
+		}
+		if len(records) == 0 {
 			return nil, ErrNotFound
 		}
 		return chatArtifactFromRecord(records[0]), nil

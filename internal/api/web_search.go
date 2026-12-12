@@ -117,7 +117,7 @@ func (s *Server) handleWebSearchConfig(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.Store.GetWebSearchConfig()
 	if err != nil {
 		// If we can't load config, treat as disabled — don't break the frontend.
-		slog.Error("Failed to load web search config for public endpoint", "error", err)
+		slog.Error("Failed to load web search config for public endpoint", "err", err)
 		jsonResponse(w, webSearchPublicResponse{Enabled: false}, http.StatusOK)
 		return
 	}
@@ -141,7 +141,7 @@ func execWebSearchTool(ctx context.Context, gate *pacingLimiter, braveAPIKey, ch
 	}
 	result, err := callBraveSearch(ctx, gate, braveAPIKey, params.Query, 10)
 	if err != nil {
-		slog.Warn("Brave search tool call failed", "error", err, "chat", chatID, "user", userID)
+		slog.Warn("Brave search tool call failed", "err", err, "chat", chatID, "user", userID)
 		return "Web search is temporarily unavailable. Continue answering from your own knowledge and mention that the live search failed.", nil
 	}
 	if onSource != nil {
@@ -316,7 +316,20 @@ func callBraveSearchOnce(ctx context.Context, apiKey, query string, count int) (
 	// only decompresses gzip transparently when it adds the header itself.
 	req.Header.Set("X-Subscription-Token", apiKey)
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(next *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			// Never forward the subscription token to a different host:
+			// Go only strips known-sensitive headers, not custom ones.
+			if len(via) > 0 && next.URL.Host != via[0].URL.Host {
+				next.Header.Del("X-Subscription-Token")
+			}
+			return nil
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("brave search request failed: %w", err)
@@ -324,7 +337,7 @@ func callBraveSearchOnce(ctx context.Context, apiKey, query string, count int) (
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 		httpErr := &braveHTTPError{status: resp.StatusCode, body: string(body)}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			retryAfter, quotaExhausted := parseBraveRateLimit(resp.Header, body)
@@ -334,7 +347,7 @@ func callBraveSearchOnce(ctx context.Context, apiKey, query string, count int) (
 		return nil, httpErr
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, fmt.Errorf("read brave response: %w", err)
 	}

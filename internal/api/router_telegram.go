@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -35,8 +37,9 @@ type telegramConfigJSON struct {
 }
 
 func telegramConfigView(cfg *store.TelegramConfig) telegramConfigJSON {
-	view := telegramConfigJSON{Configured: cfg.BotToken != ""}
+	view := telegramConfigJSON{}
 	if cfg != nil {
+		view.Configured = cfg.BotToken != ""
 		view.Enabled = cfg.Enabled
 		view.MainAgentID = cfg.MainAgentID
 		view.AllowedIDs = cfg.AllowedIDs
@@ -99,11 +102,24 @@ func (s *Server) handleSetTelegramConfig(w http.ResponseWriter, r *http.Request)
 		internalError(w, r, "Failed to save telegram config", err)
 		return
 	}
-	auditLog(r, "telegram_config.set", "", "enabled", req.Enabled, "mainAgent", req.MainAgentID)
+	auditLog(r, "telegram_config.set", "", "enabled", req.Enabled, "main_agent", req.MainAgentID)
 	// Restart this user's poller so changes apply without a server restart.
 	s.restartTelegramBotForUser(userID)
 	saved, _ := s.Store.GetTelegramConfigForUser(userID)
 	jsonResponse(w, telegramConfigView(saved), http.StatusOK)
+}
+
+// sanitizeTelegramErr strips the request URL (which embeds the bot
+// token) from transport errors before they reach logs or callers.
+func sanitizeTelegramErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return fmt.Errorf("telegram request failed: %w", urlErr.Err)
+	}
+	return fmt.Errorf("telegram request failed")
 }
 
 func telegramValidateToken(token string) error {
@@ -111,11 +127,11 @@ func telegramValidateToken(token string) error {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf(telegramAPIBase+"getMe", token), nil)
 	if err != nil {
-		return err
+		return sanitizeTelegramErr(err)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return sanitizeTelegramErr(err)
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -144,12 +160,12 @@ func telegramSendAPI(token string, chatID int64, text, parseMode string) (int64,
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf(telegramAPIBase+"sendMessage", token), bytes.NewReader(payload))
 	if err != nil {
-		return 0, err
+		return 0, sanitizeTelegramErr(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, sanitizeTelegramErr(err)
 	}
 	defer resp.Body.Close()
 	var out struct {
@@ -172,7 +188,7 @@ func telegramSendAPI(token string, chatID int64, text, parseMode string) (int64,
 // telegramSend is the plain-text sender for bot system messages.
 func telegramSend(token string, chatID int64, text string) {
 	if _, err := telegramSendAPI(token, chatID, text, ""); err != nil {
-		slog.Warn("telegram send failed", "error", err)
+		slog.Warn("telegram send failed", "err", err)
 	}
 }
 
@@ -188,10 +204,10 @@ func telegramSendFormatted(token string, chatID int64, markdown string, useMarkd
 		id, err := telegramSendAPI(token, chatID, converted, telegramParseModeFor(useMarkdownV2))
 		if err != nil {
 			slog.Warn("telegram formatted send failed, falling back to plain text",
-				"error", err, "parseMode", telegramParseModeFor(useMarkdownV2))
+				"err", err, "parse_mode", telegramParseModeFor(useMarkdownV2))
 			id, err = telegramSendAPI(token, chatID, chunk, "")
 			if err != nil {
-				slog.Warn("telegram plain fallback send failed", "error", err)
+				slog.Warn("telegram plain fallback send failed", "err", err)
 				continue
 			}
 		}
@@ -295,7 +311,7 @@ func (s *Server) restartTelegramBotForUser(ownerID string) {
 func (s *Server) StartTelegramBots() {
 	cfgs, err := s.Store.ListEnabledTelegramConfigs()
 	if err != nil {
-		slog.Warn("telegram: failed to list configs", "error", err)
+		slog.Warn("telegram: failed to list configs", "err", err)
 		return
 	}
 	for _, cfg := range cfgs {
@@ -318,7 +334,7 @@ func (s *Server) startTelegramForConfig(cfg store.TelegramConfig) {
 	s.telegramCancels[cfg.OwnerUserID] = cancel
 	s.telegramMu.Unlock()
 	go s.telegramPollLoop(ctx, cfg)
-	slog.Info("telegram bot polling started", "owner", cfg.OwnerUserID, "mainAgent", cfg.MainAgentID)
+	slog.Info("telegram bot polling started", "owner", cfg.OwnerUserID, "main_agent", cfg.MainAgentID)
 }
 
 type telegramUpdate struct {
@@ -347,7 +363,7 @@ func (s *Server) telegramPollLoop(ctx context.Context, cfg store.TelegramConfig)
 		url := fmt.Sprintf(telegramAPIBase+"getUpdates?timeout=25&offset=%d", cfg.BotToken, offset)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			slog.Error("telegram poll: failed to build getUpdates request; stopping poll loop", "error", err)
+			slog.Error("telegram poll: failed to build getUpdates request; stopping poll loop", "err", sanitizeTelegramErr(err))
 			return
 		}
 		resp, err := client.Do(req)
@@ -355,7 +371,7 @@ func (s *Server) telegramPollLoop(ctx context.Context, cfg store.TelegramConfig)
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Warn("telegram getUpdates failed", "error", err)
+			slog.Warn("telegram getUpdates failed", "err", sanitizeTelegramErr(err))
 			select {
 			case <-ctx.Done():
 				return
@@ -371,7 +387,7 @@ func (s *Server) telegramPollLoop(ctx context.Context, cfg store.TelegramConfig)
 		respStatus := resp.Status
 		resp.Body.Close()
 		if decodeErr != nil || !out.OK {
-			slog.Warn("telegram getUpdates returned non-OK or undecodable response", "status", respStatus, "error", decodeErr)
+			slog.Warn("telegram getUpdates returned non-OK or undecodable response", "status", respStatus, "err", decodeErr)
 			select {
 			case <-ctx.Done():
 				return
@@ -426,7 +442,7 @@ func (s *Server) handleTelegramMessage(cfg store.TelegramConfig, upd telegramUpd
 	case strings.HasPrefix(text, "/tareas"):
 		tasks, err := s.Store.ListTasks(ownerID, "")
 		if err != nil {
-			slog.Warn("telegram: failed to list tasks", "error", err, "owner", ownerID)
+			slog.Warn("telegram: failed to list tasks", "err", err, "owner", ownerID)
 		}
 		if len(tasks) == 0 {
 			telegramSend(token, chatID, "No tasks yet.")
@@ -455,7 +471,7 @@ func (s *Server) handleTelegramMessage(cfg store.TelegramConfig, upd telegramUpd
 		id := strings.TrimSpace(strings.TrimPrefix(text, "/stop"))
 		tasks, err := s.Store.ListTasks(ownerID, "")
 		if err != nil {
-			slog.Warn("telegram: failed to list tasks", "error", err, "owner", ownerID)
+			slog.Warn("telegram: failed to list tasks", "err", err, "owner", ownerID)
 		}
 		for _, task := range tasks {
 			if strings.HasPrefix(task.ID, id) && id != "" {
@@ -487,7 +503,7 @@ func (s *Server) cancelTask(_ context.Context, task store.AgentTask) {
 	}
 	if task.Status == store.TaskStatusQueued {
 		if err := s.Store.UpdateTaskStatus(task.ID, store.TaskStatusCancelled, nil); err != nil {
-			slog.Error("task cancel: failed to mark task cancelled", "task", task.ID, "error", err)
+			slog.Error("task cancel: failed to mark task cancelled", "task", task.ID, "err", err)
 		}
 	}
 }

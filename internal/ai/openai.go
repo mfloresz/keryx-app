@@ -38,6 +38,8 @@ type OpenAIProvider struct {
 	SessionID string
 }
 
+var _ Provider = (*OpenAIProvider)(nil)
+
 // reasoningEffort extracts the reasoning effort from a model variant string
 // like "openai/gpt-5.6-luna (reasoning: medium)". Returns "" for plain models.
 // The effort is fixed per catalog model (never chosen at request time), and is
@@ -107,7 +109,7 @@ func (p *OpenAIProvider) requestModel(req ChatRequest) string {
 // stays correct even when the provider instance is cached), output budget,
 // app headers, prompt-cache grouping and file-part payload injection.
 func (p *OpenAIProvider) requestOptions(req ChatRequest) ([]model.Option, error) {
-	return p.buildOptions(req, true)
+	return p.buildOptions(req /* generation */, true)
 }
 
 // auxiliaryOptions builds the options an auxiliary call (intra-loop
@@ -116,7 +118,7 @@ func (p *OpenAIProvider) requestOptions(req ChatRequest) ([]model.Option, error)
 // knobs (reasoning effort, max tokens, temperature), which are tuned for
 // the main answer, not for a summary.
 func (p *OpenAIProvider) auxiliaryOptions(req ChatRequest) ([]model.Option, error) {
-	return p.buildOptions(req, false)
+	return p.buildOptions(req /* generation */, false)
 }
 
 func (p *OpenAIProvider) buildOptions(req ChatRequest, generation bool) ([]model.Option, error) {
@@ -237,7 +239,10 @@ func (p *OpenAIProvider) chatModelPair(ctx context.Context, req ChatRequest) (mo
 }
 
 func (p *OpenAIProvider) requestTimeout(req ChatRequest) time.Duration {
-	timeout := p.Timeout
+	var timeout time.Duration
+	if p != nil {
+		timeout = p.Timeout
+	}
 	if req.Timeout > 0 {
 		timeout = req.Timeout
 	}
@@ -247,6 +252,7 @@ func (p *OpenAIProvider) requestTimeout(req ChatRequest) time.Duration {
 	return timeout
 }
 
+// Chat runs a non-streaming completion (with tool loop) and returns the full response text.
 func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (string, error) {
 	// Caller-owned timeout: the HTTP client is left timeout-free so a long
 	// tool-loop stream is never killed by the client before the chunk
@@ -262,7 +268,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (string, err
 	req.summarizeFunc = func(sumCtx context.Context, sumMsgs []*schema.Message) (*schema.Message, error) {
 		return auxModel.Generate(sumCtx, sumMsgs, auxOpts...)
 	}
-	msgs := buildSchemaMessages(req, false)
+	msgs := buildSchemaMessages(req /* inlineFileParts */, false)
 	tools, err := toToolInfos(req.Tools)
 	if err != nil {
 		return "", err
@@ -274,6 +280,7 @@ func (p *OpenAIProvider) Chat(ctx context.Context, req ChatRequest) (string, err
 	return result.Text, nil
 }
 
+// ChatStream runs a streaming completion, reporting chunks via onChunk.
 func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest, onChunk func(StreamChunk)) (ChatStreamResult, error) {
 	var result ChatStreamResult
 
@@ -290,7 +297,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest, onChun
 	req.summarizeFunc = func(sumCtx context.Context, sumMsgs []*schema.Message) (*schema.Message, error) {
 		return auxModel.Generate(sumCtx, sumMsgs, auxOpts...)
 	}
-	msgs := buildSchemaMessages(req, false)
+	msgs := buildSchemaMessages(req /* inlineFileParts */, false)
 	tools, err := toToolInfos(req.Tools)
 	if err != nil {
 		return result, err
@@ -302,6 +309,7 @@ func (p *OpenAIProvider) ChatStream(ctx context.Context, req ChatRequest, onChun
 	return result, nil
 }
 
+// GenerateTitle produces a chat title via a plain Chat call.
 func (p *OpenAIProvider) GenerateTitle(ctx context.Context, systemPrompt string, userMessage string, language string) (string, error) {
 	return p.Chat(ctx, ChatRequest{
 		System:   systemPrompt,

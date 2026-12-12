@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -216,7 +217,7 @@ func projectToolExec(s *Server, projectID, userID string) ai.ToolExecFunc {
 				return "", fmt.Errorf("invalid read_file params: %w", err)
 			}
 			text, total, start, err := s.Store.ReadProjectFileLines(projectID, userID, p.Path, p.Offset, p.Limit)
-			if err == store.ErrNotFound {
+			if errors.Is(err, store.ErrNotFound) {
 				return fmt.Sprintf("File not found: %s. Use ls to see the workspace files.", p.Path), nil
 			}
 			if err != nil {
@@ -255,7 +256,7 @@ func projectToolExec(s *Server, projectID, userID string) ai.ToolExecFunc {
 				return "", fmt.Errorf("invalid edit_file params: %w", err)
 			}
 			count, err := s.Store.EditProjectFile(projectID, userID, p.Path, p.OldString, p.NewString, p.ReplaceAll)
-			if err == store.ErrNotFound {
+			if errors.Is(err, store.ErrNotFound) {
 				return fmt.Sprintf("File not found: %s. Use ls to see the workspace files.", p.Path), nil
 			}
 			if err != nil {

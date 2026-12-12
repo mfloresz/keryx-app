@@ -13,7 +13,7 @@ import (
 // 1x1 transparent PNG.
 var mcpIconTestPNG, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=")
 
-func TestMcpIconFetchedStoredAndServed(t *testing.T) {
+func TestMCPIconFetchedStoredAndServed(t *testing.T) {
 	previous := fetchURLAllowPrivate
 	fetchURLAllowPrivate = true
 	defer func() { fetchURLAllowPrivate = previous }()

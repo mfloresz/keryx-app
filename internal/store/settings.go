@@ -30,7 +30,7 @@ const (
 	AutomationsCollection           = "automations"
 	AutomationRunsCollection        = "automation_runs"
 	UsageDailyCollection            = "usage_daily"
-	McpServersCollection            = "mcp_servers"
+	MCPServersCollection            = "mcp_servers"
 	SkillFilesCollection            = "skill_files"
 	UserMemoriesCollection          = "user_memories"
 	AgentTasksCollection            = "agent_tasks"
@@ -72,6 +72,7 @@ const (
 
 // ---- Types ----
 
+// User is an account record as exposed to the API layer.
 type User struct {
 	ID        string `json:"id"`
 	Email     string `json:"email"`
@@ -83,6 +84,7 @@ type User struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
+// AuthResult is the outcome of a successful authentication (user + token).
 type AuthResult struct {
 	// Token travels only in the HttpOnly session cookie, never in JSON
 	// bodies, so page scripts can't read it.
@@ -90,6 +92,7 @@ type AuthResult struct {
 	User  User   `json:"user"`
 }
 
+// ChatRecord is a chat row with its assembled message history.
 type ChatRecord struct {
 	ID         string          `json:"id"`
 	OwnerID    string          `json:"ownerId,omitempty"`
@@ -127,6 +130,7 @@ type ChatRecord struct {
 	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
+// ChatIndexEntry is a lightweight chat row for list views.
 type ChatIndexEntry struct {
 	ID         string          `json:"id"`
 	Title      string          `json:"title"`
@@ -140,6 +144,7 @@ type ChatIndexEntry struct {
 	SpaceID    string          `json:"spaceId,omitempty"`
 }
 
+// FavoriteMessageEntry is one upvoted message in the favorites list.
 type FavoriteMessageEntry struct {
 	ChatID           string `json:"chatId"`
 	ChatTitle        string `json:"chatTitle"`
@@ -149,6 +154,7 @@ type FavoriteMessageEntry struct {
 	MessageCreatedAt string `json:"messageCreatedAt"`
 }
 
+// ModelRecord is a row of the model catalog.
 type ModelRecord struct {
 	ID             string `json:"id"`
 	Provider       string `json:"provider"`
@@ -160,6 +166,7 @@ type ModelRecord struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
+// InvitationRecord is a pending user invitation.
 type InvitationRecord struct {
 	ID                 string   `json:"id"`
 	Email              string   `json:"email"`
@@ -204,6 +211,7 @@ type TitleGenerationPolicy struct {
 	FallbackModelID string `json:"fallbackModelId,omitempty"`
 }
 
+// AllowedModel is a model a user may select, with its capabilities.
 type AllowedModel struct {
 	ID             string `json:"id"`
 	Provider       string `json:"provider"`

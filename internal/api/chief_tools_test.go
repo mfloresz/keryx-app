@@ -23,36 +23,36 @@ func TestChiefAndSelfTools(t *testing.T) {
 	// Self profile change applies; targeting another agent needs principal.
 	out, err := env.server.execProposeProfileTool(pMate, []byte(`{"name":"Renamed Mate","instructions":"Be renamed."}`))
 	if err != nil || !strings.Contains(out, "Renamed Mate") {
-		t.Fatalf("self profile = %q, %v", out, err)
+		t.Errorf("self profile = %q (err %v), want output containing %q", out, err, "Renamed Mate")
 	}
-	if got, _ := env.store.GetAgentForStream(mate, owner.User.ID); got.Name != "Renamed Mate" || got.SystemPrompt != "Be renamed." {
-		t.Fatalf("profile not applied: %+v", got)
+	if got, _ := env.store.GetAgentForStream(mate, owner.User.ID); got == nil || got.Name != "Renamed Mate" || got.SystemPrompt != "Be renamed." {
+		t.Errorf("profile not applied: %+v, want name=Renamed Mate prompt=%q", got, "Be renamed.")
 	}
 	out, _ = env.server.execProposeProfileTool(pMate, []byte(`{"for_agent_id":"`+principal.ID+`","name":"Hijack"}`))
 	if !strings.Contains(out, "only the principal") {
-		t.Fatalf("mate targeting principal = %q", out)
+		t.Errorf("mate targeting principal = %q, want refusal mentioning %q", out, "only the principal")
 	}
 
 	// Model pin by preset.
 	out, err = env.server.execProposeModelTool(pMate, []byte(`{"model_id":"fast"}`))
 	if err != nil || !strings.Contains(out, "fast") {
-		t.Fatalf("propose_model = %q, %v", out, err)
+		t.Errorf("propose_model = %q (err %v), want output containing %q", out, err, "fast")
 	}
 	out, _ = env.server.execProposeModelTool(pMate, []byte(`{"model_id":"nope-preset-xyz"}`))
 	if !strings.Contains(out, "unknown model") {
-		t.Fatalf("bad model = %q", out)
+		t.Errorf("bad model = %q, want %q in output", out, "unknown model")
 	}
 
 	// Team setup: create + update + delete in one plan.
 	out, err = env.server.execProposeTeamSetupTool(pChief, []byte(
 		`{"operations":[{"action":"create","name":"SetupMate","instructions":"Do setup things."},{"action":"update","agent_id":"`+mate+`","description":"updated desc"}]}`))
 	if err != nil || !strings.Contains(out, "created \"SetupMate\"") || !strings.Contains(out, "updated") {
-		t.Fatalf("team setup = %q, %v", out, err)
+		t.Errorf("team setup = %q (err %v), want created SetupMate + updated", out, err)
 	}
 	// Mate cannot run team setup.
 	out, _ = env.server.execProposeTeamSetupTool(pMate, []byte(`{"operations":[{"action":"create","name":"X","instructions":"Y"}]}`))
 	if !strings.Contains(out, "only the principal") {
-		t.Fatalf("mate team setup = %q", out)
+		t.Errorf("mate team setup = %q, want refusal mentioning %q", out, "only the principal")
 	}
 
 	// Deletion: mate refuses; principal deletes the setup mate + its automation.

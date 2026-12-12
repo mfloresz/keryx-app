@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"keryx-server/internal/ai"
@@ -193,8 +195,8 @@ func (s *Server) execProposeProfileTool(p *chatRunParams, input json.RawMessage)
 		Description   *string   `json:"description"`
 		Instructions  *string   `json:"instructions"`
 		Icon          *string   `json:"icon"`
-		McpRestricted *bool     `json:"mcp_restricted"`
-		McpServerIDs  *[]string `json:"mcp_server_ids"`
+		MCPRestricted *bool     `json:"mcp_restricted"`
+		MCPServerIDs  *[]string `json:"mcp_server_ids"`
 		ForAgentID    string    `json:"for_agent_id"`
 	}
 	if err := json.Unmarshal(input, &params); err != nil {
@@ -218,19 +220,19 @@ func (s *Server) execProposeProfileTool(p *chatRunParams, input json.RawMessage)
 		if params.Icon != nil {
 			next.Icon = strings.TrimSpace(*params.Icon)
 		}
-		if params.McpRestricted != nil {
-			next.McpRestricted = *params.McpRestricted
+		if params.MCPRestricted != nil {
+			next.MCPRestricted = *params.MCPRestricted
 		}
-		if params.McpServerIDs != nil {
-			next.McpServerIDs = *params.McpServerIDs
-			if params.McpRestricted == nil {
-				next.McpRestricted = true
+		if params.MCPServerIDs != nil {
+			next.MCPServerIDs = *params.MCPServerIDs
+			if params.MCPRestricted == nil {
+				next.MCPRestricted = true
 			}
 		}
 		return &next, nil
 	})
 	if err != nil {
-		if err == store.ErrInvalid {
+		if errors.Is(err, store.ErrInvalid) {
 			return "propose_profile: invalid data (name 1-80, instructions 1-10000 chars)", nil
 		}
 		return "", fmt.Errorf("propose_profile: %w", err)
@@ -278,10 +280,15 @@ func (s *Server) execProposeModelTool(p *chatRunParams, input json.RawMessage) (
 // (private skills cascade in the store). Chats keep their history and
 // degrade to the base prompt, per existing policy.
 func (s *Server) deleteAgentWithAutomations(ownerID, agentID string) error {
-	if autos, err := s.Store.ListAutomations(ownerID); err == nil {
-		for _, auto := range autos {
-			if auto.AgentID == agentID {
-				_ = s.Store.DeleteAutomation(auto.ID, ownerID)
+	autos, err := s.Store.ListAutomations(ownerID)
+	if err != nil {
+		// Abort rather than delete the agent and orphan its automations.
+		return fmt.Errorf("list automations before deleting agent: %w", err)
+	}
+	for _, auto := range autos {
+		if auto.AgentID == agentID {
+			if err := s.Store.DeleteAutomation(auto.ID, ownerID); err != nil {
+				slog.Warn("failed to delete automation of agent being deleted", "automation", auto.ID, "err", err)
 			}
 		}
 	}
@@ -366,7 +373,7 @@ type teamOperation struct {
 	Icon         string    `json:"icon"`
 	ModelID      string    `json:"model_id"`
 	Tools        []string  `json:"tools"`
-	McpServerIDs *[]string `json:"mcp_server_ids"`
+	MCPServerIDs *[]string `json:"mcp_server_ids"`
 }
 
 func (s *Server) execProposeTeamSetupTool(p *chatRunParams, input json.RawMessage) (string, error) {
@@ -403,16 +410,16 @@ func (s *Server) execProposeTeamSetupTool(p *chatRunParams, input json.RawMessag
 				fmt.Fprintf(&b, "- op %d create: FAILED (name and instructions required)\n", i+1)
 				continue
 			}
-			mcpRestricted := op.McpServerIDs != nil
+			mcpRestricted := op.MCPServerIDs != nil
 			var mcpIDs []string
-			if op.McpServerIDs != nil {
-				mcpIDs = *op.McpServerIDs
+			if op.MCPServerIDs != nil {
+				mcpIDs = *op.MCPServerIDs
 			}
 			created, cerr := s.Store.CreateAgent(&store.Agent{
 				Name: strings.TrimSpace(op.Name), Description: strings.TrimSpace(op.Description),
 				Icon: strings.TrimSpace(op.Icon), SystemPrompt: strings.TrimSpace(op.Instructions),
 				Tools: op.Tools, ModelID: strings.TrimSpace(op.ModelID),
-				McpRestricted: mcpRestricted, McpServerIDs: mcpIDs,
+				MCPRestricted: mcpRestricted, MCPServerIDs: mcpIDs,
 			}, p.userID)
 			if cerr != nil {
 				fmt.Fprintf(&b, "- op %d create %q: FAILED (%v)\n", i+1, op.Name, cerr)

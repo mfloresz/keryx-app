@@ -179,12 +179,12 @@ func newFakeOAuthAS(t *testing.T) *fakeOAuthAS {
 	return f
 }
 
-// TestMcpOAuthLoginFlow drives the whole browser login: admin starts the
+// TestMCPOAuthLoginFlow drives the whole browser login: admin starts the
 // flow, the fake AS redirects to Keryx's public callback with a code, the
 // SDK exchanges it (PKCE verified by the fake), tokens persist encrypted,
 // the test endpoint lists tools, an expired access token refreshes with
 // rotation persisted, and disconnect wipes the state.
-func TestMcpOAuthLoginFlow(t *testing.T) {
+func TestMCPOAuthLoginFlow(t *testing.T) {
 	env := newAPITestEnv(t)
 	admin := testUser(t, env, "oauth-admin@example.com")
 	if err := env.store.UpdateUserRole(admin.User.ID, store.RoleAdmin); err != nil {
@@ -284,7 +284,7 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 		t.Fatalf("server never became connected after callback")
 	}
 
-	stored, err := env.store.GetMcpOAuthState(id)
+	stored, err := env.store.GetMCPOAuthState(id)
 	if err != nil || stored == nil {
 		t.Fatalf("stored oauth state = %+v, %v", stored, err)
 	}
@@ -311,12 +311,12 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	// Expire the access token: the next connect must refresh and persist
 	// the rotated refresh token.
 	stored.Expiry = time.Now().Add(-time.Hour)
-	if err := env.store.SetMcpOAuthState(id, stored); err != nil {
+	if err := env.store.SetMCPOAuthState(id, stored); err != nil {
 		t.Fatalf("expire stored token: %v", err)
 	}
 	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/test", admin.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
-	stored, err = env.store.GetMcpOAuthState(id)
+	stored, err = env.store.GetMCPOAuthState(id)
 	if err != nil || stored == nil || stored.RefreshToken != "refresh-2" {
 		t.Fatalf("rotated state = %+v, %v", stored, err)
 	}
@@ -324,22 +324,22 @@ func TestMcpOAuthLoginFlow(t *testing.T) {
 	// Disconnect wipes the state.
 	rec = doJSONRequest(t, env.handler, "POST", "/api/mcp-servers/"+id+"/oauth/disconnect", admin.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
-	if st, _ := env.store.GetMcpOAuthState(id); st != nil {
+	if st, _ := env.store.GetMCPOAuthState(id); st != nil {
 		t.Fatalf("disconnect must clear oauth state, got %+v", st)
 	}
 }
 
-// TestWriteMcpOAuthCallbackPage checks the standalone callback page: the
+// TestWriteMCPOAuthCallbackPage checks the standalone callback page: the
 // copy follows Accept-Language (es/en), dynamic text is escaped, success
 // auto-closes the popup while failure leaves the tab open to read.
-func TestWriteMcpOAuthCallbackPage(t *testing.T) {
+func TestWriteMCPOAuthCallbackPage(t *testing.T) {
 	render := func(acceptLanguage string, success bool, title, message string) *httptest.ResponseRecorder {
 		pageCopy := mcpOAuthCallbackCopyEN
 		if strings.HasPrefix(acceptLanguage, "es") {
 			pageCopy = mcpOAuthCallbackCopyES
 		}
 		rec := httptest.NewRecorder()
-		writeMcpOAuthCallbackPage(rec, http.StatusOK, success, pageCopy, title, message)
+		writeMCPOAuthCallbackPage(rec, http.StatusOK, success, pageCopy, title, message)
 		return rec
 	}
 
@@ -389,13 +389,13 @@ func TestWriteMcpOAuthCallbackPage(t *testing.T) {
 	}
 }
 
-// TestMcpOAuthLoginFlowAccessTokenOnly covers authorization servers that
+// TestMCPOAuthLoginFlowAccessTokenOnly covers authorization servers that
 // issue an access-token-only response (no refresh_token, no expires_in —
 // e.g. MakeBox). Regression: connected used to require a refresh token,
 // so status never reported the successful login and the UI polling it
 // declared OAuth failed right after the callback page said connected;
 // unattended connects also ignored the stored access token entirely.
-func TestMcpOAuthLoginFlowAccessTokenOnly(t *testing.T) {
+func TestMCPOAuthLoginFlowAccessTokenOnly(t *testing.T) {
 	env := newAPITestEnv(t)
 	admin := testUser(t, env, "oauth-access-only@example.com")
 	if err := env.store.UpdateUserRole(admin.User.ID, store.RoleAdmin); err != nil {
@@ -467,7 +467,7 @@ func TestMcpOAuthLoginFlowAccessTokenOnly(t *testing.T) {
 		t.Fatalf("access-token-only login never reported connected")
 	}
 
-	stored, err := env.store.GetMcpOAuthState(id)
+	stored, err := env.store.GetMCPOAuthState(id)
 	if err != nil || stored == nil {
 		t.Fatalf("stored oauth state = %+v, %v", stored, err)
 	}

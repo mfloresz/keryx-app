@@ -37,11 +37,11 @@ func fakeTwoToolMCPServer(t *testing.T) *httptest.Server {
 
 // Disabled tools (admin opt-out) must never reach the model: discovery
 // filters them before definitions are built.
-func TestMcpToolSetSkipsDisabledTools(t *testing.T) {
+func TestMCPToolSetSkipsDisabledTools(t *testing.T) {
 	env := newAPITestEnv(t)
 	owner := testUser(t, env, "mcp-owner@example.com")
 	ts := fakeTwoToolMCPServer(t)
-	if _, err := env.store.CreateMcpServer(&store.McpServer{
+	if _, err := env.store.CreateMCPServer(&store.MCPServer{
 		OwnerID:       owner.User.ID,
 		Name:          "fake",
 		URL:           ts.URL,
@@ -71,17 +71,17 @@ func TestMcpToolSetSkipsDisabledTools(t *testing.T) {
 
 // Per-server instructions are injected only for servers whose tools are
 // present in the run — they do not bloat runs that do not use that server.
-func TestMcpServerInstructionsSection(t *testing.T) {
+func TestMCPServerInstructionsSection(t *testing.T) {
 	env := newAPITestEnv(t)
 	owner := testUser(t, env, "mcp-instructions-owner@example.com")
-	if _, err := env.store.CreateMcpServer(&store.McpServer{
+	if _, err := env.store.CreateMCPServer(&store.MCPServer{
 		OwnerID: owner.User.ID,
 		Name:    "krea", URL: "https://api.krea.ai/mcp", Enabled: true,
 		Instructions: "Always poll async jobs until completed",
 	}); err != nil {
 		t.Fatalf("create krea: %v", err)
 	}
-	if _, err := env.store.CreateMcpServer(&store.McpServer{
+	if _, err := env.store.CreateMCPServer(&store.MCPServer{
 		OwnerID: owner.User.ID,
 		Name:    "unused", URL: "https://example.com/mcp", Enabled: true,
 		Instructions: "SHOULD_NOT_APPEAR",
@@ -112,12 +112,12 @@ func TestMcpServerInstructionsSection(t *testing.T) {
 // pinned server ids (possibly none). A nil allowlist keeps every enabled
 // server (internal/agent work); a non-nil one — even empty — offers only
 // the listed servers, and unknown ids match nothing.
-func TestMcpToolSetOptInByServerIDs(t *testing.T) {
+func TestMCPToolSetOptInByServerIDs(t *testing.T) {
 	env := newAPITestEnv(t)
 	owner := testUser(t, env, "mcp-optin-owner@example.com")
 	ts := fakeTwoToolMCPServer(t)
 	mk := func(name string) string {
-		srv, err := env.store.CreateMcpServer(&store.McpServer{
+		srv, err := env.store.CreateMCPServer(&store.MCPServer{
 			OwnerID: owner.User.ID,
 			Name:    name,
 			URL:     ts.URL,
@@ -167,10 +167,10 @@ func TestMcpToolSetOptInByServerIDs(t *testing.T) {
 	}
 }
 
-// TestMergeMcpMeta pins the display-metadata broadcast contract: MCP tools
+// TestMergeMCPMeta pins the display-metadata broadcast contract: MCP tools
 // get server id/name plus icon/title when present, first-party tools pass
 // through untouched.
-func TestMergeMcpMeta(t *testing.T) {
+func TestMergeMCPMeta(t *testing.T) {
 	refs := map[string]mcpToolRef{
 		"mcp_erank_get_stats": {
 			serverID: "srv1", serverName: "erank", remoteName: "get_stats",
@@ -179,13 +179,13 @@ func TestMergeMcpMeta(t *testing.T) {
 		"mcp_bare_ping": {serverID: "srv2", serverName: "bare", remoteName: "ping"},
 	}
 
-	extra := mergeMcpMeta(map[string]string{"name": "mcp_erank_get_stats"}, refs, "mcp_erank_get_stats")
+	extra := mergeMCPMeta(map[string]string{"name": "mcp_erank_get_stats"}, refs, "mcp_erank_get_stats")
 	if extra["mcpServerId"] != "srv1" || extra["mcpServerName"] != "erank" ||
 		extra["mcpIconUrl"] != "/api/mcp-servers/srv1/icon" || extra["title"] != "Get Stats" {
 		t.Errorf("extra = %v, want full MCP meta", extra)
 	}
 
-	bare := mergeMcpMeta(map[string]string{"name": "mcp_bare_ping"}, refs, "mcp_bare_ping")
+	bare := mergeMCPMeta(map[string]string{"name": "mcp_bare_ping"}, refs, "mcp_bare_ping")
 	if bare["mcpServerId"] != "srv2" {
 		t.Errorf("bare extra = %v, want server id", bare)
 	}
@@ -196,7 +196,7 @@ func TestMergeMcpMeta(t *testing.T) {
 		t.Errorf("bare extra = %v, must omit title when the server provides none", bare)
 	}
 
-	plain := mergeMcpMeta(map[string]string{"name": "web_search"}, refs, "web_search")
+	plain := mergeMCPMeta(map[string]string{"name": "web_search"}, refs, "web_search")
 	if len(plain) != 1 {
 		t.Errorf("plain extra = %v, want untouched", plain)
 	}

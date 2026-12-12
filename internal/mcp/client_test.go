@@ -49,7 +49,11 @@ func TestConvertToolTitlePrecedence(t *testing.T) {
 		},
 	}
 	for _, tc := range cases {
-		if got := convertTool(tc.tool).Title; got != tc.want {
+		converted, err := convertTool(tc.tool)
+		if err != nil {
+			t.Fatalf("%s: convertTool: %v", tc.name, err)
+		}
+		if got := converted.Title; got != tc.want {
 			t.Errorf("%s: Title = %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -91,7 +95,7 @@ func testSdkHttpServer(t *testing.T, jsonResponse bool) *httptest.Server {
 }
 
 func TestMain(m *testing.M) {
-	// Re-exec'd as the stdio MCP server process by TestMcpClientStdio:
+	// Re-exec'd as the stdio MCP server process by TestMCPClientStdio:
 	// speak the protocol on stdout until the client goes away.
 	if os.Getenv("KERYX_MCP_TEST_STDIO") == "1" {
 		sess, err := fakeSdkServer().Connect(context.Background(), &sdkmcp.StdioTransport{}, nil)
@@ -104,7 +108,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestMcpClientListAndCall(t *testing.T) {
+func TestMCPClientListAndCall(t *testing.T) {
 	for _, jsonResp := range []bool{true, false} {
 		ts := testSdkHttpServer(t, jsonResp)
 		client := NewClient(ts.URL, nil)
@@ -161,7 +165,7 @@ func (f *flakyDialTransport) RoundTrip(req *http.Request) (*http.Response, error
 // A DNS/dial failure proves the request never reached the server (seen in
 // production as a resolver timeout against a remote MCP server), so
 // CallTool retries it once instead of failing the model's turn.
-func TestMcpClientCallToolRetriesNeverSent(t *testing.T) {
+func TestMCPClientCallToolRetriesNeverSent(t *testing.T) {
 	ts := testSdkHttpServer(t, true)
 	flaky := &flakyDialTransport{}
 	client := NewClient(ts.URL, nil)
@@ -201,7 +205,7 @@ func TestNeverSentClassification(t *testing.T) {
 	}
 }
 
-func TestMcpClientSendsConfiguredHeaders(t *testing.T) {
+func TestMCPClientSendsConfiguredHeaders(t *testing.T) {
 	srv := fakeSdkServer()
 	inner := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return srv }, &sdkmcp.StreamableHTTPOptions{JSONResponse: true})
 	sawHeader := false
@@ -225,7 +229,7 @@ func TestMcpClientSendsConfiguredHeaders(t *testing.T) {
 	}
 }
 
-func TestMcpClientStdio(t *testing.T) {
+func TestMCPClientStdio(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -281,7 +285,7 @@ func (h *fakeOAuthHandler) Authorize(_ context.Context, _ *http.Request, resp *h
 	return nil
 }
 
-func TestMcpClientOAuthAuthorizeRetry(t *testing.T) {
+func TestMCPClientOAuthAuthorizeRetry(t *testing.T) {
 	srv := fakeSdkServer()
 	inner := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return srv }, &sdkmcp.StreamableHTTPOptions{JSONResponse: true})
 	sawAuth := false
@@ -339,7 +343,7 @@ func rpcID(in rpcIn) int64 {
 	return 0
 }
 
-func TestMcpClientListToolsRepeatedCursorFails(t *testing.T) {
+func TestMCPClientListToolsRepeatedCursorFails(t *testing.T) {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -383,7 +387,7 @@ func TestMcpClientListToolsRepeatedCursorFails(t *testing.T) {
 	}
 }
 
-func TestMcpClientInitializeRPCErrorFails(t *testing.T) {
+func TestMCPClientInitializeRPCErrorFails(t *testing.T) {
 	for _, sse := range []bool{false, true} {
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost {

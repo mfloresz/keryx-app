@@ -22,16 +22,17 @@ import (
 	"keryx-server/internal/store"
 )
 
-// invitationExpired reports whether an invitation is past its expiry. Empty
-// or unparseable expiry values are treated as non-expiring (sentinel dates
-// like 9999-12-31 parse fine and simply never expire).
+// invitationExpired reports whether an invitation is past its expiry.
+// An empty expiry means non-expiring by design; an unparseable one is
+// treated as expired (fail-closed) so corrupt data cannot mint a
+// never-expiring invitation. Sentinel far-future dates parse fine.
 func invitationExpired(inv *store.InvitationRecord) bool {
 	if inv == nil || inv.ExpiresAt == "" {
 		return false
 	}
-	sx, err := time.Parse(time.RFC3339, inv.ExpiresAt)
+	sx, err := parseStoredTime(inv.ExpiresAt)
 	if err != nil {
-		return false
+		return true
 	}
 	return time.Now().After(sx)
 }
@@ -123,6 +124,10 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		errorResponse(w, "Email and password are required", http.StatusBadRequest)
 		return
 	}
+	if !validEmail(req.Email) {
+		errorResponse(w, "Invalid email address", http.StatusBadRequest)
+		return
+	}
 
 	// Registration is invite-only. Only the very first user (bootstrap admin)
 	// may register without an invitation, and only by presenting the setup
@@ -209,7 +214,7 @@ func (s *Server) removeSetupKey() {
 	}
 	path := filepath.Join(s.Cfg.DataDir, "setup.key")
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		slog.Warn("failed to remove setup key", "path", path, "error", err)
+		slog.Warn("failed to remove setup key", "path", path, "err", err)
 	}
 }
 
@@ -220,7 +225,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if token := getBearerToken(r); token != "" {
 		if record, err := s.Store.FindAuthRecord(token); err == nil && record != nil {
 			if err := s.Store.RevokeSessions(record.Id); err != nil {
-				slog.Error("failed to revoke sessions on logout", "error", err, "user", record.Id)
+				slog.Error("failed to revoke sessions on logout", "err", err, "user", record.Id)
 			}
 		}
 	}
@@ -253,8 +258,16 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 
 	contentType := r.Header.Get("Content-Type")
 	if strings.HasPrefix(contentType, "multipart/form-data") {
-		// Multipart form: may include name and/or avatar
+		// Multipart form: may include name and/or avatar. Cap the whole
+		// body (ParseMultipartForm's argument is only maxMemory, not a
+		// limit) and reject oversized avatars instead of truncating.
+		r.Body = http.MaxBytesReader(w, r.Body, avatarMaxBytes+(1<<20))
 		if err := r.ParseMultipartForm(avatarMaxBytes); err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				errorResponse(w, "Avatar too large", http.StatusRequestEntityTooLarge)
+				return
+			}
 			errorResponse(w, "Invalid form data", http.StatusBadRequest)
 			return
 		}
@@ -275,9 +288,13 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		file, _, err := r.FormFile("avatar")
 		if err == nil {
 			defer file.Close()
-			data, err := io.ReadAll(io.LimitReader(file, avatarMaxBytes))
+			data, err := io.ReadAll(io.LimitReader(file, avatarMaxBytes+1))
 			if err != nil {
 				errorResponse(w, "Failed to read avatar", http.StatusBadRequest)
+				return
+			}
+			if len(data) > avatarMaxBytes {
+				errorResponse(w, "Avatar too large", http.StatusRequestEntityTooLarge)
 				return
 			}
 			optimized, err := optimizeAvatar(data)
@@ -513,7 +530,6 @@ func (s *Server) handleInvitationAccept(w http.ResponseWriter, r *http.Request) 
 	// user row already exists at this point, so an admin can repair it.
 	if invitation.Role != "" {
 		if err := s.Store.UpdateUserRole(result.User.ID, invitation.Role); err != nil {
-			slog.Error("invitation accept: failed to set user role", "error", err, "user", result.User.ID, "role", invitation.Role, "invitation", invitation.ID)
 			internalError(w, r, "Failed to set user role", err)
 			return
 		}
@@ -522,7 +538,6 @@ func (s *Server) handleInvitationAccept(w http.ResponseWriter, r *http.Request) 
 	// Set initial model access if configured
 	if len(invitation.InitialModelAccess) > 0 {
 		if err := s.Store.SetUserModelAccess(result.User.ID, invitation.InitialModelAccess); err != nil {
-			slog.Error("invitation accept: failed to set user model access", "error", err, "user", result.User.ID, "invitation", invitation.ID)
 			internalError(w, r, "Failed to set user model access", err)
 			return
 		}
@@ -530,7 +545,6 @@ func (s *Server) handleInvitationAccept(w http.ResponseWriter, r *http.Request) 
 
 	// Mark invitation as used (with the actual time, not the creation date).
 	if err := s.Store.MarkInvitationUsed(invitation.ID, time.Now().UTC().Format("2006-01-02 15:04:05.000Z")); err != nil {
-		slog.Error("invitation accept: failed to mark invitation used", "error", err, "user", result.User.ID, "invitation", invitation.ID)
 		internalError(w, r, "Failed to mark invitation as used", err)
 		return
 	}

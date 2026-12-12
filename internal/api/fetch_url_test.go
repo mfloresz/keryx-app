@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -63,7 +64,7 @@ func TestExecFetchURLTool(t *testing.T) {
 	defer func() { fetchURLAllowPrivate = false }()
 
 	var gotTitle, gotURL string
-	out, err := execFetchURLTool([]byte(`{"url":"`+srv.URL+`/doc"}`), func(title, rawURL string) {
+	out, err := execFetchURLTool(context.Background(), []byte(`{"url":"`+srv.URL+`/doc"}`), func(title, rawURL string) {
 		gotTitle, gotURL = title, rawURL
 	})
 	if err != nil {
@@ -80,7 +81,7 @@ func TestExecFetchURLTool(t *testing.T) {
 }
 
 func TestExecFetchURLToolBlocksMetadataIP(t *testing.T) {
-	out, err := execFetchURLTool([]byte(`{"url":"http://169.254.169.254/latest/meta-data"}`), nil)
+	out, err := execFetchURLTool(context.Background(), []byte(`{"url":"http://169.254.169.254/latest/meta-data"}`), nil)
 	if err != nil {
 		t.Fatalf("exec: %v", err)
 	}

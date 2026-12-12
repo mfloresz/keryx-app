@@ -86,7 +86,7 @@ func (s *Server) applyAgentDefaults(ownerID string, ag *store.Agent) *store.Agen
 		if uerr == nil && updated != nil {
 			current = updated
 		} else if uerr != nil {
-			slog.Warn("agent defaults: skills/model apply failed", "agent", ag.ID, "error", uerr)
+			slog.Warn("agent defaults: skills/model apply failed", "agent", ag.ID, "err", uerr)
 		}
 	}
 	for _, tmpl := range def.Routines {
@@ -101,7 +101,7 @@ func (s *Server) applyAgentDefaults(ownerID string, ag *store.Agent) *store.Agen
 			Checks:     tmpl.Checks,
 		}, ownerID)
 		if cerr != nil {
-			slog.Warn("agent defaults: routine template failed", "agent", ag.ID, "error", cerr)
+			slog.Warn("agent defaults: routine template failed", "agent", ag.ID, "err", cerr)
 			continue
 		}
 		if tmpl.Enabled {
@@ -109,7 +109,9 @@ func (s *Server) applyAgentDefaults(ownerID string, ag *store.Agent) *store.Agen
 		} else {
 			off := *auto
 			off.Enabled = false
-			_, _ = s.Store.UpdateAutomation(auto.ID, ownerID, &off)
+			if _, uerr := s.Store.UpdateAutomation(auto.ID, ownerID, &off); uerr != nil {
+				slog.Warn("agent defaults: failed to pause routine template", "agent", ag.ID, "automation", auto.ID, "err", uerr)
+			}
 		}
 	}
 	return current
@@ -275,11 +277,13 @@ func (s *Server) handleImportAgentPackage(w http.ResponseWriter, r *http.Request
 			Instructions: pk.Instructions, AllowedTools: pk.AllowedTools, Enabled: pk.Enabled,
 		})
 		if serr != nil {
-			slog.Warn("agent package: private skill import failed", "agent", created.ID, "skill", pk.Name, "error", serr)
+			slog.Warn("agent package: private skill import failed", "agent", created.ID, "skill", pk.Name, "err", serr)
 			continue
 		}
 		for _, f := range pk.Files {
-			_, _ = s.Store.UpsertSkillFile(sk.ID, f.Path, f.Content)
+			if _, ferr := s.Store.UpsertSkillFile(sk.ID, f.Path, f.Content); ferr != nil {
+				slog.Warn("agent package: skill file import failed", "agent", created.ID, "skill", pk.Name, "file", f.Path, "err", ferr)
+			}
 		}
 	}
 	// Routines arrive paused (share-package policy), user enables them.
@@ -290,12 +294,14 @@ func (s *Server) handleImportAgentPackage(w http.ResponseWriter, r *http.Request
 			SameConversation: pa.SameConversation,
 		}, userID)
 		if aerr != nil {
-			slog.Warn("agent package: automation import failed", "agent", created.ID, "error", aerr)
+			slog.Warn("agent package: automation import failed", "agent", created.ID, "err", aerr)
 			continue
 		}
 		off := *auto
 		off.Enabled = false
-		_, _ = s.Store.UpdateAutomation(auto.ID, userID, &off)
+		if _, uerr := s.Store.UpdateAutomation(auto.ID, userID, &off); uerr != nil {
+			slog.Warn("agent package: failed to pause imported automation", "agent", created.ID, "automation", auto.ID, "err", uerr)
+		}
 	}
 	auditLog(r, "agent.package_import", created.ID, "owner", userID)
 	jsonResponse(w, s.agentResponse(created, userID), http.StatusCreated)

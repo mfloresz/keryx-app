@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -35,6 +34,9 @@ func (s *Server) handlePasswordResetValidate(w http.ResponseWriter, r *http.Requ
 
 	reset, err := s.Store.FindPasswordResetByTokenHash(sha256Hex(req.Token))
 	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("password reset: token lookup failed", "err", err)
+		}
 		jsonResponse(w, map[string]bool{"valid": false}, http.StatusOK)
 		return
 	}
@@ -91,7 +93,7 @@ func (s *Server) handlePasswordResetAccept(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	slog.Info("password reset redeemed", "userId", user.ID)
+	slog.Info("password reset redeemed", "user_id", user.ID)
 	clearAuthCookie(w, r)
 	jsonResponse(w, map[string]any{"email": user.Email}, http.StatusOK)
 }
@@ -128,12 +130,5 @@ func (s *Server) handleAdminCreatePasswordReset(w http.ResponseWriter, r *http.R
 }
 
 func passwordResetURLFor(s *Server, r *http.Request, rawToken string) string {
-	if base := strings.TrimSuffix(strings.TrimSpace(s.Cfg.AppBaseURL), "/"); base != "" {
-		return base + "/reset-password/" + rawToken
-	}
-	scheme := "http"
-	if isSecureRequest(r) {
-		scheme = "https"
-	}
-	return fmt.Sprintf("%s://%s/reset-password/%s", scheme, r.Host, rawToken)
+	return s.publicBaseURL(r) + "/reset-password/" + rawToken
 }

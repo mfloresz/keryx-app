@@ -1,9 +1,14 @@
+// Package api implements Keryx's HTTP API: routing, auth, chat
+// streaming, tool execution, automations, MCP integration and task
+// delivery on top of the store.
 package api
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 
 	"keryx-server/internal/ai"
@@ -20,6 +25,7 @@ const (
 	contextKeyUserTokenKey contextKey = "userTokenKey"
 )
 
+// Server holds the HTTP API's dependencies and in-memory registries (streams, approvals, rate limiters, locks).
 type Server struct {
 	Store       *store.Store
 	Cfg         *config.Config
@@ -73,9 +79,7 @@ type Server struct {
 	taskMu      sync.Mutex
 	taskCancels map[string]context.CancelFunc
 	taskSem     chan struct{}
-	// wakeMu serializes delegated-settlement wake-ups: the steer-vs-follow-up
-	// decision and the follow-up coalescing check must be atomic per parent.
-	wakeMu sync.Mutex
+
 	// Automation overlap guard: ids currently running + ids with one
 	// queued rerun (overlap policy "queue").
 	autoMu      sync.Mutex
@@ -96,6 +100,7 @@ type Server struct {
 	oauthFlows oauthFlowRegistry
 }
 
+// New creates a Server over the store with cfg.
 func New(st *store.Store, cfg *config.Config) *Server {
 	return &Server{
 		Store:             st,
@@ -120,9 +125,26 @@ func (s *Server) lockChat(chatID string) func() {
 	return m.Unlock
 }
 
+// Handler returns the API's HTTP handler (routing, security headers, CORS).
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
+	s.registerAuthRoutes(mux)
+	s.registerChatRoutes(mux)
+	s.registerAgentRoutes(mux)
+	s.registerMCPRoutes(mux)
+	s.registerSkillRoutes(mux)
+	s.registerAutomationProjectRoutes(mux)
+	s.registerAdminRoutes(mux)
+	s.registerMiscRoutes(mux)
+
+	// SPA static files (catch-all)
+	mux.HandleFunc("/", StaticHandler(s.Cfg.StaticDir))
+
+	return s.withCORS(withSecurityHeaders(mux))
+}
+
+func (s *Server) registerAuthRoutes(mux *http.ServeMux) {
 	// Health check
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		jsonResponse(w, map[string]bool{"ok": true}, http.StatusOK)
@@ -144,6 +166,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/password-reset/validate", s.withRateLimit(s.invitationLimiter, clientIP, s.handlePasswordResetValidate))
 	mux.HandleFunc("POST /api/auth/password-reset/accept", s.withRateLimit(s.invitationLimiter, clientIP, s.handlePasswordResetAccept))
 
+}
+
+func (s *Server) registerChatRoutes(mux *http.ServeMux) {
 	// Public chat routes
 	mux.HandleFunc("GET /api/public/chats/{id}", s.handleGetPublicChat)
 	mux.HandleFunc("GET /api/public/chats/{id}/attachments/{attachmentId}", s.handleGetPublicChatAttachment)
@@ -152,83 +177,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/chats", s.withAuth(s.handleListChats))
 	mux.HandleFunc("GET /api/chats/search", s.withAuth(s.handleSearchChatMessages))
 	mux.HandleFunc("POST /api/chats", s.withAuth(s.handleSaveChat))
-
-	// Agent routes (user)
-	mux.HandleFunc("GET /api/agents", s.withAuth(s.handleListAgents))
-	mux.HandleFunc("GET /api/agents/{id}", s.withAuth(s.handleGetAgent))
-	mux.HandleFunc("POST /api/agents", s.withAuth(s.handleCreateAgent))
-	mux.HandleFunc("PUT /api/agents/{id}", s.withAuth(s.handleUpdateAgent))
-	mux.HandleFunc("DELETE /api/agents/{id}", s.withAuth(s.handleDeleteAgent))
-	mux.HandleFunc("POST /api/agents/{id}/duplicate", s.withAuth(s.handleDuplicateAgent))
-	mux.HandleFunc("POST /api/agents/{id}/archive", s.withAuth(s.handleArchiveAgent))
-	mux.HandleFunc("GET /api/agents/{id}/export", s.withAuth(s.handleExportAgentPackage))
-	mux.HandleFunc("POST /api/agents/import-package", s.withAuth(s.handleImportAgentPackage))
-	mux.HandleFunc("GET /api/agent-defaults", s.withAuth(s.handleGetAgentDefaults))
-	mux.HandleFunc("PUT /api/agent-defaults", s.withAuth(s.handleSetAgentDefaults))
-	mux.HandleFunc("GET /api/agents/{id}/skills", s.withAuth(s.handleListAgentSkills))
-	mux.HandleFunc("GET /api/agents/{id}/skills/proposals", s.withAuth(s.handleListSkillProposals))
-	mux.HandleFunc("POST /api/agents/{id}/skills/proposals/{pid}/decide", s.withAuth(s.handleDecideSkillProposal))
-	// Agent tasks (durable work units) + agent home thread
-	mux.HandleFunc("POST /api/agents/{id}/tasks", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateTask)))
-	mux.HandleFunc("GET /api/agents/{id}/tasks", s.withAuth(s.handleListAgentTasks))
-	mux.HandleFunc("POST /api/agents/{id}/home-chat", s.withAuth(s.handleAgentHomeChat))
-	mux.HandleFunc("POST /api/agents/{id}/threads", s.withAuth(s.handleCreateAgentThread))
-	// Bot groups + spaces
-	mux.HandleFunc("POST /api/groups", s.withAuth(s.handleCreateBotGroup))
-	mux.HandleFunc("GET /api/groups", s.withAuth(s.handleListBotGroups))
-	mux.HandleFunc("DELETE /api/groups/{id}", s.withAuth(s.handleDeleteBotGroup))
-	mux.HandleFunc("POST /api/spaces", s.withAuth(s.handleCreateSpace))
-	mux.HandleFunc("GET /api/spaces", s.withAuth(s.handleListSpaces))
-	mux.HandleFunc("DELETE /api/spaces/{id}", s.withAuth(s.handleDeleteSpace))
-	mux.HandleFunc("GET /api/tasks", s.withAuth(s.handleListAllTasks))
-	mux.HandleFunc("GET /api/plugins", s.withAuth(s.handleListPlugins))
-	// Telegram plugin (per-user bot config)
-	mux.HandleFunc("GET /api/telegram/config", s.withAuth(s.handleGetTelegramConfig))
-	mux.HandleFunc("PUT /api/telegram/config", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleSetTelegramConfig)))
-	// MCP servers (per-user): external tool servers discovered per run
-	mux.HandleFunc("GET /api/mcp-servers", s.withAuth(s.handleListMcpServers))
-	mux.HandleFunc("POST /api/mcp-servers", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateMcpServer)))
-	mux.HandleFunc("PUT /api/mcp-servers/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUpdateMcpServer)))
-	mux.HandleFunc("DELETE /api/mcp-servers/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteMcpServer)))
-	mux.HandleFunc("POST /api/mcp-servers/{id}/test", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleTestMcpServer)))
-	mux.HandleFunc("GET /api/mcp-servers/{id}/icon", s.withAuth(s.handleGetMcpIcon))
-	// MCP OAuth browser login flow (see mcp_oauth.go). The callback is
-	// deliberately public (browser redirect, no bearer available there); it
-	// is gated by the unguessable per-flow state parameter instead. The
-	// legacy /api/admin/... callback stays as an alias for redirect URIs
-	// registered with authorization servers before MCPs became per-user.
-	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/login", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleMcpOAuthLogin)))
-	mux.HandleFunc("GET /api/mcp-servers/{id}/oauth/status", s.withAuth(s.handleMcpOAuthStatus))
-	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/disconnect", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleMcpOAuthDisconnect)))
-	mux.HandleFunc("GET /api/mcp-servers/{id}/oauth/callback", s.handleMcpOAuthCallback)
-	mux.HandleFunc("GET /api/admin/mcp-servers/{id}/oauth/callback", s.handleMcpOAuthCallback)
-	mux.HandleFunc("GET /api/tasks/{id}", s.withAuth(s.handleGetTask))
-	mux.HandleFunc("POST /api/tasks/{id}/cancel", s.withAuth(s.handleCancelTask))
-	mux.HandleFunc("POST /api/tasks/{id}/retry", s.withAuth(s.handleRetryTask))
-	mux.HandleFunc("POST /api/agents/{id}/knowledge", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUploadAgentKnowledge)))
-	mux.HandleFunc("GET /api/agents/{id}/knowledge", s.withAuth(s.handleListAgentKnowledge))
-	mux.HandleFunc("DELETE /api/agents/{id}/knowledge/{attachmentId}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteAgentKnowledge)))
-
-	// Skills (user): enabled skills available for pinning into a stream.
-	mux.HandleFunc("GET /api/skills", s.withAuth(s.handleListSkills))
-
-	// Automation routes (user)
-	mux.HandleFunc("GET /api/automations", s.withAuth(s.handleListAutomations))
-	mux.HandleFunc("POST /api/automations", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateAutomation)))
-	mux.HandleFunc("PUT /api/automations/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUpdateAutomation)))
-	mux.HandleFunc("DELETE /api/automations/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteAutomation)))
-	mux.HandleFunc("POST /api/automations/{id}/trigger", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleTriggerAutomation)))
-	mux.HandleFunc("GET /api/automations/{id}/runs", s.withAuth(s.handleListAutomationRuns))
-
-	// Project workspace routes (user)
-	mux.HandleFunc("GET /api/projects", s.withAuth(s.handleListProjects))
-	mux.HandleFunc("POST /api/projects", s.withAuth(s.handleCreateProject))
-	mux.HandleFunc("PATCH /api/projects/{id}", s.withAuth(s.handleUpdateProject))
-	mux.HandleFunc("DELETE /api/projects/{id}", s.withAuth(s.handleDeleteProject))
-	mux.HandleFunc("GET /api/projects/{id}/files", s.withAuth(s.handleListProjectFiles))
-	mux.HandleFunc("GET /api/projects/{id}/file", s.withAuth(s.handleGetProjectFile))
-	mux.HandleFunc("PUT /api/projects/{id}/file", s.withAuth(s.handlePutProjectFile))
-	mux.HandleFunc("DELETE /api/projects/{id}/file", s.withAuth(s.handleDeleteProjectFile))
 
 	mux.HandleFunc("DELETE /api/chats", s.withAuth(s.handleDeleteAllChats))
 	mux.HandleFunc("GET /api/favorites", s.withAuth(s.handleListFavorites))
@@ -261,6 +209,114 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/chats/{id}/artifacts/{artifactId}", s.withAuth(s.handleGetChatArtifact))
 	mux.HandleFunc("GET /api/attachments/{id}", s.withAuth(s.handleGetAttachment))
 
+}
+
+func (s *Server) registerAgentRoutes(mux *http.ServeMux) {
+	// Agent routes (user)
+	mux.HandleFunc("GET /api/agents", s.withAuth(s.handleListAgents))
+	mux.HandleFunc("GET /api/agents/{id}", s.withAuth(s.handleGetAgent))
+	mux.HandleFunc("POST /api/agents", s.withAuth(s.handleCreateAgent))
+	mux.HandleFunc("PUT /api/agents/{id}", s.withAuth(s.handleUpdateAgent))
+	mux.HandleFunc("DELETE /api/agents/{id}", s.withAuth(s.handleDeleteAgent))
+	mux.HandleFunc("POST /api/agents/{id}/duplicate", s.withAuth(s.handleDuplicateAgent))
+	mux.HandleFunc("POST /api/agents/{id}/archive", s.withAuth(s.handleArchiveAgent))
+	mux.HandleFunc("GET /api/agents/{id}/export", s.withAuth(s.handleExportAgentPackage))
+	mux.HandleFunc("POST /api/agents/import-package", s.withAuth(s.handleImportAgentPackage))
+	mux.HandleFunc("GET /api/agent-defaults", s.withAuth(s.handleGetAgentDefaults))
+	mux.HandleFunc("PUT /api/agent-defaults", s.withAuth(s.handleSetAgentDefaults))
+	mux.HandleFunc("GET /api/agents/{id}/skills", s.withAuth(s.handleListAgentSkills))
+	mux.HandleFunc("GET /api/agents/{id}/skills/proposals", s.withAuth(s.handleListSkillProposals))
+	mux.HandleFunc("POST /api/agents/{id}/skills/proposals/{pid}/decide", s.withAuth(s.handleDecideSkillProposal))
+	// Agent tasks (durable work units) + agent home thread
+	mux.HandleFunc("POST /api/agents/{id}/tasks", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateTask)))
+	mux.HandleFunc("GET /api/agents/{id}/tasks", s.withAuth(s.handleListAgentTasks))
+	mux.HandleFunc("POST /api/agents/{id}/home-chat", s.withAuth(s.handleAgentHomeChat))
+	mux.HandleFunc("POST /api/agents/{id}/threads", s.withAuth(s.handleCreateAgentThread))
+	// Bot groups + spaces
+	mux.HandleFunc("POST /api/groups", s.withAuth(s.handleCreateBotGroup))
+	mux.HandleFunc("GET /api/groups", s.withAuth(s.handleListBotGroups))
+	mux.HandleFunc("DELETE /api/groups/{id}", s.withAuth(s.handleDeleteBotGroup))
+	mux.HandleFunc("POST /api/spaces", s.withAuth(s.handleCreateSpace))
+	mux.HandleFunc("GET /api/spaces", s.withAuth(s.handleListSpaces))
+	mux.HandleFunc("DELETE /api/spaces/{id}", s.withAuth(s.handleDeleteSpace))
+	mux.HandleFunc("GET /api/tasks", s.withAuth(s.handleListAllTasks))
+	mux.HandleFunc("GET /api/plugins", s.withAuth(s.handleListPlugins))
+	// Telegram plugin (per-user bot config)
+	mux.HandleFunc("GET /api/telegram/config", s.withAuth(s.handleGetTelegramConfig))
+	mux.HandleFunc("PUT /api/telegram/config", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleSetTelegramConfig)))
+	mux.HandleFunc("GET /api/tasks/{id}", s.withAuth(s.handleGetTask))
+	mux.HandleFunc("POST /api/tasks/{id}/cancel", s.withAuth(s.handleCancelTask))
+	mux.HandleFunc("POST /api/tasks/{id}/retry", s.withAuth(s.handleRetryTask))
+	mux.HandleFunc("POST /api/agents/{id}/knowledge", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUploadAgentKnowledge)))
+	mux.HandleFunc("GET /api/agents/{id}/knowledge", s.withAuth(s.handleListAgentKnowledge))
+	mux.HandleFunc("DELETE /api/agents/{id}/knowledge/{attachmentId}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteAgentKnowledge)))
+
+}
+
+func (s *Server) registerMCPRoutes(mux *http.ServeMux) {
+	// MCP servers (per-user): external tool servers discovered per run
+	mux.HandleFunc("GET /api/mcp-servers", s.withAuth(s.handleListMCPServers))
+	mux.HandleFunc("POST /api/mcp-servers", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateMCPServer)))
+	mux.HandleFunc("PUT /api/mcp-servers/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUpdateMCPServer)))
+	mux.HandleFunc("DELETE /api/mcp-servers/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteMCPServer)))
+	mux.HandleFunc("POST /api/mcp-servers/{id}/test", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleTestMCPServer)))
+	mux.HandleFunc("GET /api/mcp-servers/{id}/icon", s.withAuth(s.handleGetMCPIcon))
+	// MCP OAuth browser login flow (see mcp_oauth.go). The callback is
+	// deliberately public (browser redirect, no bearer available there); it
+	// is gated by the unguessable per-flow state parameter instead. The
+	// legacy /api/admin/... callback stays as an alias for redirect URIs
+	// registered with authorization servers before MCPs became per-user.
+	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/login", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleMCPOAuthLogin)))
+	mux.HandleFunc("GET /api/mcp-servers/{id}/oauth/status", s.withAuth(s.handleMCPOAuthStatus))
+	mux.HandleFunc("POST /api/mcp-servers/{id}/oauth/disconnect", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleMCPOAuthDisconnect)))
+	mux.HandleFunc("GET /api/mcp-servers/{id}/oauth/callback", s.handleMCPOAuthCallback)
+	mux.HandleFunc("GET /api/admin/mcp-servers/{id}/oauth/callback", s.handleMCPOAuthCallback)
+}
+
+func (s *Server) registerSkillRoutes(mux *http.ServeMux) {
+	// Skills (user): enabled skills available for pinning into a stream.
+	mux.HandleFunc("GET /api/skills", s.withAuth(s.handleListSkills))
+
+	// Skill files: bundled resources of a skill (owner, or admin over shared)
+	mux.HandleFunc("GET /api/skills/{id}/files", s.withAuth(s.handleListSkillFiles))
+	mux.HandleFunc("PUT /api/skills/{id}/files", s.withAuth(s.handleUpsertSkillFile))
+	mux.HandleFunc("DELETE /api/skills/{id}/files/{fileId}", s.withAuth(s.handleDeleteSkillFile))
+
+	// Skill routes (instruction packs): users manage their own skills and
+	// may share them; the catalog lists everything visible to the caller.
+	mux.HandleFunc("GET /api/skills/catalog", s.withAuth(s.handleListSkillsCatalog))
+	mux.HandleFunc("POST /api/skills", s.withAuth(s.handleCreateSkill))
+	mux.HandleFunc("POST /api/skills/import", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleImportSkill)))
+	mux.HandleFunc("POST /api/skills/import-bundle", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleImportSkillBundle)))
+	mux.HandleFunc("POST /api/skills/import-url", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleImportSkillURL)))
+	mux.HandleFunc("PUT /api/skills/{id}", s.withAuth(s.handleUpdateSkill))
+	mux.HandleFunc("DELETE /api/skills/{id}", s.withAuth(s.handleDeleteSkill))
+	mux.HandleFunc("PUT /api/skills/{id}/activation", s.withAuth(s.handleSetSkillActivation))
+
+}
+
+func (s *Server) registerAutomationProjectRoutes(mux *http.ServeMux) {
+	// Automation routes (user)
+	mux.HandleFunc("GET /api/automations", s.withAuth(s.handleListAutomations))
+	mux.HandleFunc("POST /api/automations", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleCreateAutomation)))
+	mux.HandleFunc("PUT /api/automations/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleUpdateAutomation)))
+	mux.HandleFunc("DELETE /api/automations/{id}", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleDeleteAutomation)))
+	mux.HandleFunc("POST /api/automations/{id}/trigger", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleTriggerAutomation)))
+	mux.HandleFunc("GET /api/automations/{id}/runs", s.withAuth(s.handleListAutomationRuns))
+
+	// Project workspace routes (user)
+	mux.HandleFunc("GET /api/projects", s.withAuth(s.handleListProjects))
+	mux.HandleFunc("POST /api/projects", s.withAuth(s.handleCreateProject))
+	mux.HandleFunc("PATCH /api/projects/{id}", s.withAuth(s.handleUpdateProject))
+	mux.HandleFunc("DELETE /api/projects/{id}", s.withAuth(s.handleDeleteProject))
+	mux.HandleFunc("GET /api/projects/{id}/files", s.withAuth(s.handleListProjectFiles))
+	mux.HandleFunc("GET /api/projects/{id}/file", s.withAuth(s.handleGetProjectFile))
+	mux.HandleFunc("PUT /api/projects/{id}/file", s.withAuth(s.handlePutProjectFile))
+	mux.HandleFunc("DELETE /api/projects/{id}/file", s.withAuth(s.handleDeleteProjectFile))
+
+}
+
+func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	// Model routes
 	mux.HandleFunc("GET /api/models/presets", s.withAuth(s.handleModelPresets))
 	mux.HandleFunc("GET /api/models/allowed", s.adminRoute(s.handleAllowedModels))
@@ -302,6 +358,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/admin/prompt-overrides/{key}", s.adminRoute(s.handleAdminSetPromptOverride))
 	mux.HandleFunc("DELETE /api/admin/prompt-overrides/{key}", s.adminRoute(s.handleAdminDeletePromptOverride))
 
+}
+
+func (s *Server) registerMiscRoutes(mux *http.ServeMux) {
 	// User memories (owner-scoped management UI)
 	mux.HandleFunc("GET /api/notifications", s.withAuth(s.handleListNotifications))
 	mux.HandleFunc("POST /api/notifications/{id}/read", s.withAuth(s.handleMarkNotificationRead))
@@ -314,22 +373,6 @@ func (s *Server) Handler() http.Handler {
 	// Usage (user): today's token usage vs quota
 	mux.HandleFunc("GET /api/usage/today", s.withAuth(s.handleGetUsageToday))
 
-	// Skill files: bundled resources of a skill (owner, or admin over shared)
-	mux.HandleFunc("GET /api/skills/{id}/files", s.withAuth(s.handleListSkillFiles))
-	mux.HandleFunc("PUT /api/skills/{id}/files", s.withAuth(s.handleUpsertSkillFile))
-	mux.HandleFunc("DELETE /api/skills/{id}/files/{fileId}", s.withAuth(s.handleDeleteSkillFile))
-
-	// Skill routes (instruction packs): users manage their own skills and
-	// may share them; the catalog lists everything visible to the caller.
-	mux.HandleFunc("GET /api/skills/catalog", s.withAuth(s.handleListSkillsCatalog))
-	mux.HandleFunc("POST /api/skills", s.withAuth(s.handleCreateSkill))
-	mux.HandleFunc("POST /api/skills/import", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleImportSkill)))
-	mux.HandleFunc("POST /api/skills/import-bundle", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleImportSkillBundle)))
-	mux.HandleFunc("POST /api/skills/import-url", s.withAuth(s.withRateLimit(s.accountLimiter, userKey, s.handleImportSkillURL)))
-	mux.HandleFunc("PUT /api/skills/{id}", s.withAuth(s.handleUpdateSkill))
-	mux.HandleFunc("DELETE /api/skills/{id}", s.withAuth(s.handleDeleteSkill))
-	mux.HandleFunc("PUT /api/skills/{id}/activation", s.withAuth(s.handleSetSkillActivation))
-
 	// Public web search config endpoint (no auth required — exposes only a
 	// boolean feature flag, and chat pages fetch it without auth headers)
 	mux.HandleFunc("GET /api/web-search/config", s.handleWebSearchConfig)
@@ -340,10 +383,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/artifacts", s.withAuth(s.handlePublishArtifact))
 	mux.HandleFunc("GET /api/artifacts/{token}", s.handleGetArtifact)
 
-	// SPA static files (catch-all)
-	mux.HandleFunc("/", StaticHandler(s.Cfg.StaticDir))
-
-	return withCORS(withSecurityHeaders(mux))
 }
 
 // adminRoute composes admin-only routes: auth + role check first (so the
@@ -376,9 +415,17 @@ func withSecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func withCORS(next http.Handler) http.Handler {
+func (s *Server) withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		// Restrict to the configured public origin when one is set;
+		// the wildcard fallback keeps local dev (separate Vite port)
+		// working. Auth is Bearer/SameSite=Strict cookie, never
+		// credentialed CORS.
+		origin := "*"
+		if base := strings.TrimSuffix(strings.TrimSpace(s.Cfg.AppBaseURL), "/"); base != "" {
+			origin = base
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == "OPTIONS" {
@@ -398,7 +445,15 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		record, err := s.Store.FindAuthRecord(token)
-		if err != nil || record == nil {
+		if err != nil {
+			// Invalid/expired tokens land here too, but so do DB
+			// outages: log so an outage is not indistinguishable
+			// from a wave of bad tokens.
+			slog.Warn("auth: token lookup failed", "err", err)
+			errorResponse(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if record == nil {
 			errorResponse(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}

@@ -155,7 +155,7 @@ func (r *oauthFlowRegistry) finish(f *oauthFlow, err error) {
 // server's owner explicitly started a login flow. Unattended connects (chat
 // runs) have no pending flow, so they fail fast with a login hint instead of
 // blocking a model run waiting for a browser that will never come.
-func (s *Server) mcpOAuthFetcher(srv store.McpServer) sdkauth.AuthorizationCodeFetcher {
+func (s *Server) mcpOAuthFetcher(srv store.MCPServer) sdkauth.AuthorizationCodeFetcher {
 	return func(ctx context.Context, args *sdkauth.AuthorizationArgs) (*sdkauth.AuthorizationResult, error) {
 		flow := s.oauthFlows.pending(srv.ID)
 		if flow == nil || flow.ownerID != srv.OwnerID {
@@ -202,7 +202,7 @@ func (p *persistingTokenSource) Token() (*oauth2.Token, error) {
 		if sErr := p.save(tok); sErr != nil {
 			// Keep serving the token; the next Token() call retries the
 			// save because `last` is only advanced on success.
-			slog.Warn("mcp oauth: failed to persist refreshed token", "error", sErr)
+			slog.Warn("mcp oauth: failed to persist refreshed token", "err", sErr)
 		} else {
 			p.lastAccess = tok.AccessToken
 			p.lastRefresh = tok.RefreshToken
@@ -213,7 +213,7 @@ func (p *persistingTokenSource) Token() (*oauth2.Token, error) {
 
 func (s *Server) mcpOAuthSaver(serverID, redirectURL string, ocfg *oauth2.Config) func(*oauth2.Token) error {
 	return func(tok *oauth2.Token) error {
-		return s.Store.SetMcpOAuthState(serverID, &store.McpOAuthState{
+		return s.Store.SetMCPOAuthState(serverID, &store.MCPOAuthState{
 			ClientID:     ocfg.ClientID,
 			ClientSecret: ocfg.ClientSecret,
 			AuthURL:      ocfg.Endpoint.AuthURL,
@@ -235,7 +235,7 @@ func (s *Server) mcpOAuthSaver(serverID, redirectURL string, ocfg *oauth2.Config
 // stored access token as-is — if the server rejects it, the ensuing 401
 // routes through the fetcher, which fails fast with a login hint when no
 // explicit flow is pending.
-func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkauth.OAuthHandler {
+func (s *Server) mcpOAuthHandler(srv store.MCPServer, redirectURL string) sdkauth.OAuthHandler {
 	hcfg := &sdkauth.AuthorizationCodeHandlerConfig{
 		DynamicClientRegistrationConfig: &sdkauth.DynamicClientRegistrationConfig{
 			Metadata: &oauthex.ClientRegistrationMetadata{
@@ -251,7 +251,7 @@ func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkaut
 		NewTokenSource: func(ctx context.Context, ocfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
 			save := s.mcpOAuthSaver(srv.ID, redirectURL, ocfg)
 			if err := save(tok); err != nil {
-				slog.Warn("mcp oauth: failed to persist token after exchange", "server", srv.ID, "error", err)
+				slog.Warn("mcp oauth: failed to persist token after exchange", "server", srv.ID, "err", err)
 			}
 			return &persistingTokenSource{
 				underlying:  ocfg.TokenSource(ctx, tok),
@@ -262,7 +262,11 @@ func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkaut
 		},
 	}
 
-	if stored, _ := s.Store.GetMcpOAuthState(srv.ID); stored != nil && stored.AccessToken != "" {
+	stored, serr := s.Store.GetMCPOAuthState(srv.ID)
+	if serr != nil {
+		slog.Warn("mcp oauth: failed to load stored state", "server", srv.ID, "err", serr)
+	}
+	if stored != nil && stored.AccessToken != "" {
 		ocfg := &oauth2.Config{
 			ClientID:     stored.ClientID,
 			ClientSecret: stored.ClientSecret,
@@ -294,7 +298,7 @@ func (s *Server) mcpOAuthHandler(srv store.McpServer, redirectURL string) sdkaut
 
 	handler, err := sdkauth.NewAuthorizationCodeHandler(hcfg)
 	if err != nil {
-		slog.Warn("mcp oauth: failed to build handler", "server", srv.ID, "error", err)
+		slog.Warn("mcp oauth: failed to build handler", "server", srv.ID, "err", err)
 		return nil
 	}
 	return handler
@@ -308,8 +312,12 @@ func mcpOAuthCallbackPath(serverID string) string {
 // the one persisted at login time wins; otherwise APP_BASE_URL; otherwise a
 // loopback placeholder (only used if a full browser flow is somehow
 // triggered without an explicit login, which the fetcher refuses).
-func (s *Server) mcpOAuthRedirectURLFor(srv store.McpServer) string {
-	if stored, _ := s.Store.GetMcpOAuthState(srv.ID); stored != nil && stored.RedirectURL != "" {
+func (s *Server) mcpOAuthRedirectURLFor(srv store.MCPServer) string {
+	stored, serr := s.Store.GetMCPOAuthState(srv.ID)
+	if serr != nil {
+		slog.Warn("mcp oauth: failed to load stored state", "server", srv.ID, "err", serr)
+	}
+	if stored != nil && stored.RedirectURL != "" {
 		return stored.RedirectURL
 	}
 	base := strings.TrimSuffix(s.Cfg.AppBaseURL, "/")
@@ -322,7 +330,7 @@ func (s *Server) mcpOAuthRedirectURLFor(srv store.McpServer) string {
 // mcpOAuthRedirectURLFromRequest resolves the redirect URL for a login
 // started from the plugins UI: APP_BASE_URL when configured, else the public
 // origin of the current request (users open Keryx at its public URL).
-func (s *Server) mcpOAuthRedirectURLFromRequest(r *http.Request, srv store.McpServer) string {
+func (s *Server) mcpOAuthRedirectURLFromRequest(r *http.Request, srv store.MCPServer) string {
 	if base := strings.TrimSuffix(s.Cfg.AppBaseURL, "/"); base != "" {
 		return base + mcpOAuthCallbackPath(srv.ID)
 	}
@@ -335,7 +343,7 @@ func (s *Server) mcpOAuthRedirectURLFromRequest(r *http.Request, srv store.McpSe
 
 // --- Login driver ---
 
-func (s *Server) runMcpOAuthLogin(srv store.McpServer, redirectURL string, flow *oauthFlow) {
+func (s *Server) runMCPOAuthLogin(srv store.MCPServer, redirectURL string, flow *oauthFlow) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	cfg := mcp.Config{
@@ -350,21 +358,21 @@ func (s *Server) runMcpOAuthLogin(srv store.McpServer, redirectURL string, flow 
 	if err == nil {
 		// Rebuild cached clients so they pick up the stored token as their
 		// initial token source.
-		s.invalidateMcpCacheForUser(srv.OwnerID, srv.ID)
+		s.invalidateMCPCacheForUser(srv.OwnerID, srv.ID)
 		slog.Info("mcp oauth login succeeded", "server", srv.ID)
 	} else {
-		slog.Warn("mcp oauth login failed", "server", srv.ID, "error", err)
+		slog.Warn("mcp oauth login failed", "server", srv.ID, "err", err)
 	}
 }
 
-func (s *Server) findMcpServerForOAuth(w http.ResponseWriter, r *http.Request) (*store.McpServer, bool) {
+func (s *Server) findMCPServerForOAuth(w http.ResponseWriter, r *http.Request) (*store.MCPServer, bool) {
 	userID, _ := userIDFromContext(r)
-	srv, err := s.Store.GetMcpServerForUser(userID, r.PathValue("id"))
+	srv, err := s.Store.GetMCPServerForUser(userID, r.PathValue("id"))
 	if err != nil {
 		errorResponse(w, "MCP server not found", http.StatusNotFound)
 		return nil, false
 	}
-	if store.McpTransportOf(srv.Transport) != store.McpTransportHTTP || store.McpAuthOf(srv.Auth) != store.McpAuthOAuth {
+	if store.MCPTransportOf(srv.Transport) != store.MCPTransportHTTP || store.MCPAuthOf(srv.Auth) != store.MCPAuthOAuth {
 		errorResponse(w, "MCP server is not configured for OAuth over HTTP", http.StatusBadRequest)
 		return nil, false
 	}
@@ -378,15 +386,19 @@ func (s *Server) findMcpServerForOAuth(w http.ResponseWriter, r *http.Request) (
 // login. The server list already uses this definition (a stored state
 // blob, which the saver only writes alongside an access token).
 func (s *Server) mcpOAuthConnected(serverID string) bool {
-	st, _ := s.Store.GetMcpOAuthState(serverID)
+	st, err := s.Store.GetMCPOAuthState(serverID)
+	if err != nil {
+		slog.Warn("mcp oauth: failed to load stored state", "server", serverID, "err", err)
+		return false
+	}
 	return st != nil && st.AccessToken != ""
 }
 
-// handleMcpOAuthLogin starts (or returns the in-flight) browser sign-in
+// handleMCPOAuthLogin starts (or returns the in-flight) browser sign-in
 // flow and answers with the authorization URL once discovery+DCR produced
-// it. Poll handleMcpOAuthStatus for completion.
-func (s *Server) handleMcpOAuthLogin(w http.ResponseWriter, r *http.Request) {
-	srv, ok := s.findMcpServerForOAuth(w, r)
+// it. Poll handleMCPOAuthStatus for completion.
+func (s *Server) handleMCPOAuthLogin(w http.ResponseWriter, r *http.Request) {
+	srv, ok := s.findMCPServerForOAuth(w, r)
 	if !ok {
 		return
 	}
@@ -396,7 +408,7 @@ func (s *Server) handleMcpOAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	flow, created := s.oauthFlows.begin(srv.ID, srv.OwnerID, mcpOAuthCallbackCopyForRequest(r).lang)
 	if created {
-		go s.runMcpOAuthLogin(*srv, s.mcpOAuthRedirectURLFromRequest(r, *srv), flow)
+		go s.runMCPOAuthLogin(*srv, s.mcpOAuthRedirectURLFromRequest(r, *srv), flow)
 	}
 	auditLog(r, "mcp_server.oauth_login_start", srv.ID, "name", srv.Name)
 	// Discovery + DCR usually take a moment; wait briefly for the URL so a
@@ -414,7 +426,13 @@ func (s *Server) handleMcpOAuthLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			timer.Stop()
+			return // client gone; the flow keeps running in background
+		}
 	}
 	jsonResponse(w, map[string]any{
 		"connected":        false,
@@ -423,13 +441,13 @@ func (s *Server) handleMcpOAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}, http.StatusOK)
 }
 
-func (s *Server) handleMcpOAuthStatus(w http.ResponseWriter, r *http.Request) {
-	srv, ok := s.findMcpServerForOAuth(w, r)
+func (s *Server) handleMCPOAuthStatus(w http.ResponseWriter, r *http.Request) {
+	srv, ok := s.findMCPServerForOAuth(w, r)
 	if !ok {
 		return
 	}
 	resp := map[string]any{
-		"auth":           store.McpAuthOAuth,
+		"auth":           store.MCPAuthOAuth,
 		"oauthConnected": s.mcpOAuthConnected(srv.ID),
 		"pending":        false,
 	}
@@ -445,8 +463,8 @@ func (s *Server) handleMcpOAuthStatus(w http.ResponseWriter, r *http.Request) {
 	jsonResponse(w, resp, http.StatusOK)
 }
 
-func (s *Server) handleMcpOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
-	srv, ok := s.findMcpServerForOAuth(w, r)
+func (s *Server) handleMCPOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
+	srv, ok := s.findMCPServerForOAuth(w, r)
 	if !ok {
 		return
 	}
@@ -454,11 +472,11 @@ func (s *Server) handleMcpOAuthDisconnect(w http.ResponseWriter, r *http.Request
 		flow.deliver(oauthFlowOutcome{err: errors.New("oauth login cancelled by user")})
 		s.oauthFlows.finish(flow, errors.New("oauth login cancelled by user"))
 	}
-	if err := s.Store.SetMcpOAuthState(srv.ID, nil); err != nil {
+	if err := s.Store.SetMCPOAuthState(srv.ID, nil); err != nil {
 		internalError(w, r, "Failed to clear OAuth state", err)
 		return
 	}
-	s.invalidateMcpCacheForUser(srv.OwnerID, srv.ID)
+	s.invalidateMCPCacheForUser(srv.OwnerID, srv.ID)
 	auditLog(r, "mcp_server.oauth_disconnect", srv.ID, "name", srv.Name)
 	jsonResponse(w, map[string]bool{"success": true}, http.StatusOK)
 }
@@ -694,12 +712,12 @@ button.addEventListener("click", function () {
 });
 `
 
-// writeMcpOAuthCallbackPage renders the standalone post-OAuth page. On
+// writeMCPOAuthCallbackPage renders the standalone post-OAuth page. On
 // success the popup the admin UI opened is closed automatically after a
 // short beat (window.close only works for script-opened windows, hence the
 // button and the manual-close hint as fallbacks); on failure the tab stays
 // open so the reason can be read.
-func writeMcpOAuthCallbackPage(w http.ResponseWriter, status int, success bool, pageCopy mcpOAuthCallbackCopy, title, message string) {
+func writeMCPOAuthCallbackPage(w http.ResponseWriter, status int, success bool, pageCopy mcpOAuthCallbackCopy, title, message string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -718,6 +736,8 @@ func writeMcpOAuthCallbackPage(w http.ResponseWriter, status int, success bool, 
 		autoCloseNote = "<p class=\"auto-note\">" + html.EscapeString(pageCopy.autoClose) + "</p>\n"
 	}
 
+	// Best-effort page writes: a browser that already disconnected
+	// leaves nothing actionable to log.
 	_, _ = io.WriteString(w, "<!doctype html>\n<html lang=\""+pageCopy.lang+"\">\n<head>\n"+
 		"<meta charset=\"utf-8\">\n"+
 		"<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"+
@@ -739,11 +759,11 @@ func writeMcpOAuthCallbackPage(w http.ResponseWriter, status int, success bool, 
 	_, _ = io.WriteString(w, "<script>\n"+mcpOAuthCallbackJS+autoCloseScript+"</script>\n</body>\n</html>\n")
 }
 
-// handleMcpOAuthCallback is the public redirect target registered with the
+// handleMCPOAuthCallback is the public redirect target registered with the
 // authorization server. The SDK-generated state parameter is the credential
 // here (unguessable, single-use, short-lived), so the route deliberately
 // sits outside admin bearer auth.
-func (s *Server) handleMcpOAuthCallback(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	serverID := r.PathValue("id")
 	q := r.URL.Query()
 	pageCopy := mcpOAuthCallbackCopyForRequest(r)
@@ -754,22 +774,22 @@ func (s *Server) handleMcpOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		pageCopy = mcpOAuthCallbackCopyForLang(flow.lang)
 	}
 	if flow == nil {
-		writeMcpOAuthCallbackPage(w, http.StatusConflict, false, pageCopy, pageCopy.errorTitle, pageCopy.noPending)
+		writeMCPOAuthCallbackPage(w, http.StatusConflict, false, pageCopy, pageCopy.errorTitle, pageCopy.noPending)
 		return
 	}
 	_, expectedState, _, _ := flow.snapshot()
 	if expectedState != "" && q.Get("state") != expectedState {
-		writeMcpOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.stateMismatch)
+		writeMCPOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.stateMismatch)
 		return
 	}
 	if errParam := q.Get("error"); errParam != "" {
 		flow.deliver(oauthFlowOutcome{err: fmt.Errorf("authorization server returned error: %s", errParam)})
-		writeMcpOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.cancelled)
+		writeMCPOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.cancelled)
 		return
 	}
 	code := q.Get("code")
 	if code == "" {
-		writeMcpOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.missingCode)
+		writeMCPOAuthCallbackPage(w, http.StatusBadRequest, false, pageCopy, pageCopy.errorTitle, pageCopy.missingCode)
 		return
 	}
 	if !flow.deliver(oauthFlowOutcome{result: &sdkauth.AuthorizationResult{
@@ -777,8 +797,8 @@ func (s *Server) handleMcpOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		State: q.Get("state"),
 		Iss:   q.Get("iss"),
 	}}) {
-		writeMcpOAuthCallbackPage(w, http.StatusConflict, false, pageCopy, pageCopy.errorTitle, pageCopy.alreadyCompleted)
+		writeMCPOAuthCallbackPage(w, http.StatusConflict, false, pageCopy, pageCopy.errorTitle, pageCopy.alreadyCompleted)
 		return
 	}
-	writeMcpOAuthCallbackPage(w, http.StatusOK, true, pageCopy, pageCopy.successTitle, pageCopy.successMessage)
+	writeMCPOAuthCallbackPage(w, http.StatusOK, true, pageCopy, pageCopy.successTitle, pageCopy.successMessage)
 }

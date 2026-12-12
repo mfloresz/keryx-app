@@ -26,6 +26,7 @@ type BranchState struct {
 	extra map[string]json.RawMessage
 }
 
+// BranchSnapshot is a saved conversation branch state (messages + selection).
 type BranchSnapshot struct {
 	ID        string            `json:"id"`
 	Label     string            `json:"label"`
@@ -35,6 +36,7 @@ type BranchSnapshot struct {
 	extra map[string]json.RawMessage
 }
 
+// UnmarshalJSON implements json.Unmarshaler for BranchState.
 func (s *BranchState) UnmarshalJSON(data []byte) error {
 	fields, err := decodeObjectFields(data)
 	if err != nil {
@@ -67,6 +69,7 @@ func (s *BranchState) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarshalJSON implements json.Marshaler for BranchState.
 func (s BranchState) MarshalJSON() ([]byte, error) {
 	fields := make(map[string]json.RawMessage, len(s.extra)+4)
 	maps.Copy(fields, s.extra)
@@ -90,6 +93,7 @@ func (s BranchState) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
+// UnmarshalJSON implements json.Unmarshaler for BranchSnapshot.
 func (s *BranchSnapshot) UnmarshalJSON(data []byte) error {
 	fields, err := decodeObjectFields(data)
 	if err != nil {
@@ -128,6 +132,7 @@ func (s *BranchSnapshot) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarshalJSON implements json.Marshaler for BranchSnapshot.
 func (s BranchSnapshot) MarshalJSON() ([]byte, error) {
 	fields := make(map[string]json.RawMessage, len(s.extra)+4)
 	maps.Copy(fields, s.extra)
@@ -200,7 +205,7 @@ func decodeBranchesLenient(raw json.RawMessage) map[string]BranchState {
 	if err == nil {
 		return branches
 	}
-	slog.Warn("decode chat branches failed; dropping corrupt branch entries", "error", err)
+	slog.Warn("decode chat branches failed; dropping corrupt branch entries", "err", err)
 	out := make(map[string]BranchState)
 	var rawMap map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &rawMap); err != nil {
@@ -209,7 +214,7 @@ func decodeBranchesLenient(raw json.RawMessage) map[string]BranchState {
 	for key, rawState := range rawMap {
 		var state BranchState
 		if err := json.Unmarshal(rawState, &state); err != nil {
-			slog.Warn("decode chat branch entry failed; dropping it", "error", err, "root", key)
+			slog.Warn("decode chat branch entry failed; dropping it", "err", err, "root", key)
 			continue
 		}
 		out[key] = state

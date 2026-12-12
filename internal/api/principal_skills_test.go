@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -146,17 +147,17 @@ func TestSkillCreateWithAgentID(t *testing.T) {
 	// Visible in the agent's merged list, absent from the panel list.
 	rec = doJSONRequest(t, env.handler, "GET", "/api/agents/"+mate+"/skills", owner.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
-	if !strings.Contains(rec.Body.String(), "mate-skill") || !strings.Contains(rec.Body.String(), `"origin":"private"`) {
-		t.Errorf("agent skills list = %s", rec.Body.String())
+	if origin, found := skillOrigin(decodeSkillList(t, rec.Body.Bytes()), "mate-skill"); !found || origin != "private" {
+		t.Errorf("agent skills list: mate-skill origin = %q (found=%v), want private; body=%s", origin, found, rec.Body.String())
 	}
 	rec = doJSONRequest(t, env.handler, "GET", "/api/skills?agentId="+mate, owner.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
-	if !strings.Contains(rec.Body.String(), "mate-skill") {
+	if _, found := skillOrigin(decodeSkillList(t, rec.Body.Bytes()), "mate-skill"); !found {
 		t.Errorf("agent-scoped skills list missing private: %s", rec.Body.String())
 	}
 	rec = doJSONRequest(t, env.handler, "GET", "/api/skills", owner.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
-	if strings.Contains(rec.Body.String(), "mate-skill") {
+	if _, found := skillOrigin(decodeSkillList(t, rec.Body.Bytes()), "mate-skill"); found {
 		t.Errorf("panel list leaked private skill: %s", rec.Body.String())
 	}
 	// Foreign agent skill list is 404.
@@ -192,7 +193,28 @@ func TestAgentSkillRenameKeepsBinding(t *testing.T) {
 	}
 	rec := doJSONRequest(t, env.handler, "GET", "/api/agents/"+mate+"/skills", owner.Token, nil)
 	assertStatus(t, rec, http.StatusOK)
-	if !strings.Contains(rec.Body.String(), "new-name") || !strings.Contains(rec.Body.String(), `"origin":"assigned"`) {
-		t.Errorf("agent skills after rename = %s", rec.Body.String())
+	if origin, found := skillOrigin(decodeSkillList(t, rec.Body.Bytes()), "new-name"); !found || origin != "assigned" {
+		t.Errorf("agent skills after rename: new-name origin = %q (found=%v), want assigned; body=%s", origin, found, rec.Body.String())
 	}
+}
+
+// decodeSkillList decodes a skills JSON array response semantically
+// (instead of substring-matching the serialized body).
+func decodeSkillList(t *testing.T, body []byte) []map[string]any {
+	t.Helper()
+	var list []map[string]any
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode skills list: %v: %s", err, body)
+	}
+	return list
+}
+
+func skillOrigin(list []map[string]any, name string) (string, bool) {
+	for _, e := range list {
+		if e["name"] == name {
+			origin, _ := e["origin"].(string)
+			return origin, true
+		}
+	}
+	return "", false
 }

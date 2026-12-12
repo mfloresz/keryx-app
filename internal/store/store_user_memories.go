@@ -1,8 +1,9 @@
 package store
 
 import (
+	"cmp"
+	"log/slog"
 	"slices"
-	"sort"
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -19,6 +20,7 @@ const (
 	userMemoryPromptChars = 8000
 )
 
+// UserMemory is a durable fact/preference remembered for a user.
 type UserMemory struct {
 	ID      string `json:"id"`
 	Content string `json:"content"`
@@ -113,15 +115,21 @@ func (s *Store) AddUserMemory(userID, content, chatID, agentID string) (*UserMem
 		return nil, err
 	}
 	// Trim oldest beyond the cap.
-	if all, lerr := s.ListUserMemories(userID); lerr == nil && len(all) > maxUserMemories {
+	all, lerr := s.ListUserMemories(userID)
+	if lerr != nil {
+		slog.Warn("user memories: failed to list for trim", "err", lerr, "user", userID)
+	} else if len(all) > maxUserMemories {
 		for _, old := range all[:len(all)-maxUserMemories] {
-			_ = s.DeleteUserMemory(old.ID, userID)
+			if derr := s.DeleteUserMemory(old.ID, userID); derr != nil {
+				slog.Warn("user memories: failed to trim oldest", "err", derr, "memory", old.ID)
+			}
 		}
 	}
 	m := userMemoryFromRecord(record)
 	return &m, nil
 }
 
+// DeleteUserMemory deletes one remembered fact for its owner.
 func (s *Store) DeleteUserMemory(id, userID string) error {
 	rec, err := s.App.FindFirstRecordByFilter(
 		UserMemoriesCollection,
@@ -163,7 +171,7 @@ func (s *Store) SearchUserMemories(userID, query, agentID string) ([]UserMemory,
 			hits = append(hits, scored{m, score})
 		}
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+	slices.SortStableFunc(hits, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
 	out := make([]UserMemory, 0, len(hits))
 	for _, h := range hits {
 		out = append(out, h.mem)

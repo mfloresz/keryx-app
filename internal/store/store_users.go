@@ -12,6 +12,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/tools/filesystem"
 )
 
+// GetUserByID returns a user by ID.
 func (s *Store) GetUserByID(userID string) (*User, error) {
 	record, err := s.App.FindRecordById(UsersCollection, userID)
 	if err != nil {
@@ -21,6 +22,7 @@ func (s *Store) GetUserByID(userID string) (*User, error) {
 	return &u, nil
 }
 
+// GetUserByEmail returns a user by email address.
 func (s *Store) GetUserByEmail(email string) (*User, error) {
 	record, err := s.App.FindAuthRecordByEmail(UsersCollection, email)
 	if err != nil {
@@ -30,6 +32,7 @@ func (s *Store) GetUserByEmail(email string) (*User, error) {
 	return &u, nil
 }
 
+// ListUsers returns all users.
 func (s *Store) ListUsers() ([]User, error) {
 	records, err := s.App.FindRecordsByFilter(
 		UsersCollection,
@@ -77,6 +80,7 @@ func (s *Store) RevokeSessions(userID string) error {
 	return s.App.Save(record)
 }
 
+// CountUsers returns the number of registered users.
 func (s *Store) CountUsers() (int, error) {
 	records, err := s.App.FindRecordsByFilter(UsersCollection, "1=1", "", 200, 0)
 	if err != nil {
@@ -85,6 +89,7 @@ func (s *Store) CountUsers() (int, error) {
 	return len(records), nil
 }
 
+// CountAdmins returns the number of admin users.
 func (s *Store) CountAdmins() (int, error) {
 	records, err := s.App.FindRecordsByFilter(
 		UsersCollection,
@@ -99,6 +104,7 @@ func (s *Store) CountAdmins() (int, error) {
 	return len(records), nil
 }
 
+// UpdateUserName changes a user's display name.
 func (s *Store) UpdateUserName(userID, name string) (*User, error) {
 	record, err := s.App.FindRecordById(UsersCollection, userID)
 	if err != nil {
@@ -112,6 +118,7 @@ func (s *Store) UpdateUserName(userID, name string) (*User, error) {
 	return &u, nil
 }
 
+// UpdateUserAvatar replaces a user's avatar image.
 func (s *Store) UpdateUserAvatar(userID string, file *filesystem.File) (*User, error) {
 	record, err := s.App.FindRecordById(UsersCollection, userID)
 	if err != nil {
@@ -125,6 +132,7 @@ func (s *Store) UpdateUserAvatar(userID string, file *filesystem.File) (*User, e
 	return &u, nil
 }
 
+// RemoveUserAvatar removes a user's avatar image.
 func (s *Store) RemoveUserAvatar(userID string) (*User, error) {
 	record, err := s.App.FindRecordById(UsersCollection, userID)
 	if err != nil {
@@ -138,6 +146,7 @@ func (s *Store) RemoveUserAvatar(userID string) (*User, error) {
 	return &u, nil
 }
 
+// GetUserAvatarData returns the avatar bytes and content type for a user.
 func (s *Store) GetUserAvatarData(userID string) ([]byte, string, error) {
 	record, err := s.App.FindRecordById(UsersCollection, userID)
 	if err != nil {

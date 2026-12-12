@@ -5,6 +5,7 @@ import (
 	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
+// ListModels returns the full model catalog ordered by provider and name.
 func (s *Store) ListModels() ([]ModelRecord, error) {
 	records, err := s.App.FindRecordsByFilter(
 		ModelsCollection,
@@ -31,6 +32,7 @@ func (s *Store) ListModels() ([]ModelRecord, error) {
 	return out, nil
 }
 
+// SetModelEnabled enables or disables a catalog model.
 func (s *Store) SetModelEnabled(modelKey string, enabled bool) error {
 	record, err := s.App.FindFirstRecordByFilter(
 		ModelsCollection,
@@ -44,6 +46,7 @@ func (s *Store) SetModelEnabled(modelKey string, enabled bool) error {
 	return s.App.Save(record)
 }
 
+// GetUserModelAccess returns the model IDs explicitly granted to a user.
 func (s *Store) GetUserModelAccess(userID string) ([]string, error) {
 	records, err := s.App.FindRecordsByFilter(
 		UserModelAccessCollection,
@@ -62,6 +65,7 @@ func (s *Store) GetUserModelAccess(userID string) ([]string, error) {
 	return out, nil
 }
 
+// SetUserModelAccess replaces a user's explicit model access list.
 func (s *Store) SetUserModelAccess(userID string, modelIDs []string) error {
 	existing, err := s.App.FindRecordsByFilter(
 		UserModelAccessCollection,
@@ -100,6 +104,17 @@ func (s *Store) SetUserModelAccess(userID string, modelIDs []string) error {
 	return nil
 }
 
+func allowedModelOf(m ModelRecord) AllowedModel {
+	return AllowedModel{
+		ID:             m.ID,
+		Provider:       m.Provider,
+		DisplayName:    m.DisplayName,
+		SupportsImages: m.SupportsImages,
+		SupportsSearch: m.SupportsSearch,
+	}
+}
+
+// GetAllowedModels returns the enabled models the user may select (admins and users without an explicit access list see all enabled models).
 func (s *Store) GetAllowedModels(userID string) ([]AllowedModel, error) {
 	models, err := s.ListModels()
 	if err != nil {
@@ -111,69 +126,38 @@ func (s *Store) GetAllowedModels(userID string) ([]AllowedModel, error) {
 		return nil, err
 	}
 
-	if user.Role == RoleAdmin {
-		out := make([]AllowedModel, 0, len(models))
-		for _, m := range models {
-			if !m.Enabled {
-				continue
-			}
-			out = append(out, AllowedModel{
-				ID:             m.ID,
-				Provider:       m.Provider,
-				DisplayName:    m.DisplayName,
-				SupportsImages: m.SupportsImages,
-				SupportsSearch: m.SupportsSearch,
-			})
+	// Admins (and users with no explicit model access list) see every
+	// enabled model; a non-empty access list restricts to those models.
+	var allowedSet map[string]struct{}
+	if user.Role != RoleAdmin {
+		allowedIDs, err := s.GetUserModelAccess(userID)
+		if err != nil {
+			return nil, err
 		}
-		return out, nil
-	}
-
-	allowedIDs, err := s.GetUserModelAccess(userID)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(allowedIDs) == 0 {
-		out := make([]AllowedModel, 0, len(models))
-		for _, m := range models {
-			if !m.Enabled {
-				continue
+		if len(allowedIDs) > 0 {
+			allowedSet = make(map[string]struct{}, len(allowedIDs))
+			for _, id := range allowedIDs {
+				allowedSet[id] = struct{}{}
 			}
-			out = append(out, AllowedModel{
-				ID:             m.ID,
-				Provider:       m.Provider,
-				DisplayName:    m.DisplayName,
-				SupportsImages: m.SupportsImages,
-				SupportsSearch: m.SupportsSearch,
-			})
 		}
-		return out, nil
 	}
 
-	allowedSet := make(map[string]struct{}, len(allowedIDs))
-	for _, id := range allowedIDs {
-		allowedSet[id] = struct{}{}
-	}
-
-	out := make([]AllowedModel, 0, len(allowedIDs))
+	out := make([]AllowedModel, 0, len(models))
 	for _, m := range models {
-		if _, ok := allowedSet[m.ID]; !ok {
-			continue
-		}
 		if !m.Enabled {
 			continue
 		}
-		out = append(out, AllowedModel{
-			ID:             m.ID,
-			Provider:       m.Provider,
-			DisplayName:    m.DisplayName,
-			SupportsImages: m.SupportsImages,
-			SupportsSearch: m.SupportsSearch,
-		})
+		if allowedSet != nil {
+			if _, ok := allowedSet[m.ID]; !ok {
+				continue
+			}
+		}
+		out = append(out, allowedModelOf(m))
 	}
 	return out, nil
 }
 
+// AssertModelAllowed returns an error unless the user may use modelID.
 func (s *Store) AssertModelAllowed(userID, modelID string) error {
 	models, err := s.GetAllowedModels(userID)
 	if err != nil {
@@ -187,6 +171,7 @@ func (s *Store) AssertModelAllowed(userID, modelID string) error {
 	return ErrForbidden
 }
 
+// GetModelPresets returns all configured model presets.
 func (s *Store) GetModelPresets() ([]ModelPreset, error) {
 	records, err := s.App.FindRecordsByFilter(
 		ModelPresetsCollection,
@@ -208,6 +193,7 @@ func (s *Store) GetModelPresets() ([]ModelPreset, error) {
 	return out, nil
 }
 
+// GetModelPreset returns one preset by ID, or ErrNotFound.
 func (s *Store) GetModelPreset(presetID string) (ModelPreset, error) {
 	record, err := s.App.FindFirstRecordByFilter(
 		ModelPresetsCollection,
@@ -224,6 +210,7 @@ func (s *Store) GetModelPreset(presetID string) (ModelPreset, error) {
 	}, nil
 }
 
+// SetModelPreset creates or replaces a model preset.
 func (s *Store) SetModelPreset(presetID, modelID string) error {
 	record, err := s.App.FindFirstRecordByFilter(
 		ModelPresetsCollection,

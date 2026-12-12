@@ -1,3 +1,6 @@
+// Package store is the persistence layer over PocketBase: schema
+// migrations plus typed accessors for users, chats, agents, skills,
+// tasks, automations and settings.
 package store
 
 import (
@@ -12,82 +15,135 @@ import (
 	"keryx-server/internal/secure"
 )
 
-var ErrNotFound = errors.New("not found")
-var ErrForbidden = errors.New("forbidden")
-var ErrInvalid = errors.New("invalid input")
-var ErrLimitReached = errors.New("limit reached")
+// Sentinel errors returned by the store; callers match them with errors.Is.
+var (
+	ErrNotFound     = errors.New("not found")
+	ErrForbidden    = errors.New("forbidden")
+	ErrInvalid      = errors.New("invalid input")
+	ErrLimitReached = errors.New("limit reached")
+)
 
+// Store is the persistence layer: a PocketBase app plus the encryptor for stored secrets.
 type Store struct {
 	App       core.App
 	Encryptor *secure.Encryptor
 }
 
+// New creates a Store over app using encryptor for secret fields.
 func New(app core.App, encryptor *secure.Encryptor) *Store {
 	return &Store{App: app, Encryptor: encryptor}
 }
 
+// EnsureSchema creates or migrates every collection and seeds the model catalog. It is idempotent and safe to run on every boot.
 func (s *Store) EnsureSchema() error {
+	users, err := s.ensureCoreCollections()
+	if err != nil {
+		return err
+	}
+	agents, err := s.ensureAgentCollections(users)
+	if err != nil {
+		return err
+	}
+	chats, err := s.ensureChatCollections(users)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureSkillCollections(users, agents, chats); err != nil {
+		return err
+	}
+	if err := s.ensureProjectCollections(users); err != nil {
+		return err
+	}
+	automations, err := s.ensureAutomationCollections(users)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureMiscCollections(users, automations); err != nil {
+		return err
+	}
+	if err := s.ensureSeedCollections(); err != nil {
+		return err
+	}
+	// NOTE: no admin user is seeded here. On a fresh install the first user
+	// registers via the browser (presenting the setup token resolved in
+	// main) and is promoted to admin by handleRegister.
+	return nil
+}
+
+func (s *Store) ensureCoreCollections() (*core.Collection, error) {
 	users, err := s.ensureUsersCollection()
 	if err != nil {
-		return fmt.Errorf("ensure users: %w", err)
+		return nil, fmt.Errorf("ensure users: %w", err)
 	}
 	if _, err := s.ensureModelsCollection(); err != nil {
-		return fmt.Errorf("ensure models: %w", err)
+		return nil, fmt.Errorf("ensure models: %w", err)
 	}
 	if _, err := s.ensureUserModelAccessCollection(users); err != nil {
-		return fmt.Errorf("ensure user_model_access: %w", err)
+		return nil, fmt.Errorf("ensure user_model_access: %w", err)
 	}
 	if _, err := s.ensureInvitationsCollection(users); err != nil {
-		return fmt.Errorf("ensure invitations: %w", err)
+		return nil, fmt.Errorf("ensure invitations: %w", err)
 	}
 	if _, err := s.ensurePasswordResetsCollection(users); err != nil {
-		return fmt.Errorf("ensure password_resets: %w", err)
+		return nil, fmt.Errorf("ensure password_resets: %w", err)
 	}
+	return users, nil
+}
+
+func (s *Store) ensureAgentCollections(users *core.Collection) (*core.Collection, error) {
 	agents, err := s.ensureAgentsCollection(users)
 	if err != nil {
-		return fmt.Errorf("ensure agents: %w", err)
+		return nil, fmt.Errorf("ensure agents: %w", err)
 	}
 	// agents JSON bundle columns (tools/skills/knowledge/starter_prompts) for
 	// DBs created before agent bundles existed; no-op on fresh installs.
 	if err := s.migrateAgentsCollectionForBundles(agents); err != nil {
-		return fmt.Errorf("migrate agent bundles: %w", err)
+		return nil, fmt.Errorf("migrate agent bundles: %w", err)
 	}
+	return agents, nil
+}
+
+func (s *Store) ensureChatCollections(users *core.Collection) (*core.Collection, error) {
 	// chats.agent_id: TextField (not Relation) so deleting an agent never
 	// breaks existing chats — the stream falls back to the base prompt.
 	chats, err := s.ensureChatsCollection(users)
 	if err != nil {
-		return fmt.Errorf("ensure chats: %w", err)
+		return nil, fmt.Errorf("ensure chats: %w", err)
 	}
 	if err := s.migrateChatsCollectionForAgents(chats); err != nil {
-		return fmt.Errorf("migrate chats agent_id: %w", err)
+		return nil, fmt.Errorf("migrate chats agent_id: %w", err)
 	}
 	// chats.project_id: TextField (not Relation) so deleting a project never
 	// breaks existing chats — the stream just loses the workspace tools.
 	if err := s.migrateChatsCollectionForProjects(chats); err != nil {
-		return fmt.Errorf("migrate chats project_id: %w", err)
+		return nil, fmt.Errorf("migrate chats project_id: %w", err)
 	}
 	// chats.summary / summary_through: plain text columns for conversation
 	// summarization (what the summary covers).
 	if err := s.migrateChatsCollectionForSummary(chats); err != nil {
-		return fmt.Errorf("migrate chats summary: %w", err)
+		return nil, fmt.Errorf("migrate chats summary: %w", err)
 	}
 	// chats.approval_mode: the chat's persisted permission choice.
 	if err := s.migrateChatsCollectionForApprovalMode(chats); err != nil {
-		return fmt.Errorf("migrate chats approval_mode: %w", err)
+		return nil, fmt.Errorf("migrate chats approval_mode: %w", err)
 	}
 	// chats.pinned_plugins: persisted plugin selection.
 	if err := s.migrateChatsCollectionForPinned(chats); err != nil {
-		return fmt.Errorf("migrate chats pinned selections: %w", err)
+		return nil, fmt.Errorf("migrate chats pinned selections: %w", err)
 	}
 	if _, err := s.ensureChatMessagesCollection(chats); err != nil {
-		return fmt.Errorf("ensure chat messages: %w", err)
+		return nil, fmt.Errorf("ensure chat messages: %w", err)
 	}
 	if err := s.migrateChatsBlobToMessages(); err != nil {
-		return fmt.Errorf("migrate chats messages blob: %w", err)
+		return nil, fmt.Errorf("migrate chats messages blob: %w", err)
 	}
 	if _, err := s.ensureChatArtifactsCollection(chats); err != nil {
-		return fmt.Errorf("ensure chat artifacts: %w", err)
+		return nil, fmt.Errorf("ensure chat artifacts: %w", err)
 	}
+	return chats, nil
+}
+
+func (s *Store) ensureSkillCollections(users, agents, chats *core.Collection) error {
 	if _, err := s.ensureSkillsCollection(users, agents); err != nil {
 		return fmt.Errorf("ensure skills: %w", err)
 	}
@@ -97,6 +153,10 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureAttachmentsCollection(users, chats); err != nil {
 		return fmt.Errorf("ensure attachments: %w", err)
 	}
+	return nil
+}
+
+func (s *Store) ensureProjectCollections(users *core.Collection) error {
 	projects, err := s.ensureProjectsCollection(users)
 	if err != nil {
 		return fmt.Errorf("ensure projects: %w", err)
@@ -104,17 +164,25 @@ func (s *Store) EnsureSchema() error {
 	if _, err := s.ensureProjectFilesCollection(users, projects); err != nil {
 		return fmt.Errorf("ensure project files: %w", err)
 	}
+	return nil
+}
+
+func (s *Store) ensureAutomationCollections(users *core.Collection) (*core.Collection, error) {
 	automations, err := s.ensureAutomationsCollection(users)
 	if err != nil {
-		return fmt.Errorf("ensure automations: %w", err)
+		return nil, fmt.Errorf("ensure automations: %w", err)
 	}
 	if err := s.migrateAutomationsCollection(automations); err != nil {
-		return fmt.Errorf("migrate automations: %w", err)
+		return nil, fmt.Errorf("migrate automations: %w", err)
 	}
+	return automations, nil
+}
+
+func (s *Store) ensureMiscCollections(users, automations *core.Collection) error {
 	if _, err := s.ensureUsageDailyCollection(users); err != nil {
 		return fmt.Errorf("ensure usage daily: %w", err)
 	}
-	if _, err := s.ensureMcpServersCollection(users); err != nil {
+	if _, err := s.ensureMCPServersCollection(users); err != nil {
 		return fmt.Errorf("ensure mcp servers: %w", err)
 	}
 	if _, err := s.ensureSkillFilesCollection(); err != nil {
@@ -162,6 +230,10 @@ func (s *Store) EnsureSchema() error {
 	if err := s.ensureSkillGrantsCollections(users); err != nil {
 		return fmt.Errorf("ensure skill grants: %w", err)
 	}
+	return nil
+}
+
+func (s *Store) ensureSeedCollections() error {
 	if err := s.seedModels(); err != nil {
 		return fmt.Errorf("seed models: %w", err)
 	}
@@ -189,9 +261,6 @@ func (s *Store) EnsureSchema() error {
 	if err := s.ensurePromptOverridesCollection(); err != nil {
 		return fmt.Errorf("ensure prompt overrides: %w", err)
 	}
-	// NOTE: no admin user is seeded here. On a fresh install the first user
-	// registers via the browser (presenting the setup token resolved in
-	// main) and is promoted to admin by handleRegister.
 	return nil
 }
 
@@ -328,7 +397,7 @@ func (s *Store) oldestAdminID() (string, error) {
 // startup; dedupe the rows and restart to apply it.
 func (s *Store) ensureIndexBestEffort(c *core.Collection, name string, unique bool, columnsExpr, whereExpr string) {
 	if err := s.ensureIndex(c, name, unique, columnsExpr, whereExpr); err != nil {
-		slog.Warn("failed to migrate collection index; keeping existing definition", "collection", c.Name, "index", name, "error", err)
+		slog.Warn("failed to migrate collection index; keeping existing definition", "collection", c.Name, "index", name, "err", err)
 	}
 }
 

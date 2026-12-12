@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -400,9 +401,9 @@ func (s *Server) triggerCreate(p *chatRunParams, runAg *store.Agent, params *tri
 	}, p.userID)
 	if err != nil {
 		switch {
-		case err == store.ErrLimitReached:
+		case errors.Is(err, store.ErrLimitReached):
 			return "trigger create: automation limit reached (20 per user); ask the user to delete one first", nil
-		case err == store.ErrInvalid:
+		case errors.Is(err, store.ErrInvalid):
 			return "trigger create: invalid automation data (instructions 1-20000 chars, schedule daily:HH:MM / every:15m..168h / once:RFC3339 / cron:<expr>@<tz>)", nil
 		default:
 			return "", fmt.Errorf("trigger create: %w", err)
@@ -459,7 +460,7 @@ func (s *Server) triggerUpdate(p *chatRunParams, runAg *store.Agent, params *tri
 	}
 	updated, err := s.Store.UpdateAutomation(auto.ID, p.userID, &next)
 	if err != nil {
-		if err == store.ErrInvalid {
+		if errors.Is(err, store.ErrInvalid) {
 			return "trigger update: invalid data (name max 80 chars, instructions 1-20000, schedule daily:HH:MM / every:.. / once:.. / cron:..@tz)", nil
 		}
 		return "", fmt.Errorf("trigger update: %w", err)

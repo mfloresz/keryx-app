@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -68,7 +69,7 @@ type createBotInput struct {
 	Description  string    `json:"description"`
 	Icon         string    `json:"icon"`
 	Tools        []string  `json:"tools"`
-	McpServerIDs *[]string `json:"mcp_server_ids"`
+	MCPServerIDs *[]string `json:"mcp_server_ids"`
 }
 
 func (s *Server) execCreateBotTool(p *chatRunParams, input json.RawMessage) (string, error) {
@@ -87,23 +88,26 @@ func (s *Server) execCreateBotTool(p *chatRunParams, input json.RawMessage) (str
 	}
 	mcpRestricted := false
 	var mcpIDs []string
-	if params.McpServerIDs != nil {
+	if params.MCPServerIDs != nil {
 		mcpRestricted = true
-		mcpIDs = *params.McpServerIDs
-		owned, oerr := s.Store.ListMcpServersForUser(p.userID)
-		if oerr == nil {
-			known := map[string]bool{}
-			for _, srv := range owned {
-				known[srv.ID] = true
-			}
-			filtered := mcpIDs[:0]
-			for _, id := range mcpIDs {
-				if known[id] {
-					filtered = append(filtered, id)
-				}
-			}
-			mcpIDs = filtered
+		mcpIDs = *params.MCPServerIDs
+		owned, oerr := s.Store.ListMCPServersForUser(p.userID)
+		if oerr != nil {
+			// Fail closed: without the ownership check we cannot tell
+			// which requested MCP servers belong to this user.
+			return "", fmt.Errorf("create_bot: failed to verify MCP servers: %w", oerr)
 		}
+		known := map[string]bool{}
+		for _, srv := range owned {
+			known[srv.ID] = true
+		}
+		filtered := make([]string, 0, len(mcpIDs))
+		for _, id := range mcpIDs {
+			if known[id] {
+				filtered = append(filtered, id)
+			}
+		}
+		mcpIDs = filtered
 	}
 	created, err := s.Store.CreateAgent(&store.Agent{
 		Name:          params.Name,
@@ -111,14 +115,14 @@ func (s *Server) execCreateBotTool(p *chatRunParams, input json.RawMessage) (str
 		Icon:          strings.TrimSpace(params.Icon),
 		SystemPrompt:  params.Instructions,
 		Tools:         params.Tools,
-		McpRestricted: mcpRestricted,
-		McpServerIDs:  mcpIDs,
+		MCPRestricted: mcpRestricted,
+		MCPServerIDs:  mcpIDs,
 	}, p.userID)
 	if err != nil {
 		switch {
-		case err == store.ErrLimitReached:
+		case errors.Is(err, store.ErrLimitReached):
 			return "create_bot: agent limit reached (50 per user); ask the user to delete an agent first", nil
-		case err == store.ErrInvalid:
+		case errors.Is(err, store.ErrInvalid):
 			return "create_bot: invalid agent data (name 1-80 chars, instructions 1-10000 chars, tools must be web_search/fetch_url/update_artifact/delegate)", nil
 		default:
 			return "", fmt.Errorf("create_bot: %w", err)

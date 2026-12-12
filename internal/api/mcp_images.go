@@ -21,7 +21,7 @@ import (
 // /api/attachments/{id} before the model sees them, so replies embed durable
 // internal URLs that download through the authenticated attachment path.
 
-const maxMcpImagesPerCall = 4
+const maxMCPImagesPerCall = 4
 
 var (
 	mcpMarkdownImageRe = regexp.MustCompile(`!\[[^\]]*\]\(\s*(https?://[^\s)]+)`)
@@ -36,10 +36,10 @@ var mcpImageExtensions = map[string]string{
 	".webp": ".webp",
 }
 
-// persistMcpImages downloads image URLs found in an MCP tool result into the
+// persistMCPImages downloads image URLs found in an MCP tool result into the
 // chat's attachments and rewrites them to internal attachment URLs. Any
 // failure (unreachable, non-image bytes, too large) leaves that URL as-is.
-func (s *Server) persistMcpImages(ctx context.Context, chatID, ownerID, text string) string {
+func (s *Server) persistMCPImages(ctx context.Context, chatID, ownerID, text string) string {
 	if chatID == "" || ownerID == "" || !strings.Contains(text, "http") {
 		return text
 	}
@@ -61,11 +61,11 @@ func (s *Server) persistMcpImages(ctx context.Context, chatID, ownerID, text str
 			}
 		}
 	}
-	if len(urls) > maxMcpImagesPerCall {
-		urls = urls[:maxMcpImagesPerCall]
+	if len(urls) > maxMCPImagesPerCall {
+		urls = urls[:maxMCPImagesPerCall]
 	}
 	for _, u := range urls {
-		if replacement, ok := s.persistOneMcpImage(ctx, chatID, ownerID, u); ok {
+		if replacement, ok := s.persistOneMCPImage(ctx, chatID, ownerID, u); ok {
 			text = strings.ReplaceAll(text, u, replacement)
 		}
 	}
@@ -93,7 +93,7 @@ func mcpImageFilename(rawURL, mediaType string, data []byte) string {
 	return "mcp-" + hex.EncodeToString(sum[:])[:12] + ext
 }
 
-func (s *Server) persistOneMcpImage(ctx context.Context, chatID, ownerID, rawURL string) (string, bool) {
+func (s *Server) persistOneMCPImage(ctx context.Context, chatID, ownerID, rawURL string) (string, bool) {
 	target, err := validateFetchURL(rawURL)
 	if err != nil {
 		return "", false

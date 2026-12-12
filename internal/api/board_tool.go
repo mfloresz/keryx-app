@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"keryx-server/internal/ai"
@@ -100,6 +101,9 @@ func (s *Server) boardGroupForRun(p *chatRunParams, runAg *store.Agent, groupID 
 }
 
 func boardItemLine(it *store.BoardItem) string {
+	if it == nil {
+		return "(board item unavailable)"
+	}
 	holder := it.HolderAgentID
 	if holder == "" {
 		holder = "-"
@@ -236,12 +240,19 @@ func (s *Server) execBoardUpdateTool(p *chatRunParams, input json.RawMessage) (s
 		holder = runAg.ID
 	}
 	if err := s.Store.SetBoardItemStateAndHolder(item.ID, p.userID, state, holder); err != nil {
+		slog.Warn("board_update: failed to set state", "item", item.ID, "err", err)
 		return "board_update: invalid state", nil
 	}
 	if _, rerr := s.Store.RefreshBoardStates(p.userID, group.ID); rerr == nil {
 		s.assignReadyBoardItems()
+	} else {
+		slog.Warn("board_update: failed to refresh board states", "group", group.ID, "err", rerr)
 	}
-	updated, _ := s.Store.GetBoardItem(item.ID, p.userID)
+	updated, uerr := s.Store.GetBoardItem(item.ID, p.userID)
+	if uerr != nil || updated == nil {
+		slog.Warn("board_update: failed to reload item", "item", item.ID, "err", uerr)
+		return fmt.Sprintf("board item %s updated (state=%s)", item.Key, state), nil
+	}
 	return boardItemLine(updated), nil
 }
 
@@ -259,7 +270,9 @@ func (s *Server) assignReadyBoardItems() {
 		key := it.OwnerID + "|" + it.GroupID
 		if !groupsSeen[key] {
 			groupsSeen[key] = true
-			_, _ = s.Store.RefreshBoardStates(it.OwnerID, it.GroupID)
+			if _, rerr := s.Store.RefreshBoardStates(it.OwnerID, it.GroupID); rerr != nil {
+				slog.Warn("board: failed to refresh states", "group", it.GroupID, "err", rerr)
+			}
 		}
 	}
 	ready, err = s.Store.ListReadyBoardItemsAll()
@@ -303,10 +316,14 @@ func (s *Server) assignReadyBoardItems() {
 			Title:        item.Title,
 		})
 		if soft != "" {
-			_ = s.Store.SetBoardItemStateAndHolder(item.ID, item.OwnerID, store.BoardStateReady, "")
+			if rerr := s.Store.SetBoardItemStateAndHolder(item.ID, item.OwnerID, store.BoardStateReady, ""); rerr != nil {
+				slog.Warn("board: failed to release claimed item", "item", item.ID, "err", rerr)
+			}
 			continue
 		}
-		_ = s.Store.SetBoardItemTask(item.ID, item.OwnerID, taskID, store.BoardStateWorking)
+		if terr := s.Store.SetBoardItemTask(item.ID, item.OwnerID, taskID, store.BoardStateWorking); terr != nil {
+			slog.Warn("board: failed to link task to item", "item", item.ID, "task", taskID, "err", terr)
+		}
 	}
 }
 
@@ -347,15 +364,23 @@ func (s *Server) settleBoardItemTask(task *store.AgentTask, status string) {
 	}
 	switch status {
 	case store.TaskStatusSucceeded:
-		_ = s.Store.SetBoardItemStateAndHolder(item.ID, task.OwnerID, store.BoardStateDone, item.HolderAgentID)
+		if err := s.Store.SetBoardItemStateAndHolder(item.ID, task.OwnerID, store.BoardStateDone, item.HolderAgentID); err != nil {
+			slog.Warn("board: failed to settle item done", "item", item.ID, "err", err)
+		}
 	case store.TaskStatusFailed, store.TaskStatusInterrupted:
-		_ = s.Store.SetBoardItemStateAndHolder(item.ID, task.OwnerID, store.BoardStateFailed, item.HolderAgentID)
+		if err := s.Store.SetBoardItemStateAndHolder(item.ID, task.OwnerID, store.BoardStateFailed, item.HolderAgentID); err != nil {
+			slog.Warn("board: failed to settle item failed", "item", item.ID, "err", err)
+		}
 	case store.TaskStatusCancelled:
-		_ = s.Store.SetBoardItemStateAndHolder(item.ID, task.OwnerID, store.BoardStateReady, "")
+		if err := s.Store.SetBoardItemStateAndHolder(item.ID, task.OwnerID, store.BoardStateReady, ""); err != nil {
+			slog.Warn("board: failed to release cancelled item", "item", item.ID, "err", err)
+		}
 		return
 	default:
 		return
 	}
-	_, _ = s.Store.RefreshBoardStates(task.OwnerID, item.GroupID)
+	if _, err := s.Store.RefreshBoardStates(task.OwnerID, item.GroupID); err != nil {
+		slog.Warn("board: failed to refresh states after settle", "group", item.GroupID, "err", err)
+	}
 	s.assignReadyBoardItems()
 }

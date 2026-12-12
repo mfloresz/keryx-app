@@ -11,6 +11,7 @@ import (
 // examples, docs). The model reads them on demand through load_skill with a
 // path, keeping the base prompt lean.
 
+// SkillFile is a bundled resource file attached to a skill.
 type SkillFile struct {
 	ID      string `json:"id"`
 	SkillID string `json:"skillId"`
@@ -129,6 +130,7 @@ func (s *Store) UpsertSkillFile(skillID, path, content string) (*SkillFile, erro
 	return skillFileFromRecord(rec), nil
 }
 
+// DeleteSkillFile removes a skill file by id.
 func (s *Store) DeleteSkillFile(id string) error {
 	rec, err := s.App.FindRecordById(SkillFilesCollection, id)
 	if err != nil {

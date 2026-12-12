@@ -48,12 +48,12 @@ type Agent struct {
 	// Archived agents are hidden from lists, delegation and runs (the
 	// principal can never be archived). Records/history are kept.
 	Archived bool `json:"archived,omitempty"`
-	// McpRestricted + McpServerIDs scope which of the owner's MCP servers
-	// this agent may use: unrestricted when McpRestricted is false
+	// MCPRestricted + MCPServerIDs scope which of the owner's MCP servers
+	// this agent may use: unrestricted when MCPRestricted is false
 	// (chat pins govern runs; work runs see all enabled servers); when
-	// true, only McpServerIDs (empty = none).
-	McpRestricted bool     `json:"mcpRestricted,omitempty"`
-	McpServerIDs  []string `json:"mcpServerIds,omitempty"`
+	// true, only MCPServerIDs (empty = none).
+	MCPRestricted bool     `json:"mcpRestricted,omitempty"`
+	MCPServerIDs  []string `json:"mcpServerIds,omitempty"`
 	CreatedAt     string   `json:"createdAt,omitempty"`
 	UpdatedAt     string   `json:"updatedAt,omitempty"`
 }
@@ -115,11 +115,11 @@ func validateAgentBundles(ag *Agent) error {
 			return ErrInvalid
 		}
 	}
-	ag.McpServerIDs = dedupStrings(ag.McpServerIDs)
-	if len(ag.McpServerIDs) > 50 {
+	ag.MCPServerIDs = dedupStrings(ag.MCPServerIDs)
+	if len(ag.MCPServerIDs) > 50 {
 		return ErrInvalid
 	}
-	for _, id := range ag.McpServerIDs {
+	for _, id := range ag.MCPServerIDs {
 		if id == "" || len(id) > 64 {
 			return ErrInvalid
 		}
@@ -241,8 +241,8 @@ func agentFromRecord(r *core.Record) *Agent {
 		ApprovalMode:   r.GetString("approval_mode"),
 		SpaceID:        r.GetString("space_id"),
 		Archived:       r.GetBool("archived"),
-		McpRestricted:  r.GetBool("mcp_restricted"),
-		McpServerIDs:   recordStringSlice(r, "mcp_server_ids"),
+		MCPRestricted:  r.GetBool("mcp_restricted"),
+		MCPServerIDs:   recordStringSlice(r, "mcp_server_ids"),
 		CreatedAt:      r.GetString("created"),
 		UpdatedAt:      r.GetString("updated"),
 	}
@@ -282,8 +282,8 @@ func setGenerationFields(record *core.Record, ag *Agent) {
 	record.Set("approval_mode", ag.ApprovalMode)
 	record.Set("space_id", ag.SpaceID)
 	// archived is managed by the archive endpoint, not by agent edits.
-	record.Set("mcp_restricted", ag.McpRestricted)
-	record.Set("mcp_server_ids", jsonFieldString(ag.McpServerIDs))
+	record.Set("mcp_restricted", ag.MCPRestricted)
+	record.Set("mcp_server_ids", jsonFieldString(ag.MCPServerIDs))
 }
 
 func (s *Store) findAgentRecord(filter string, params dbx.Params) (*core.Record, error) {

@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"ganigeorgiev.com/pocketbase/dbx"
@@ -10,6 +11,7 @@ import (
 
 // ---- Agent activity log (memory_log tool) ----
 
+// AgentLogEntry is one line of an agent's activity log (memory_log tool).
 type AgentLogEntry struct {
 	ID        string `json:"id"`
 	OwnerID   string `json:"ownerId,omitempty"`
@@ -40,6 +42,7 @@ func (s *Store) ensureAgentLogsCollection(users *core.Collection) (*core.Collect
 	return c, nil
 }
 
+// AppendAgentLog adds a line to the agent's activity log.
 func (s *Store) AppendAgentLog(ownerID, agentID, text string) (*AgentLogEntry, error) {
 	text = strings.TrimSpace(text)
 	if ownerID == "" || agentID == "" || text == "" || len(text) > 4000 {
@@ -59,6 +62,7 @@ func (s *Store) AppendAgentLog(ownerID, agentID, text string) (*AgentLogEntry, e
 	return &AgentLogEntry{ID: record.Id, OwnerID: ownerID, AgentID: agentID, Text: text, CreatedAt: record.GetString("created")}, nil
 }
 
+// ListAgentLogs returns the agent's activity log, newest first, capped at limit.
 func (s *Store) ListAgentLogs(ownerID, agentID string, limit int) ([]AgentLogEntry, error) {
 	if limit <= 0 {
 		limit = 20
@@ -122,6 +126,7 @@ func (s *Store) ensureAgentDefaultsCollection(users *core.Collection) (*core.Col
 	return c, nil
 }
 
+// GetAgentDefaults returns the owner's agent defaults, or ErrNotFound.
 func (s *Store) GetAgentDefaults(ownerID string) (*AgentDefaults, error) {
 	record, err := s.App.FindFirstRecordByFilter(AgentDefaultsCollection, "owner = {:o}", dbx.Params{"o": ownerID})
 	if err != nil {
@@ -130,11 +135,14 @@ func (s *Store) GetAgentDefaults(ownerID string) (*AgentDefaults, error) {
 	def := &AgentDefaults{OwnerID: ownerID, ModelID: record.GetString("model_id")}
 	def.SkillIDs = recordStringSlice(record, "skill_ids")
 	if raw := record.GetString("routines"); raw != "" && !isEmptyJSONValue(raw) {
-		_ = json.Unmarshal([]byte(raw), &def.Routines)
+		if err := json.Unmarshal([]byte(raw), &def.Routines); err != nil {
+			return nil, fmt.Errorf("decode agent routines: %w", err)
+		}
 	}
 	return def, nil
 }
 
+// SetAgentDefaults creates or replaces the owner's agent defaults.
 func (s *Store) SetAgentDefaults(ownerID string, def *AgentDefaults) (*AgentDefaults, error) {
 	if ownerID == "" {
 		return nil, ErrInvalid
@@ -142,7 +150,10 @@ func (s *Store) SetAgentDefaults(ownerID string, def *AgentDefaults) (*AgentDefa
 	if len(def.SkillIDs) > 50 || len(def.Routines) > 100 {
 		return nil, ErrInvalid
 	}
-	routinesJSON, _ := json.Marshal(def.Routines)
+	routinesJSON, err := json.Marshal(def.Routines)
+	if err != nil {
+		return nil, fmt.Errorf("encode agent routines: %w", err)
+	}
 	record, err := s.App.FindFirstRecordByFilter(AgentDefaultsCollection, "owner = {:o}", dbx.Params{"o": ownerID})
 	if err != nil {
 		collection, cerr := s.App.FindCollectionByNameOrId(AgentDefaultsCollection)
@@ -221,6 +232,7 @@ func (s *Store) GrantSkillToSpace(ownerID, skillID, spaceID string) error {
 	return s.App.Save(record)
 }
 
+// RevokeSkillFromSpace deletes the grant of skillID to spaceID for ownerID.
 func (s *Store) RevokeSkillFromSpace(ownerID, skillID, spaceID string) error {
 	record, err := s.App.FindFirstRecordByFilter(SkillSpaceGrantsCollection,
 		"owner = {:o} && skill_id = {:s} && space_id = {:sp}",
@@ -265,6 +277,7 @@ func (s *Store) OptOutAgentSkill(ownerID, agentID, skillID string) error {
 	return s.App.Save(record)
 }
 
+// OptInAgentSkill clears an agent's opt-out for a space-granted skill.
 func (s *Store) OptInAgentSkill(ownerID, agentID, skillID string) error {
 	record, err := s.App.FindFirstRecordByFilter(AgentSkillOptoutsCollection,
 		"owner = {:o} && agent_id = {:a} && skill_id = {:s}",

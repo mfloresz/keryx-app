@@ -16,6 +16,43 @@ import (
 	"keryx-server/internal/store"
 )
 
+// TestTruncateBytesMultibyte guards the 20000-BYTE task-prompt limit:
+// a rune cap lets multibyte prompts through spawn and fail in the store.
+func TestTruncateBytesMultibyte(t *testing.T) {
+	out := truncateBytes(strings.Repeat("ñ", 20000), 20000) // 2 bytes per rune
+	if len(out) > 20000 {
+		t.Fatalf("byte len %d > 20000", len(out))
+	}
+	if strings.ContainsRune(out, '\uFFFD') {
+		t.Fatal("truncateBytes split a rune")
+	}
+	if got := truncateBytes("short", 20000); got != "short" {
+		t.Fatalf("short string changed: %q", got)
+	}
+}
+
+// TestValidateWebhookOutURLAllowsLAN: webhook URLs are explicit operator
+// configuration, so LAN/localhost/implicit-credential URLs are accepted;
+// only scheme/host syntax is enforced.
+func TestValidateWebhookOutURLAllowsLAN(t *testing.T) {
+	for _, raw := range []string{
+		"",
+		"http://192.168.1.50:5678/webhook",
+		"http://localhost:5678/webhook",
+		"https://hooks.example.com/abc",
+		"http://user:pass@10.0.0.5/hook",
+	} {
+		if err := validateWebhookOutURL(raw); err != nil {
+			t.Errorf("validateWebhookOutURL(%q) = %v, want nil", raw, err)
+		}
+	}
+	for _, raw := range []string{"ftp://example.com/hook", "http://", "://bad"} {
+		if err := validateWebhookOutURL(raw); err == nil {
+			t.Errorf("validateWebhookOutURL(%q) = nil, want error", raw)
+		}
+	}
+}
+
 // doMultipartRequest sends a multipart upload with a single file under the
 // "files" field.
 func doMultipartRequest(t *testing.T, h http.Handler, method, path, token, filename, contentType string, data []byte) *httptest.ResponseRecorder {

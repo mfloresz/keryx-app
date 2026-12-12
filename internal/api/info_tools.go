@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"keryx-server/internal/ai"
@@ -104,7 +105,10 @@ func buildInfoToolDefinitions() []ai.ToolDefinition {
 }
 
 func (s *Server) execUsageLimitsTool(p *chatRunParams) (string, error) {
-	used, _ := s.Store.GetUserTokensToday(p.userID)
+	used, uerr := s.Store.GetUserTokensToday(p.userID)
+	if uerr != nil {
+		slog.Warn("usage_limits: failed to read today's tokens", "err", uerr, "user", p.userID)
+	}
 	quota := s.dailyQuotaLimit()
 	var b strings.Builder
 	if quota > 0 {
@@ -245,9 +249,7 @@ func (s *Server) execMemoryLogTool(p *chatRunParams, input json.RawMessage) (str
 	if params.Text == "" {
 		return "memory_log: text is required", nil
 	}
-	if len(params.Text) > 500 {
-		params.Text = params.Text[:500]
-	}
+	params.Text = truncateRunes(params.Text, 500)
 	entry, err := s.Store.AppendAgentLog(p.userID, p.agentID, params.Text)
 	if err != nil {
 		return fmt.Sprintf("memory_log failed: %v", err), nil
